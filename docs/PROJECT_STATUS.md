@@ -1139,32 +1139,35 @@ Core 的 `Request::OnAuthRequired` 一次都不执行。逐层证据与调用点
 
 ## 门禁现状
 
+下表的数字于 2026-12-02 在 Linux 云端按当前提交重跑核对；标「需 Chromium 树」的行
+没有可用的 70 GB 检出，未重跑，保持上次记录。
+
 | 检查 | 状态 | 在 CI |
 | --- | --- | --- |
-| `tools/audit-abi.sh` | 20 个符号，header / FFI / Core / 三份导出表一致；注释掉的声明不算声明 | 是 |
-| `tools/audit-abi-layout.py` | 7 个结构体、70 个字段：用 C 编译器取头文件真实的 `offsetof`/`sizeof`，与 Rust `#[repr(C)]` 声明逐字段比对 | 是 |
+| `tools/audit-abi.sh` | 35 个符号（ABI v17），header / FFI / Core / 三份导出表一致；注释掉的声明不算声明 | 是 |
+| `tools/audit-abi-layout.py` | 8 个结构体、105 个字段：用 C 编译器取头文件真实的 `offsetof`/`sizeof`，与 Rust `#[repr(C)]` 声明逐字段比对 | 是 |
 | `tools/audit-core-binaries.sh` | 9 个平台通过；比对 manifest 的 `chromium_revision` 与 `CHROMIUM_REVISION`，并**从产物字节里断言含 `chrome_86` 与 `chrome_158`**，所以「只重建了一个平台」不再通过 | 是 |
-| `tools/audit-core-payloads.py` | 8 个平台产物必须逐字节嵌入生成头里的 profile 载荷 |
-| `tools/audit-core-size-ceilings.py` | 三档 `MAX_BYTES` 必须等于「该平台最大产物 × 1.02，向上取整到 1 万」。实测 Linux 8,540,000 / Windows 9,610,000 / macOS 8,120,000 全部满足；**新增 profile 使产物变大时，上限必须同批重算**，否则这里失败 | 是 |
+| `tools/audit-core-payloads.py` | 27 个 artifact/载荷对、9 个平台产物逐字节嵌入生成头里的 profile 载荷（572 字节逐字节相同） | 是 |
+| `tools/audit-core-size-ceilings.py` | 三档 `MAX_BYTES` 必须等于「该平台最大产物 × 1.02，向上取整到 1 万」。实测 Linux 8,850,000 / Windows 9,830,000 / macOS 8,310,000 全部满足；**新增 profile 使产物变大时，上限必须同批重算**，否则这里失败 | 是 |
 | `tools/audit-net-error-names.py` | `_NET_ERRORS` 的 69 行逐条与 `net_error_list.h` 比对：0 处错标、0 处陈旧、**0 个未映射的代理类错误**。注释掉的 `// NET_ERROR(...)` 不算定义（17 个已移除码因此不会被误认为当前码） | 否，需 Chromium 树 |
 | `tools/audit-readme.sh` | 通过 | 是 |
 | `cargo fmt` / `clippy -D warnings` | 通过 | 是 |
-| `cargo test --workspace` | 18 个单元测试通过（`request.rs` 16、`minicronet-sys/lib.rs` 2）；含 panic 不穿越 FFI 边界、丢弃 body stream 不搁死请求、`Some(Duration::ZERO)` 仍是真实 deadline 三项 | 是 |
-| Python 套件 | 320 个用例通过，2 个 skip（未设 `MINICRONET_WS_URL`/`MINICRONET_WSS_URL`，无真实 WS/WSS 端点） | 是 |
-| `tools/audit-client-hints.py` | 72 个 profile 的请求头表从 `profiles/chrome_<major>/h1/captures.json` 重新推导；另断言每条抓包的 UA 版本串等于 Core 的 `kFullVersions`、`sec-ch-ua-platform` 只出现在抓包有的版本上。变异测试四条（改值/换序/删 profile/凭空加 hint）全部非零退出 | 是 |
-| `tools/audit-python-stubs.py` | 17 个 stub 模块，0 错；含 prose 版本区间与裸交叉引用两项扫描（都有空转守卫） | 是 |
+| `cargo test --workspace` | 25 个单元测试通过（`request.rs` 15、`websocket.rs` 6、`minicronet-sys/lib.rs` 4）；含 panic 不穿越 FFI 边界、丢弃 body stream 不搁死请求、`Some(Duration::ZERO)` 仍是真实 deadline 三项 | 是 |
+| Python 套件 | 642 个用例通过，1 个 skip（未设 `MINICRONET_WS_URL`/`MINICRONET_WSS_URL`，无真实 WS/WSS 端点） | 是 |
+| `tools/audit-client-hints.py` | 73 个 profile 的请求头表从 `profiles/chrome_<major>/h1/captures.json` 重新推导；另断言每条抓包的 UA 版本串等于 Core 的 `kFullVersions`、`sec-ch-ua-platform` 只出现在抓包有的版本上。变异测试四条（改值/换序/删 profile/凭空加 hint）全部非零退出 | 是 |
+| `tools/audit-python-stubs.py` | 19 个 stub 模块，0 错；含 prose 版本区间与裸交叉引用两项扫描（都有空转守卫） | 是 |
 | `tools/audit-python-typing.py` | mypy 检查存根与消费者，两者都干净；**缺 mypy 时非零退出**（`--optional` 是显式逃生门，CI 与门禁清单都不传），不再静默跳过 | 是 |
-| Core manifest 与 `CHROMIUM_REVISION` 一致 | 8 个平台通过 | 是 |
+| Core manifest 与 `CHROMIUM_REVISION` 一致 | 9 个平台通过 | 是 |
 | `tools/audit-pypi-metadata.sh` 的扩展分界断言 | `abi3-py3N`（N=9）== facade 的 `(3, M)`（M=9），另断言 py36 仍 `=0.15.1`+`abi3-py36`、现代 crate 不得用 `abi3-py37/38`、pyo3 必须 `=` pin | 是 |
 | 真 Python 3.9 上安装并实发一次请求 | `build-wheels.yml` 的 `python39-smoke`；已进 `publish.needs`，装不上的轮子无法发布 | 是（需要构建产物） |
 | 扩展可 import 且能发一次真实请求 | 通过 | 是 |
-| `tools/audit-core-linux.sh` | 通过（体积上限 8,540,000；Linux 三目标最大 8,367,664） | 否，需 Chromium 树 |
-| 8 个平台构建 | 全部通过 | 否，需 Chromium 树与交叉工具链 |
+| `tools/audit-core-linux.sh` | 通过（体积上限 8,850,000；Linux 四目标最大 8,666,672） | 否，需 Chromium 树 |
+| 9 个平台构建 | 全部通过 | 否，需 Chromium 树与交叉工具链 |
 | `tools/generate-profile-table.py` | 重新生成与已提交表逐字节一致 | 否，未接入 |
-| `tools/audit-padding-rule.py` | 144 组 profile/协议：86–118 固定宽度、119–123 条件、124+ 永不；**并断言编译进 Core 的表里 `client_hello_padding_length` 全为 0**（宽度是规则的输出，不是配置值） | 是 |
-| `tools/audit-tls-version-range.py` | 86–97 下限 TLS1、98+ TLS1_2，读生成表而非 JSON 输入 | 是 |
-| `tools/audit-h1-alps-absence.py` | 72 个 profile：h1 从不发 ALPS、h2 从 91 起发；参考抓包集存在时额外做 wire 对比，缺失时打印 SKIP | 是 |
-| `tools/audit-h3-profile-support.py` | 72 个 profile，86–92 标为不支持 H3，其余支持 | 是 |
+| `tools/audit-padding-rule.py` | 146 组 profile/协议：86–118 固定宽度、119–123 条件、124+ 永不；**并断言编译进 Core 的表里 `client_hello_padding_length` 全为 0**（宽度是规则的输出，不是配置值） | 是 |
+| `tools/audit-tls-version-range.py` | 73 个 profile：86–97 下限 TLS1、98+ TLS1_2，读生成表而非 JSON 输入 | 是 |
+| `tools/audit-h1-alps-absence.py` | 73 个 profile：h1 从不发 ALPS、h2 从 91 起发；参考抓包集存在时额外做 wire 对比，缺失时打印 SKIP | 是 |
+| `tools/audit-h3-profile-support.py` | 73 个 profile，86–92 标为不支持 H3，其余支持 | 是 |
 | `tools/audit-profile-probes.sh` | `profile_feature_probe`（含 chrome_92/93 的 H3 边界）与 `profile_isolation_probe`（86–157 全区间）真实运行通过；`profile_state_isolation_probe` 因缺 HTTP/HTTPS harness 显式 SKIP | 否，需 Chromium 树 |
 | `tools/verify-wire-capture.py` | chrome_152 `wire_verified: true` | 否，需抓包 |
 | `tools/inspect-client-hello.py` | 11 个 profile 改动前后指纹一致 | 否，需已构建扩展 |
@@ -1174,10 +1177,10 @@ Python 套件能进 CI 是因为 linux-x86_64 Core 已提交在仓库里；已�
 套件按关注点分文件：`test_stability.py`（生命周期、并发、背压）、`test_compat.py`
 （requests / curl-cffi 兼容面、cookie 会话、代理路由、泄漏、并发）、
 `test_session_binding.py`（传输绑定、租约、cookie 串行化、零复制重切块，同步与异步各自覆盖）、
-`test_client_hints.py`（72 个 profile 的请求头逐字节复现、覆盖语义、两条删除路径）。
+`test_client_hints.py`（73 个 profile 的请求头逐字节复现、覆盖语义、两条删除路径）。
 
 仍在 CI 之外的是需要 Chromium 源码树的两项：`audit-core-linux.sh` 的源码级审计
-（529 个 net 源文件、166 处 FeatureList 读取、体积上限）和 8 个平台的构建。它们依赖
+（529 个 net 源文件、166 处 FeatureList 读取、体积上限）和 9 个平台的构建。它们依赖
 一份 70 GB 的固定 revision 检出加 xwin/osxcross 工具链，免费 runner 承担不了。
 
 ## 本轮（2026-11-26）：并发/内存/体积的实测与判定

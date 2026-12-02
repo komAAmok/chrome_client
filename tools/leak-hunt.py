@@ -213,12 +213,17 @@ def measure(shape, url, count, batches, python, timeout):
         return {"shape": shape, "status": "hang",
                 "reason": "no result within %ss" % timeout}
     if done.returncode != 0:
+        # The exit status is the fact a crash record exists for; the last line
+        # is only a hint. A child that printed its samples and then died in
+        # teardown leaves the samples as that line, which reads like a result.
         tail = (done.stderr or done.stdout).strip().splitlines()
         return {"shape": shape, "status": "crash",
+                "returncode": done.returncode,
                 "reason": tail[-1] if tail else "exit %d" % done.returncode}
     lines = done.stdout.strip().splitlines()
     if not lines:
-        return {"shape": shape, "status": "crash", "reason": "no output"}
+        return {"shape": shape, "status": "crash", "returncode": done.returncode,
+                "reason": "no output"}
     samples = json.loads(lines[-1])["samples"]
     record = judge(samples, count)
     record["shape"] = shape
@@ -560,6 +565,7 @@ def merge_runs(shape, runs) -> dict:
     merged["runs"] = [{"verdict": run.get("verdict"),
                        "status": run.get("status"),
                        "reason": run.get("reason"),
+                       "returncode": run.get("returncode"),
                        "fd_per_request": run.get("fd_per_request"),
                        "rss_kib_per_request": run.get("rss_kib_per_request"),
                        "fd_series": run.get("fd_series"),

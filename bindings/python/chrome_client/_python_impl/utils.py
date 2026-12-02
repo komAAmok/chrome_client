@@ -10,6 +10,7 @@ import os
 import re
 import socket
 import sys
+import time
 from netrc import NetrcParseError, netrc
 from urllib.parse import quote, unquote, urlparse, urlunparse
 
@@ -455,6 +456,32 @@ def resolve_proxies(request, proxies, trust_env=True):
 #: so "empty" and "not computed" need different markers.
 _UNSET = object()
 
+#: How long a "no ``.netrc``" answer is reused before the candidates are stat'ed
+#: again.
+#:
+#: A miss is the common case -- no ``.netrc`` at all -- and it costs two
+#: ``ENOENT`` stats on every request unless it is remembered. On an ordinary
+#: filesystem that is a few microseconds against a ~20 us ``prepare_request``.
+#: On a filesystem where one stat costs 1.58 ms (measured on ``hpvs_fs``, the
+#: ``/home/user`` mount) it was 3.09 ms per call against the 80 us budget the
+#: async synchronous prefix is held to -- 39x over, with no regression anywhere
+#: in this code.
+#:
+#: So the miss is cached for this window. A ``.netrc`` created while the process
+#: runs is picked up within a second, where requests would pick it up on the next
+#: request. Deletion and edits are not delayed: a hit is still stat'ed, and the
+#: file is still parsed, on every request, so revoking or changing credentials
+#: takes effect immediately.
+_NETRC_MISS_RECHECK_SECONDS = 1.0
+
+#: ``(paths, expires)`` of the last miss, or ``_UNSET``. One tuple in one slot, so
+#: a thread cannot pair one candidate set with another set's deadline.
+_netrc_miss_cache = {"entry": _UNSET}
+
+#: Clock for the miss cache. A module attribute rather than a direct
+#: ``time.monotonic`` call so a test can advance it without sleeping a second.
+_netrc_now = time.monotonic
+
 #: Expanded ``.netrc`` candidate paths, keyed by what ``expanduser`` depends on.
 #:
 #: ``expanduser`` is the expensive half: with ``HOME`` unset -- the normal case in
@@ -463,10 +490,9 @@ _UNSET = object()
 #: 0.15 ms per request, i.e. 7% of the whole request and 0.92 ms per coroutine of
 #: the async synchronous prefix.
 #:
-#: Only the EXPANSION is cached, never the existence check. A ``stat`` costs about
-#: 0.005 ms and is the part that can change while the process runs, so caching it
-#: would mean a ``.netrc`` created or deleted mid-run was never noticed -- which
-#: the tests in test_netrc_cache.py check for.
+#: Only the EXPANSION is cached here; whether the file exists is decided by
+#: :func:`_netrc_path`, which remembers a miss for
+#: :data:`_NETRC_MISS_RECHECK_SECONDS` and re-checks a hit on every call.
 _netrc_candidates_cache = {"key": _UNSET, "paths": None}
 
 
@@ -498,12 +524,23 @@ def _netrc_candidates():
 def _netrc_path():
     """Resolves the ``.netrc`` path, or ``None`` when there is no file.
 
+    A miss is remembered for :data:`_NETRC_MISS_RECHECK_SECONDS`; a hit is
+    stat'ed again on every call, so a deleted file is noticed at once.
+
     Returns:
         The first existing candidate, or ``None``.
     """
-    for path in _netrc_candidates():
+    paths = _netrc_candidates()
+    entry = _netrc_miss_cache["entry"]
+    now = _netrc_now()
+    if entry is not _UNSET and entry[0] == paths and now < entry[1]:
+        return None
+    for path in paths:
         if os.path.exists(path):
+            if entry is not _UNSET:
+                _netrc_miss_cache["entry"] = _UNSET
             return path
+    _netrc_miss_cache["entry"] = (paths, now + _NETRC_MISS_RECHECK_SECONDS)
     return None
 
 def get_netrc_auth(url, raise_errors=False):

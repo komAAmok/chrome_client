@@ -200,11 +200,12 @@ class BurstStallTests(_Base):
         loop turn. The loop-turn measurement is noisy -- it includes the
         scheduler handing control to the coroutine, and that varies by +/-50%
         between runs on this host -- so a bound tight enough to catch a regression
-        also fails at random. The direct measurement is deterministic: 38 us now,
-        156 us before the ``.netrc`` expansion cache was added, and it is the
-        number a fix would actually move.
+        also fails at random. The direct measurement is deterministic: 20 us
+        now, 38 us with only the ``.netrc`` expansion cached, 156 us before any
+        of the ``.netrc`` caches was added, and it is the number a fix would
+        actually move.
 
-        The threshold is 80 us: well above the measured 38 us, well below the
+        The threshold is 80 us: well above the measured 20 us, well below the
         156 us the uncached path costs.
         """
         import time
@@ -224,9 +225,9 @@ class BurstStallTests(_Base):
         samples.sort()
         median = samples[len(samples) // 2]
         self.assertLess(median, 80.0,
-                        "prepare_request is %.1f us per call (38 us with the "
-                        ".netrc expansion cached, 156 us without); at 256 "
-                        "coroutines that is %.0f ms of loop time"
+                        "prepare_request is %.1f us per call (20 us with both "
+                        ".netrc caches, 156 us without); at 256 coroutines that "
+                        "is %.0f ms of loop time"
                         % (median, median * 256 / 1000.0))
 
     def test_a_single_burst_stalls_the_loop(self):
@@ -337,6 +338,14 @@ class ProxyResolutionTests(_Base):
         import chrome_client._python_impl.utils as utils
 
         saved = dict(os.environ)
+        # The host's own NO_PROXY, or any other *_proxy variable, is a
+        # configured proxy as far as the scan is concerned -- exactly as in
+        # requests -- so the host has to be cleared for "nothing but an empty
+        # value" to be what the scan sees. Measured on a host with NO_PROXY
+        # set: the map held {'no': ...} and this read as a regression.
+        for name in list(os.environ):
+            if name.lower().endswith("_proxy"):
+                del os.environ[name]
         os.environ["HTTP_PROXY"] = ""
         try:
             self.assertIsNone(utils.environ_proxy_map(),
@@ -429,8 +438,12 @@ class ProxyResolutionTests(_Base):
         import chrome_client._python_impl.utils as utils
 
         saved = dict(os.environ)
-        for name in ("HTTP_PROXY", "ALL_PROXY", "http_proxy", "all_proxy"):
-            os.environ.pop(name, None)
+        # Every *_proxy variable, not four spellings of two: a host NO_PROXY on
+        # its own makes the scan return a mapping, and the URL is then parsed
+        # for the bypass check -- which is the work this test counts.
+        for name in list(os.environ):
+            if name.lower().endswith("_proxy"):
+                del os.environ[name]
         calls = {"n": 0}
         original = utils.urlparse
 

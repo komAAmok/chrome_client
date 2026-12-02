@@ -142,6 +142,10 @@ class HTTPDigestAuth(AuthBase):
             :meth:`parse_challenge` runs.
         nonce_count: How many times the current nonce has been used.
         last_nonce: The nonce the last header was built with.
+
+    The three are kept per thread, as ``requests`` keeps its digest state: a
+    thread that has not been challenged sends no pre-emptive header and counts
+    the nonce from zero.
     """
 
     username: StrOrBytes
@@ -159,12 +163,16 @@ class HTTPDigestAuth(AuthBase):
         """
         ...
 
-    def parse_challenge(self, header: str) -> Any:
+    def parse_challenge(self, header: str, url: Optional[str] = None) -> Any:
         """Parses a ``WWW-Authenticate: Digest ...`` header.
 
         Args:
             header: The header value. Anything that does not start with
                 ``"digest "`` is ignored.
+            url: The request the challenge answered. It fixes the protection
+                space (RFC 7235 §2.2) the challenge is good for, which
+                :meth:`__call__` checks before sending a pre-emptive header;
+                without it none is sent.
 
         Returns:
             The parsed parameters, also stored on :attr:`chal`; ``{}`` when the
@@ -203,11 +211,13 @@ class HTTPDigestAuth(AuthBase):
         ...
 
     def __call__(self, request: PreparedRequest) -> PreparedRequest:
-        """Adds the ``Authorization`` header once a challenge is known.
+        """Adds the ``Authorization`` header once a challenge is known for the
+        request's origin.
 
         Args:
             request: The request to modify. Left untouched while no challenge
-                has been parsed, so the first 401 can be observed.
+                has been parsed for its origin, so the first 401 can be
+                observed.
 
         Returns:
             The same request.
@@ -225,7 +235,7 @@ class HTTPDigestAuth(AuthBase):
         Returns:
             The retried response, with the original 401 appended to
             ``.history``; the original response when the status was not 401 or
-            the challenge could not be parsed.
+            the 401 did not carry a Digest challenge.
 
         Example:
             >>> session.get(url, auth=HTTPDigestAuth("u", "p"),

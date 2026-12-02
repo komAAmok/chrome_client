@@ -26,7 +26,6 @@ PROFILES = ROOT / "profiles"
 
 PROTOCOLS = ("h1", "h2", "h3")
 FIRST_MAJOR = 86
-LAST_MAJOR = 157
 
 # Chrome 86..92 could not complete a QUIC handshake against the reference
 # endpoint, so their h3 directory holds unsupported.json instead of captures.
@@ -139,5 +138,60 @@ def user_agent_chrome_version(record):
     return ua[start + len(marker):].split(" ")[0]
 
 
+def _captured_majors():
+    """Releases that have a ``profiles/chrome_<major>/`` directory."""
+    majors = set()
+    for path in PROFILES.glob("chrome_*"):
+        suffix = path.name[len("chrome_"):]
+        if suffix.isdigit() and path.is_dir():
+            majors.add(int(suffix))
+    return majors
+
+
+def _declared_majors():
+    """Releases the profile table declares, read from the file it is built from."""
+    path = PROFILES / "normalized_profiles.json"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise SystemExit("%s: cannot read the profile table: %s" % (path, error))
+    majors = set()
+    for entry in payload.get("profiles") or ():
+        profile_id = entry.get("profile_id", "")
+        suffix = profile_id[len("chrome_"):] if profile_id.startswith("chrome_") else ""
+        if not suffix.isdigit():
+            raise SystemExit(
+                "%s: profile_id %r is not chrome_<major>" % (path, profile_id))
+        majors.add(int(suffix))
+    if not majors:
+        raise SystemExit("%s: declares no profiles" % (path,))
+    return majors
+
+
 def iter_majors():
-    return range(FIRST_MAJOR, LAST_MAJOR + 1)
+    """Every release this repository holds captures for, oldest first.
+
+    Derived from the two artefacts that define "every release" -- the capture
+    directories and the profile table -- rather than from a literal. A literal
+    said 157 after chrome_158 landed, and the three wire gates that iterate this
+    range (h1 ALPS, padding, TLS version) silently checked 72 of 73 releases:
+    a regression confined to the newest profile had nothing to fail.
+
+    Completeness is still a failure, not a silent shrink: the directories and
+    the table must name the same releases, and the ids must be contiguous from
+    FIRST_MAJOR, so a deleted capture directory cannot narrow the range.
+    """
+    captured = _captured_majors()
+    declared = _declared_majors()
+    if captured != declared:
+        raise SystemExit(
+            "profiles/ and normalized_profiles.json disagree: only on disk %s, "
+            "only in the table %s"
+            % (sorted(captured - declared), sorted(declared - captured)))
+    last = max(declared)
+    expected = set(range(FIRST_MAJOR, last + 1))
+    if declared != expected:
+        raise SystemExit(
+            "profile ids are not a contiguous chrome_%d..chrome_%d range; "
+            "missing %s" % (FIRST_MAJOR, last, sorted(expected - declared)))
+    return range(FIRST_MAJOR, last + 1)

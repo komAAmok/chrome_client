@@ -3200,3 +3200,97 @@ LD_LIBRARY_PATH=core/binaries/linux-x86_64 \
 **判据**：①一个计数器的窗口必须覆盖它描述的那件事的全部时间，否则另一半只能由另一个数字猜；
 ②把对象交给「只负责丢弃」的后台路径前，先确认没有第二个人还在用它——幂等的 `release_engine()`
 不会报错，它只会把别人手里的东西置空。
+
+---
+
+## 95. 摘要少一个字段，header 仍然「格式正确」
+
+**现象**：`HTTPDigestAuth` 对任何提供 `qop` 的服务器都只拿到 401，没有任何异常：`handle_401`
+把第二次 401 原样返回，看起来像密码错。同一个账号在别处能过。
+
+**根因**：`build_header` 在 `qop=auth` 分支算的是 `MD5(HA1:nonce:nc:cnonce:HA2)`，漏掉了
+KD 输入里的 qop 值（RFC 7616 §3.4.1 要求 `HA1:nonce:nc:cnonce:auth:HA2`）。头部本身仍然
+带着 `qop="auth"`、`nc`、`cnonce`，所以肉眼和 `parse_challenge` 都挑不出毛病——错误只
+存在于服务器重算出的那串十六进制里。`auth.py` 是全包覆盖率最低的模块（34%），这条分支
+一次都没被跑过。
+
+**规则**：凡是要和另一端「算同一个值」的代码，判据必须是对方的重算，不是自己的实现。
+测试按 RFC 公式从**客户端发出的头**重算一遍，而不是断言 `build_header` 的输出和自己一致。
+
+**门禁**：`test_digest_auth.py::DigestHeaderTests` 先用 RFC 2617 §3.5 的公开向量锚住公式
+（只有带 `auth` 才得到 `6629fae49393a05397450978507c4ef1`），再用同一公式复算发出的
+`response`；`DigestRoundTripTests` 起一个按 RFC 校验的本地服务端，摘要算错拿不到 200。
+变异：把 `"auth"` 从 KD 输入里删掉，两条公式断言红；去掉 `_retrying`（第 96 条），
+三条往返用例变 `RecursionError`。
+
+## 96. 重试如果走回自己的钩子链，它会一直重试到栈溢出
+
+**现象**：`session.get(url, auth=HTTPDigestAuth(...), hooks={"response": lambda r:
+auth.handle_401(r, session)})` 对着一个持续 401 的服务端（密码错、nonce 过期、IP 限制）
+连着往返 248 次，然后 `RecursionError`；栈里全是
+`handle_401 -> session.send -> _dispatch_hooks -> hook`。
+
+**根因**：`handle_401` 用 `session.send(retry)` 重发，而 `send` 会重新派发该 session 的
+response 钩子，重发得到的 401 于是又进 `handle_401`，没有任何「这是第二次」的判断。
+requests 用 `num_401_calls` 加「在连接上直接发」避开钩子，这里两样都没有。
+
+**规则**：任何重试都要能回答「我是不是已经在重试里」。重入标志必须覆盖整个重发窗口
+（`finally` 复位），退出条件落在最终响应上——把 401 返回给调用方，而不是继续挑战或静默
+吞掉。顺带：被丢弃的 401 响应要先读空再 `close()`，否则 `history` 会让一条流式 body
+一直挂着连接。
+
+**门禁**：`test_a_server_that_keeps_rejecting_returns_instead_of_recursing`：服务端恒 401，
+断言返回 401、`history` 只有一个 401、服务端只收到 2 次请求；`test_streamed_challenge_body_survives_in_history`
+断言 `history[0].content` 仍可读（是读空不是取消）。变异：去掉 `_retrying`，第一条变成
+RecursionError。
+
+## 97. 门禁的枚举范围写成字面量，新证据就落在范围外
+
+**现象**：仓库里有 73 个 profile（chrome_86..chrome_158）。`audit-h3-profile-support.py`
+报 73，而 `audit-h1-alps-absence.py`、`audit-padding-rule.py`、`audit-tls-version-range.py`
+分别报 72、144 组、72——三个 wire 级门禁少查了一个发行版，且没有任何提示。往 chrome_158
+的 h1 抓包里塞一个 ALPS 扩展，三个门禁全绿（实测 exit 0）。
+
+**根因**：`tools/profile_captures.py` 的 `LAST_MAJOR = 157`，而写抓包的
+`import-reference-captures.py` 已经是 158。范围是抄来的常量，不是从证据里数出来的，
+`iter_majors()` 就停在 157。
+
+**规则**：门禁遍历的集合必须从它要检查的证据派生（抓包目录 + profile 表的 id 集），并且
+「少一份」必须报错，不能靠缩小范围变成通过。字面量可以当断言对象，不能当枚举源。
+
+**门禁**：`iter_majors()` 现在要求 `profiles/chrome_*` 目录与 `normalized_profiles.json`
+的 `profile_id` 集合相等、且从 86 起连续，三个门禁的计数变成 73 / 146 组 / 73。变异四条：
+chrome_158 h1 加 ALPS → h1 门禁红并指名 chrome_158；chrome_158 h2 加 padding → padding
+门禁红；删 `chrome_158/h1/captures.json` → 两个门禁报「no captures」；删整个目录 → 三个
+门禁都报「表与盘不一致」。
+
+## 98. 逐调用的 profile 到了引擎，没到头
+
+**现象**：回显服务器解码线上头。`Session().get(url, impersonate="chrome_158")` 发 4 个头
+（Host、Connection、User-Agent、Accept-Encoding），而引擎配置 key 与构造路径相等——
+Chrome 158 的 TLS 配 4 个裸头。`Session(impersonate="chrome_155")` 同样调用发的是
+chrome_155 的 14 个头，跑在 chrome_158 的引擎上。`Session(impersonate="chrome_158").get(url)`
+才是对的 14 个。模块级 `chrome_client.get(url, impersonate=...)` 看起来正确，只因为它被
+塞进了 `api._SESSION_ONLY`，每次调用建一个私有 Session 绕开了这条路——代价是每次一个
+全新 Chromium context，实测 8.60 ms/req，共享 Session 上同一个 profile 是 2.66。
+
+**根因**：`_prepare_call` 把逐调用 `impersonate=` 放进 `options`，从不盖到
+`request.impersonate`；`_browser_headers` 读的是 `request.impersonate or self.impersonate`，
+逐调用值对它不可见。值到了 `_binding`（所以 TLS 对），到了 `_apply_profile_policy`，唯独
+没到头的合并。`_request_profile` 的注释说「prepare_request 盖到 request 上的值」，这件事
+从未发生。当年修模块级 4 个头的方法是绕开这条路，不是修它。
+
+**规则**：一个 profile 由多个部件组成（TLS/ALPN、头集、头顺序、优先级默认值）；任何
+「逐请求选 profile」的入口必须让所有部件看到同一个值，而不是各自从不同来源解析。
+绕开一条路的修复（把它路由到构造期）要把代价写明白——每次一个引擎——并且留下通往
+根因的路标，否则下一次有人想把代价去掉时，会发现路是坏的。
+
+**门禁**：`_prepare_call` 在返回前把归一化后的逐调用 profile 盖到 `request.impersonate`，
+同步/异步共用这一处。`impersonate` 从 `api._SESSION_ONLY` 移出；`platform` 没有逐调用
+形式，留下。`tests/test_per_call_impersonate.py` 8 条，全部解码线上头：无 profile 会话 +
+逐调用 == 构造路径（14 个、顺序相同）；session=155 + 逐调用 158 == 纯 158；无 profile
+仍是裸传输；异步与同步线上一致；手工 PreparedRequest 走 `send()` 仍用会话 profile；坏
+profile 在发出任何字节前被拒（服务端计数为 0）；模块级调用不建私有 Session（patch
+`api.Session` 为抛错）、首次 builds +1、二次 hits +1；模块级一个 profile 下种的 cookie
+在另一个 profile 下被带上。`test_compat` 里原来的「断言 `_SESSION_ONLY` 含 impersonate」
+改为「断言不含，且该选项被转发给共享 Session 的 `request`」。

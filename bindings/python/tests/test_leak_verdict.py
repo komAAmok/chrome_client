@@ -17,7 +17,10 @@ either answer.
 """
 
 import importlib.util
+import os
 import pathlib
+import stat
+import tempfile
 import unittest
 
 
@@ -28,6 +31,37 @@ def _leak_hunt():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+class CrashRecordTests(unittest.TestCase):
+    """A crashed child must say how it died, not only what it printed last."""
+
+    def setUp(self):
+        self.leak = _leak_hunt()
+
+    @unittest.skipIf(os.name != "posix", "needs a POSIX exit-status script")
+    def test_a_nonzero_exit_is_recorded_with_its_status(self):
+        # Measured on a run whose async-gather child printed all of its samples
+        # and then exited non-zero: the record carried the samples line as its
+        # reason and nothing about the status, so a signal and an exit(1) read
+        # the same.
+        with tempfile.TemporaryDirectory() as directory:
+            script = pathlib.Path(directory) / "child"
+            script.write_text("#!/bin/sh\nexit 3\n")
+            script.chmod(script.stat().st_mode | stat.S_IXUSR)
+            record = self.leak.measure("sync-get", "http://127.0.0.1:1/", 1, 1,
+                                       str(script), 10)
+        self.assertEqual(record["status"], "crash")
+        self.assertEqual(record["returncode"], 3)
+
+    def test_merge_keeps_the_status_of_a_failed_run(self):
+        ok = {"shape": "x", "status": "ok", "verdict": "flat",
+              "fd_series": [1, 1], "late_abs": {"fd": 0, "rss_kib": 0, "threads": 0}}
+        merged = self.leak.merge_runs("x", [ok, dict(ok, status="crash",
+                                                      verdict=None,
+                                                      returncode=-11)])
+        self.assertEqual(merged["runs"][1]["returncode"], -11)
+        self.assertFalse(merged["reproduced"])
 
 
 class LateWindowTests(unittest.TestCase):

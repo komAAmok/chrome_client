@@ -3361,21 +3361,33 @@ class NativeProxyRuleTests(unittest.TestCase):
     def test_module_level_impersonate_reaches_the_engine(self):
         """The verb helpers must honour impersonate= the way Session does.
 
-        ``chrome_client.get(url, impersonate="chrome_158")`` used to send four
-        headers: the option was not in the api module's _SESSION_ONLY list, so it
-        travelled as a *request* option into a shared session built with no
-        profile. _browser_headers returns early when there is no profile, so the
-        captured set was never injected and the call looked like a bare
-        transport with a Chrome User-Agent bolted on.
+        ``chrome_client.get(url, impersonate="chrome_158")`` once sent four
+        headers: the option travelled as a *request* option into a shared
+        session built with no profile, and ``_browser_headers`` returned early
+        because it never saw the per-call profile. It was then parked in
+        ``api._SESSION_ONLY`` -- a private session and a fresh Chromium context
+        per call, 8.60 ms/req against 2.66 for the shared session -- until
+        ``_prepare_call`` stamped the per-call profile onto the Request.
 
-        Verified by decoding the wire, not by inspecting the option: a private
-        session is built from the constructor list, so the count is what proves
-        the value arrived.
+        The wire proof (the captured set on the module-level call, the
+        profile's engine built once and then hit) lives in
+        tests/test_per_call_impersonate.py. What this test pins is the routing:
+        the option is forwarded to the shared session as a per-call option and
+        builds no private Session.
         """
+        from unittest import mock
         from chrome_client._python_impl import api
 
-        self.assertIn("impersonate", api._SESSION_ONLY)
+        self.assertNotIn("impersonate", api._SESSION_ONLY)
         self.assertIn("platform", api._SESSION_ONLY)
+        shared = mock.Mock()
+        url = "http://example.invalid/"
+        profile = "chrome_%d" % LATEST_CHROME
+        with mock.patch.object(api, "shared_session", return_value=shared), \
+                mock.patch.object(api, "Session",
+                                  side_effect=AssertionError("private session built")):
+            api.request("GET", url, impersonate=profile)
+        shared.request.assert_called_once_with("GET", url, impersonate=profile)
 
     def test_a_module_level_call_with_no_profile_stays_a_bare_transport(self):
         """Adding impersonate to the list must not make every call look like Chrome.

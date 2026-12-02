@@ -660,6 +660,27 @@ which only exists because Chromium rejects the input outright:
 | `socks4a://` | `UnsupportedFeature` | asks for remote resolution the Core cannot do |
 | `quic://` | used as given | this project turns `ENABLE_QUIC_PROXY_SUPPORT` on, reported as `MN_CAPABILITY_QUIC_PROXY` |
 
+### `.netrc`: a missing file is remembered for one second
+
+`trust_env=True` asks `get_netrc_auth` on every `prepare_request`, and the common
+answer is "there is no `.netrc`" -- which used to cost two `ENOENT` stats per
+request. On an ordinary filesystem that is ~10 us; on a mount where one stat
+costs 1.58 ms it was 3.09 ms per call (report item R4), so the miss is cached
+for `_NETRC_MISS_RECHECK_SECONDS` (1 s).
+
+What that changes for a caller, in full:
+
+| Situation | Behaviour |
+| --- | --- |
+| `.netrc` absent, then created while the process runs | picked up within 1 s; requests picks it up on the next request |
+| `.netrc` present | stat'ed and re-parsed on every request; edits and deletion take effect immediately |
+| `NETRC` / `HOME` changes | cache key changes, next lookup re-checks |
+| `raise_errors=True` with no file | still returns `None`, no error |
+
+The one-second window is the entire deviation. It exists only for creation,
+never for revocation: a credential that disappears is never used again after the
+request that deleted it.
+
 ## Where each default request header comes from, in Chromium's own source
 
 The facade injects a captured header set (`bindings/python/.../browser_headers.py`),

@@ -1,0 +1,220 @@
+"""Per-call ``impersonate=`` must change the whole profile, headers included.
+
+Measured before ``_prepare_call`` stamped the profile onto the Request: on a
+session with no profile, ``get(url, impersonate="chrome_158")`` ran Chrome 158
+TLS (its engine key equalled the constructor path's) and sent four bare
+headers; on ``Session(impersonate="chrome_155")`` the same call sent
+chrome_155's headers on a chrome_158 engine. The per-call value reached the
+options and the engine, but ``_browser_headers`` reads the profile off the
+Request, so the captured set never saw it. The module-level API had been
+routed around that -- ``impersonate`` in ``api._SESSION_ONLY``, a private
+session and a fresh Chromium context per call, 8.60 ms/req against 2.66 for
+the shared session -- instead of through it.
+
+Every assertion decodes the wire through an echo server. None inspects the
+option dictionaries: the bug was exactly that the dictionaries were right and
+the wire was not.
+"""
+import asyncio
+import json
+import threading
+import unittest
+from unittest import mock
+
+try:
+    from http.server import ThreadingHTTPServer
+except ImportError:  # Python 3.6
+    from socketserver import ThreadingMixIn
+    from http.server import HTTPServer
+
+    class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
+        daemon_threads = True
+
+from http.server import BaseHTTPRequestHandler
+
+import chrome_client
+from chrome_client._python_impl import api
+from chrome_client._python_impl.impersonate import LATEST_CHROME
+
+NEW = "chrome_%d" % LATEST_CHROME
+OLD = "chrome_%d" % (LATEST_CHROME - 3)
+
+#: Fields only the captured set carries. The bare transport sends none of them,
+#: so their presence is what "the profile reached the headers" means.
+CAPTURED = ("sec-ch-ua", "Sec-Fetch-Dest", "Accept-Language",
+            "Upgrade-Insecure-Requests")
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
+    hits = 0
+
+    def _send(self, body, extra=()):
+        self.send_response(200)
+        for name, value in extra:
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        Handler.hits += 1
+        if self.path.startswith("/set-cookie"):
+            return self._send(b"ok", [("Set-Cookie", "sid=ABC; Path=/")])
+        if self.path.startswith("/echo-cookie"):
+            return self._send(repr(self.headers.get("Cookie")).encode(),
+                              [("Content-Type", "text/plain")])
+        items = [[k, v] for k, v in self.headers.items()]
+        self._send(json.dumps(items).encode(), [("Content-Type", "application/json")])
+
+    def log_message(self, *_args):
+        pass
+
+
+def wire(response):
+    """The ordered header list the server saw, as sent."""
+    return [[k, v] for k, v in response.json()]
+
+
+def names(response):
+    return [k for k, _ in wire(response)]
+
+
+class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.thread = threading.Thread(target=cls.server.serve_forever)
+        cls.thread.daemon = True
+        cls.thread.start()
+        cls.url = "http://127.0.0.1:%d/" % cls.server.server_address[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.thread.join(timeout=5)
+
+    @staticmethod
+    def run_async(coro):
+        loop = asyncio.new_event_loop()
+        try:
+            asyncio.set_event_loop(loop)
+            return loop.run_until_complete(coro)
+        finally:
+            loop.close()
+
+    def setUp(self):
+        # Module-level tests count engine builds; start from a fresh shared
+        # session so another test's slots cannot be credited to this one.
+        api.close_shared_session()
+
+    def tearDown(self):
+        api.close_shared_session()
+
+
+class PerCallProfileHeaders(Base):
+    def test_per_call_profile_on_a_plain_session_sends_the_captured_set(self):
+        """The whole point: per-call impersonate= must inject the captured set.
+
+        Before the fix this sent Host, Connection, User-Agent and
+        Accept-Encoding -- Chrome 158 TLS under four bare headers.
+        """
+        with chrome_client.Session() as plain:
+            per_call = wire(plain.get(self.url, impersonate=NEW))
+        with chrome_client.Session(impersonate=NEW) as built:
+            constructor = wire(built.get(self.url))
+        sent = [k for k, _ in per_call]
+        for name in CAPTURED:
+            self.assertIn(name, sent)
+        self.assertEqual(per_call, constructor)
+
+    def test_per_call_profile_overrides_the_session_profile_for_headers(self):
+        """session=OLD plus per-call NEW must send NEW's headers, not OLD's.
+
+        Before the fix the headers followed the session while TLS followed the
+        per-call profile: chrome_155 headers on a chrome_158 engine.
+        """
+        with chrome_client.Session(impersonate=OLD) as mixed:
+            got = wire(mixed.get(self.url, impersonate=NEW))
+        with chrome_client.Session(impersonate=NEW) as fresh:
+            want = wire(fresh.get(self.url))
+        with chrome_client.Session(impersonate=OLD) as stale_session:
+            stale = wire(stale_session.get(self.url))
+        self.assertEqual(got, want)
+        self.assertNotEqual(got, stale)
+        self.assertIn("Chrome/%d.0.0.0" % LATEST_CHROME, dict(got)["User-Agent"])
+
+    def test_no_profile_stays_a_bare_transport(self):
+        """The fix must not make a profile-less call look like Chrome."""
+        with chrome_client.Session() as plain:
+            got = names(plain.get(self.url))
+        for name in CAPTURED:
+            self.assertNotIn(name, got)
+
+    def test_async_per_call_profile_matches_the_sync_wire(self):
+        """Both sessions pass through _prepare_call; the wire must agree."""
+        with chrome_client.Session(impersonate=NEW) as built:
+            want = wire(built.get(self.url))
+
+        async def run():
+            async with chrome_client.AsyncSession() as session:
+                return wire(await session.get(self.url, impersonate=NEW))
+
+        self.assertEqual(self.run_async(run()), want)
+
+    def test_hand_built_prepared_request_keeps_the_session_profile(self):
+        """send() has no options to stamp from; the session profile still applies."""
+        with chrome_client.Session(impersonate=NEW) as session:
+            prepared = session.prepare_request(
+                chrome_client.Request("GET", self.url))
+            got = wire(session.send(prepared))
+        with chrome_client.Session(impersonate=NEW) as built:
+            want = wire(built.get(self.url))
+        self.assertEqual(got, want)
+
+    def test_bad_per_call_profile_is_rejected_before_anything_is_sent(self):
+        """Normalising at the new site keeps the existing refusal, and keeps it
+        ahead of the request: the server sees nothing."""
+        before = Handler.hits
+        with chrome_client.Session() as plain:
+            with self.assertRaises(chrome_client.ImpersonateError):
+                plain.get(self.url, impersonate="chrome")
+        self.assertEqual(Handler.hits, before)
+
+
+class ModuleLevelImpersonate(Base):
+    def test_runs_on_the_shared_session_and_caches_the_profile(self):
+        """No private session; the profile's engine is built once, then reused.
+
+        Before: impersonate sat in api._SESSION_ONLY, so every module-level
+        call built a private Session and a fresh Chromium context.
+        """
+        shared = api.shared_session()
+        with chrome_client.Session(impersonate=NEW) as built:
+            want = wire(built.get(self.url))
+        before = shared.stats
+        with mock.patch.object(api, "Session",
+                               side_effect=AssertionError("private session built")):
+            first = wire(api.get(self.url, impersonate=NEW))
+            after_first = shared.stats
+            second = wire(api.get(self.url, impersonate=NEW))
+        self.assertEqual(first, want)
+        self.assertEqual(second, want)
+        self.assertEqual(after_first["builds"], before["builds"] + 1)
+        self.assertEqual(shared.stats["builds"], after_first["builds"])
+        self.assertEqual(shared.stats["hits"], after_first["hits"] + 1)
+
+    def test_seeds_the_session_jar_into_a_new_profile_slot(self):
+        """A cookie set under one profile is sent under another at module level.
+
+        Module-level calls share the jar. The per-profile engine slot starts
+        empty, and _seed_store_from_jar is what carries the cookie over.
+        """
+        api.get(self.url + "set-cookie", impersonate=OLD)
+        echoed = api.get(self.url + "echo-cookie", impersonate=NEW).text
+        self.assertIn("sid=ABC", echoed)
+
+
+if __name__ == "__main__":
+    unittest.main()

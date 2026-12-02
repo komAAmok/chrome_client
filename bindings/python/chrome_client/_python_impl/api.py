@@ -23,6 +23,16 @@ from .sessions import AsyncSession, Session
 #: ``Session`` does not accept it. Listing it here forwarded it to
 #: ``Session(**constructor)``, so ``chrome_client.get(url, max_clients=2)``
 #: raised TypeError instead of being accepted for curl_cffi parity.
+#:
+#: ``impersonate`` is deliberately absent too. It has a per-call form
+#: (``Session.request(..., impersonate=)``), so routing it through the
+#: constructor built a private session -- and a fresh Chromium context -- per
+#: call: measured 8.60 ms/req against 2.66 ms/req for the same profile on the
+#: shared session. It used to be listed here because the per-call path did not
+#: inject the captured header set (four bare headers on Chrome TLS); that is
+#: fixed where it belonged, in ``_prepare_call``, and the wire test is in
+#: tests/test_per_call_impersonate.py. ``platform`` has no per-call form and
+#: stays.
 _SESSION_ONLY = ("base_url", "default_headers", "trust_env", "max_engines",
                  "user_agent", "accept_language", "cache", "response_class",
                  # header_policy configures the session, not one call: the strict
@@ -32,7 +42,7 @@ _SESSION_ONLY = ("base_url", "default_headers", "trust_env", "max_engines",
                  # header_policy="drop") raised TypeError from Session.request,
                  # so the advice in the message was unreachable from the
                  # module-level API (measured on the 0.2.18 wheel).
-                 "proxy_auth", "impersonate", "platform", "header_policy")
+                 "proxy_auth", "platform", "header_policy")
 
 #: Options curl_cffi accepts that the synchronous path has no equivalent for.
 #: Dropped rather than forwarded: ``Session`` would reject the keyword.

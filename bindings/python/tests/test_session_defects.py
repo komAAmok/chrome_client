@@ -1129,7 +1129,13 @@ class NoneMeansDefaultTests(unittest.TestCase):
     def test_trust_env_none_does_not_ignore_the_environment(self):
         import os
 
-        saved = os.environ.get("HTTP_PROXY")
+        # NO_PROXY on the host would bypass this loopback URL -- a plain
+        # "NO_PROXY=localhost,127.0.0.1" did exactly that on a CI image -- and
+        # the bypass would read as a trust_env defect.
+        saved = {name: value for name, value in os.environ.items()
+                 if name.lower().endswith("_proxy")}
+        for name in saved:
+            del os.environ[name]
         os.environ["HTTP_PROXY"] = "http://env.invalid:3128"
         try:
             with chrome_client.Session(trust_env=None) as session:
@@ -1137,10 +1143,10 @@ class NoneMeansDefaultTests(unittest.TestCase):
                     session._effective_proxy(self.base, None, None),
                     "http://env.invalid:3128")
         finally:
-            if saved is None:
-                os.environ.pop("HTTP_PROXY", None)
-            else:
-                os.environ["HTTP_PROXY"] = saved
+            for name in list(os.environ):
+                if name.lower().endswith("_proxy"):
+                    del os.environ[name]
+            os.environ.update(saved)
 
     def test_default_headers_none_still_injects_the_profile_set(self):
         """`default_headers=None` used to drop all twelve captured headers."""

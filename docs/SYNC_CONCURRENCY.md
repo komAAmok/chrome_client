@@ -367,6 +367,8 @@ def _netrc_candidates():
 
 1. **只缓存展开，不缓存 `stat`。** 一次 `stat` 约 0.005 ms，而它是进程运行期间
    **会变**的部分。把存在性也缓存掉，等于让运行中新建或删除的 `.netrc` 永远不被发现。
+   （第二轮在 §5.6 里把「未命中」单独缓存了一秒：普通文件系统上仍然不值得，
+   但慢文件系统上两次 ENOENT stat 会变成 3.09 ms/请求。）
 2. **`_UNSET` 哨兵而不是 `None`。** 第一版把「查过了，没有文件」记成 `path=None`，
    于是这个状态和「还没查过」无法区分——**最常见的无 `.netrc` 场景反而每请求重查**。
    实测那一版 `_netrc_path` 仍是 0.15 ms/次，等于没优化。这是本次唯一一次
@@ -406,6 +408,58 @@ def _netrc_candidates():
 
 差距不是 Python 开销（38 us），而是**每请求两次跨线程唤醒**（网络线程 → 等待线程），
 以及 Chromium 自己的请求生命周期。这是这个架构的固有成本，不是缺陷。
+
+---
+
+## 5.6 优化实施记录：缓存 `.netrc` 的「未命中」
+
+§5.5 之后剩下的每请求文件系统成本，是**两次 ENOENT `stat`**（`~/.netrc`、
+`~/_netrc`）。普通盘上只有几微秒；但在 `stat` 单次 1.58 ms 的挂载点（本项目实测的
+`hpvs_fs`，`/home/user` 就在这里）上，`prepare_request` 变成 **3.09 ms/请求**，
+超出 80 us 预算 39 倍——报告里的 R4，没有任何代码回归，纯粹是文件系统特性。
+
+### 修改
+
+只缓存**未命中**，命中路径完全不动：
+
+```python
+_NETRC_MISS_RECHECK_SECONDS = 1.0
+_netrc_miss_cache = {"entry": _UNSET}          # (paths, expires)
+
+def _netrc_path():
+    paths = _netrc_candidates()
+    entry = _netrc_miss_cache["entry"]
+    if entry is not _UNSET and entry[0] == paths and _netrc_now() < entry[1]:
+        return None                            # 窗口内不再 stat
+    for path in paths:
+        if os.path.exists(path):
+            _netrc_miss_cache["entry"] = _UNSET
+            return path                        # 命中仍每次 stat
+    _netrc_miss_cache["entry"] = (paths, _netrc_now() + _NETRC_MISS_RECHECK_SECONDS)
+    return None
+```
+
+三个约束：
+
+1. **只缓存未命中。** 无 `.netrc` 是常态，也是最贵的那条路；文件存在时本来就要
+   解析（`netrc()` 内部自己还会 stat），多一次 stat 是噪声。
+2. **删除和修改立即生效。** 命中不缓存，且每次都重新解析文件，所以吊销或改密码
+   不受这一秒影响。只有「运行中新建 `.netrc`」最多晚一秒被发现（requests 是下一次
+   请求就发现）——这是缓存唯一的行为代价，写在常量的注释里。
+3. **槽里放一个 tuple。** `(paths, expires)` 一次赋值，线程不会把一组候选路径和
+   另一组的截止时间配在一起。
+
+### 效果（同一台机器，60 次 `prepare_request`，`HOME` 下无 `.netrc`）
+
+| 场景 | 修改前 | 修改后 |
+| --- | --- | --- |
+| 普通 `stat` | p50 19.2–29.0 us，120 次 stat / 60 请求（3 轮） | p50 19.8–20.2 us，2 次 stat / 60 请求（3 轮） |
+| `os.path.exists` 注入 1.5 ms 延迟 | p50 **3234–3265 us**（3 轮） | p50 **19.8–20.2 us**（首个请求 3.40–3.58 ms 付一次） |
+
+普通盘上差别落在噪声里（两次 stat 只有几微秒，p50 的 19 us 与 20 us 不可区分）；
+慢盘上是约 160 倍。回归测试 `test_netrc_cache.test_a_slow_stat_does_not_reach_every_request`
+用 `os.path.exists` 里的 1.5 ms sleep 复现慢盘，断言 30 次 `prepare_request` 只 stat
+一次且 p50 < 500 us，这样这条性质不再依赖某台机器的文件系统。
 
 ---
 

@@ -4,10 +4,11 @@ import base64
 import hashlib
 import os
 import re
+import threading
 import time
 from urllib.parse import urlparse
 
-from .exceptions import UnsupportedFeature
+from .exceptions import StreamConsumedError, UnsupportedFeature
 
 
 def _basic_auth_str(username, password):
@@ -50,28 +51,115 @@ class HTTPProxyAuth(HTTPBasicAuth):
         return request
 
 
+#: Effective ports, so that ``https://host`` and ``https://host:443`` are one
+#: protection space.
+_DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443}
+
+
+def _origin(url):
+    """Scheme, host and effective port of ``url``: the part of a protection
+    space (RFC 7235 §2.2) a client knows before a challenge names its realm."""
+    parts = urlparse(url)
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    if port is None:
+        port = _DEFAULT_PORTS.get(parts.scheme.lower())
+    return (parts.scheme.lower(), (parts.hostname or "").lower(), port)
+
+
 class HTTPDigestAuth(AuthBase):
     """Digest auth over a single challenge round trip.
 
     Unlike requests this cannot hook the 401 response transparently, because the
-    Core follows and completes the request itself.  Use
-    ``handle_401(response, session)`` from a ``response`` hook, or pass the
-    challenge in explicitly.
+    Core follows and completes the request itself.  Use ``handle_401`` from a
+    ``response`` hook, wrapping it so the session is bound::
+
+        auth = HTTPDigestAuth("user", "password")
+        session.get(url, auth=auth,
+                    hooks={"response": lambda r: auth.handle_401(r, session)})
+
+    Passing ``auth.handle_401`` itself does not work: a hook is called with the
+    response alone, so the method's ``session`` parameter would be missing.
     """
 
     def __init__(self, username, password):
         self.username = username
         self.password = password
-        self.chal = {}
-        self.nonce_count = 0
-        self.last_nonce = ""
+        #: Per thread, the way ``requests`` keeps its digest state and its 401
+        #: counter: one handler is commonly shared by every request of a
+        #: session, and the challenge, its nonce count and the retry guard each
+        #: describe one thread's conversation with one server. Kept on the
+        #: object, a second thread's first request went out with the first
+        #: thread's challenge and counted the same nonce again, and a 401
+        #: arriving on another thread while a retry was in flight came back
+        #: unanswered (measured: that thread was handed its challenge as the
+        #: final answer).
+        self._local = threading.local()
 
-    def parse_challenge(self, header):
+    def _init_state(self):
+        """Per-thread defaults, set the first time a thread touches the state."""
+        if not getattr(self._local, "ready", False):
+            self._local.chal = {}
+            self._local.nonce_count = 0
+            self._local.last_nonce = ""
+            self._local.space = None
+            self._local.ready = True
+
+    @property
+    def chal(self):
+        """The parsed challenge, ``{}`` until :meth:`parse_challenge` runs."""
+        self._init_state()
+        return self._local.chal
+
+    @chal.setter
+    def chal(self, value):
+        self._init_state()
+        self._local.chal = value
+
+    @property
+    def nonce_count(self):
+        """How many headers the current nonce has been used for on this thread."""
+        self._init_state()
+        return self._local.nonce_count
+
+    @nonce_count.setter
+    def nonce_count(self, value):
+        self._init_state()
+        self._local.nonce_count = value
+
+    @property
+    def last_nonce(self):
+        """The nonce the last header on this thread was built with."""
+        self._init_state()
+        return self._local.last_nonce
+
+    @last_nonce.setter
+    def last_nonce(self, value):
+        self._init_state()
+        self._local.last_nonce = value
+
+    @property
+    def _space(self):
+        """The origin the current challenge came from, ``None`` if unknown."""
+        self._init_state()
+        return self._local.space
+
+    def parse_challenge(self, header, url=None):
+        """Parses a ``WWW-Authenticate: Digest ...`` header.
+
+        ``url`` is the request the challenge answered. It fixes the protection
+        space the challenge is good for, which is what :meth:`__call__` checks
+        before it sends a pre-emptive header; without it none is sent.
+        """
         if not header or not header.lower().startswith("digest "):
             return {}
         pattern = re.compile(r'(\w+)=(?:"([^"]*)"|([^,]*))')
         self.chal = {name: (quoted if quoted else bare).strip()
                      for name, quoted, bare in pattern.findall(header[7:])}
+        self._init_state()
+        self._local.space = _origin(url) if url is not None else None
         return self.chal
 
     def build_header(self, method, url):
@@ -125,7 +213,14 @@ class HTTPDigestAuth(AuthBase):
             response = hash_utf8("%s:%s:%s" % (ha1, nonce, ha2))
             use_qop = None
         elif "auth" in offered:
-            response = hash_utf8("%s:%s:%s:%s:%s" % (ha1, nonce, ncvalue, cnonce, ha2))
+            # RFC 7616 §3.4.1: with qop the KD input is
+            # HA1:nonce:nc:cnonce:qop:HA2.  Omitting the qop value still
+            # produces a well-formed header, so the failure surfaced as a
+            # plain 401 from every qop server and looked like bad credentials.
+            # Pinned against the RFC 2617 §3.5 vector, which this reproduces
+            # only with "auth" in the input (6629fae49393a05397450978507c4ef1).
+            response = hash_utf8("%s:%s:%s:%s:%s:%s" % (
+                ha1, nonce, ncvalue, cnonce, "auth", ha2))
             use_qop = "auth"
         else:
             raise UnsupportedFeature(
@@ -143,21 +238,52 @@ class HTTPDigestAuth(AuthBase):
         return "Digest " + ", ".join(parts)
 
     def __call__(self, request):
-        if self.chal:
+        # Pre-emptive headers only inside the protection space the challenge
+        # came from. The realm is known only from a challenge, so the origin
+        # decides; another realm on the same origin answers 401 and its
+        # challenge replaces this one. Before this check the header went to
+        # every URL of the session once any server had asked (measured: a
+        # plain 200 endpoint on another port received it).
+        if self.chal and self._space == _origin(request.url):
             request.headers["Authorization"] = self.build_header(request.method,
                                                                  request.url)
         return request
 
     def handle_401(self, response, session, **kwargs):
-        """Retries a 401 with the challenge applied; usable as a response hook."""
-        if response.status_code != 401:
+        """Retries a 401 with the challenge applied; usable as a response hook.
+
+        Must be bound to the session it retries on -- see the class docstring
+        for the wrapper form.
+        """
+        if response.status_code != 401 or getattr(self._local, "retrying", False):
+            # A 401 for the request this handler just retried is the final
+            # answer, not a new challenge. Retrying again would re-enter here
+            # through ``session.send``'s own hook dispatch, forever.
             return response
-        self.parse_challenge(response.headers.get("www-authenticate", ""))
-        if not self.chal:
+        chal = self.parse_challenge(response.headers.get("www-authenticate", ""),
+                                    response.url)
+        if not chal:
+            # Not a Digest challenge, and a challenge kept from another
+            # response is not for this server: retrying with it sent that
+            # server the other server's realm and nonce, and the digest
+            # derived from them.
             return response
         retry = response.request.copy()
         retry.headers["Authorization"] = self.build_header(retry.method, retry.url)
-        retried = session.send(retry, **kwargs)
+        # The challenge body belongs to the request being discarded. Drain it so
+        # ``history[0].content`` still answers (requests allows that), then close
+        # it: a streamed 401 left open would hold its connection for as long as
+        # the retried response keeps its history.
+        try:
+            response.content
+        except StreamConsumedError:
+            pass
+        response.close()
+        self._local.retrying = True
+        try:
+            retried = session.send(retry, **kwargs)
+        finally:
+            self._local.retrying = False
         retried.history = list(response.history) + [response]
         return retried
 

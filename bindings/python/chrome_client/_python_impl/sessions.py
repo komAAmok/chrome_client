@@ -2595,11 +2595,12 @@ class BaseSession(object):
     def _request_profile(self, request, options=None):
         """Returns the profile a request will run under.
 
-        Three sources, highest first: what prepare_request stamped on the
-        request, the per-call ``impersonate=`` the options carry, and the
-        session's own. A PreparedRequest built by hand and handed to send() has
-        none of the first two, which is why the session value is a fallback
-        rather than the only source.
+        Three sources, highest first: the profile ``_prepare_call`` stamped on
+        the request from the per-call ``impersonate=``, that same per-call value
+        in the options (for a Request that reached send() without the stamp),
+        and the session's own. A PreparedRequest built by hand and handed to
+        send() has none of the first two, which is why the session value is a
+        fallback rather than the only source.
 
         Args:
             request: The prepared request.
@@ -2808,7 +2809,8 @@ class BaseSession(object):
 
         Two things are deliberately *not* injected:
 
-        * Nothing at all when ``impersonate`` is ``None`` or ``default_headers=False``.
+        * Nothing at all when the effective profile is ``None`` -- no per-call
+          ``impersonate=`` and none on the session -- or ``default_headers=False``.
           A session that never claimed a profile must not start looking like Chrome,
           and the switch is how a caller who wants the bare transport turns it off.
         * ``Accept-Language`` keeps the caller's value when the session set
@@ -2847,12 +2849,12 @@ class BaseSession(object):
             caller, keep_accept_language=not replaced)
         if not self.default_headers or not profile:
             return _reorder_wire_prefix(caller)
-        accept_language = self.accept_language
-        if not accept_language and caller is not None:
-            # The Core owns Accept-Language when the session set one; only inject
-            # the captured value when nothing else will produce the header.
-            accept_language = None
-        captured = browser_headers(profile, accept_language, self.platform)
+        # ``self.accept_language`` is passed as-is: when it is empty the Core
+        # produces the header from the engine field and the captured value must
+        # stay out of the way, which is exactly what a falsy override does in
+        # ``browser_headers``. A branch here used to rewrite falsy to ``None``,
+        # which cannot change the pair list -- only the memo key.
+        captured = browser_headers(profile, self.accept_language, self.platform)
         if not captured:
             return caller
         if caller is not None or dropped:
@@ -4199,6 +4201,21 @@ class BaseSession(object):
             "raise_for_status": values.get("raise_for_status"),
             "discard_cookies": values.get("discard_cookies"),
         }
+        # A per-call ``impersonate=`` names the profile THIS request runs under,
+        # and the captured header set is part of the profile, so it has to reach
+        # ``_browser_headers`` -- which reads the profile off the Request, not
+        # off the options. Until now the value lived only in ``options``: it
+        # reached the engine, so TLS/ALPN followed the per-call profile, while
+        # the headers did not. Measured on the wire: a plain session with
+        # ``impersonate="chrome_158"`` sent Chrome 158 TLS with four bare
+        # headers, and ``Session(impersonate="chrome_155")`` given a per-call
+        # chrome_158 sent chrome_155's headers on a chrome_158 engine. Stamped
+        # here, the one place both sessions pass through, so the two cannot
+        # disagree. Normalised for the same reason __init__ normalises: the
+        # header tables and the engine key are both keyed by chrome_<major>.
+        per_call = options.get("impersonate")
+        if per_call is not None:
+            request.impersonate = normalize_impersonate(per_call)
         return request, options
 
     def _open_websocket(self, url, origin, headers, timeout, proxy, proxies,
