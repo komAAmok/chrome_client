@@ -1,6 +1,6 @@
 # chrome_client 项目状态
 
-记录时间：2026-11-27。本文覆盖已完成、进行中、已知缺陷和后续计划。数字都来自本机
+记录时间：2026-12-04。本文覆盖已完成、进行中、已知缺陷和后续计划。数字都来自本机
 实测，可用 `tools/` 下的脚本复现。
 
 ## 项目定位
@@ -18,6 +18,22 @@
 
 ## 已完成
 
+### 发布轮（自上次 tag 以来的累积）：Chrome 158 请求头上下文计划 + 审查修复
+
+这一节的十个提交是在两个 tag 之间累积的，本次打包发布。**九个平台产物已按新版本号重建**，
+`audit-core-source-fingerprint.py` / `audit-abi-layout.py` / `audit-core-binaries.sh` 全绿。
+
+| 主题 | 内容 | 主要文件 |
+| --- | --- | --- |
+| Chrome 158 请求头上下文计划 | 新增 `header_plan.py`：按调用上下文（导航 / 子资源 / fetch）决定 `Sec-Fetch-*`、`sec-ch-ua` 与顺序，并作为默认 profile 的策略来源 | `_python_impl/header_plan.py`(+565)、`docs/HEADER_ORDERING_PLAN.md`(+588)、`test_header_plan_158.py`、`test_header_plan_h2_158.py`、`test_profile_header_matrix.py` |
+| per-call 空 profile | `get(url, impersonate="")` 曾回退到 session profile；现在按 `is not None` 读取，空串走 `normalize_impersonate` 得 `None`，策略层拒绝 | `sessions.py`、`test_per_call_impersonate.py`、`COMPATIBILITY_BOUNDARY.md` |
+| 自定义 adapter 语义 | `Session`/`AsyncSession` 共用 `_uses_core_adapter()` / `_adapter_send_options()` / `_finish_response()`：异步也走 adapter、跑 hooks 与 `raise_for_status`、补齐 session 传输默认、持久化 adapter 响应的 cookie | `sessions.py`、`adapters.py`、`test_compat.py` |
+| Digest 并发与预授权 | 预授权范围内的并发请求共用 challenge 结果；`.netrc` 未命中也有缓存（只缓存展开、不缓存 stat） | `auth.py`(+156)、`utils.py`、`test_digest_auth.py`(+435)、`test_netrc_cache.py` |
+| ABI 头注释清理 | `core/abi/minicronet.h` 删掉 39 行**空注释行**（`git diff -w` 为空），不改任何结构体、符号或版本 | `core/abi/minicronet.h` |
+
+测试：本机 `unittest discover` **706 条通过 / 2 跳过**（172.3 s）。云端记录为 `697 passed, 9 skipped, 192 subtests`，两者差异来自本机跳过的 2 条。
+
+## 已完成
 ### 审查修复（2026-12-03）：per-call 空 profile 与 profile 策略
 
 `Session(impersonate="chrome_155", header_policy="profile").get(url, impersonate="")`

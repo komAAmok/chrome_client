@@ -1,0 +1,126 @@
+{
+  "failures": 0,
+  "requests_per_batch": 60,
+  "shapes": [
+    {
+      "fd": [
+        10,
+        10,
+        10
+      ],
+      "fd_growth": 0,
+      "limits": {
+        "fd": 8,
+        "rss_kib": 24576
+      },
+      "rss_growth_kib": -28,
+      "rss_kib": [
+        35268,
+        35272,
+        35244
+      ],
+      "shape": "sync-get",
+      "status": "pass"
+    },
+    {
+      "fd": [
+        10,
+        10,
+        10
+      ],
+      "fd_growth": 0,
+      "limits": {
+        "fd": 8,
+        "rss_kib": 24576
+      },
+      "rss_growth_kib": 0,
+      "rss_kib": [
+        35180,
+        35212,
+        35212
+      ],
+      "shape": "sync-stream",
+      "status": "pass"
+    },
+    {
+      "fd": [
+        10,
+        11,
+        11
+      ],
+      "fd_growth": 0,
+      "limits": {
+        "fd": 8,
+        "rss_kib": 24576
+      },
+      "rss_growth_kib": 4,
+      "rss_kib": [
+        35160,
+        35512,
+        35516
+      ],
+      "shape": "sync-abandon",
+      "status": "pass"
+    },
+    {
+      "fd": [
+        10,
+        10,
+        10
+      ],
+      "fd_growth": 0,
+      "limits": {
+        "fd": 8,
+        "rss_kib": 24576
+      },
+      "rss_growth_kib": 32,
+      "rss_kib": [
+        36388,
+        36496,
+        36528
+      ],
+      "shape": "async-gather",
+      "status": "pass"
+    },
+    {
+      "fd": [
+        10,
+        10,
+        10
+      ],
+      "fd_growth": 0,
+      "limits": {
+        "fd": 8,
+        "rss_kib": 24576
+      },
+      "rss_growth_kib": 0,
+      "rss_kib": [
+        35084,
+        35116,
+        35116
+      ],
+      "shape": "error-path",
+      "status": "pass"
+    },
+    {
+      "fd": [
+        10,
+        10,
+        11
+      ],
+      "fd_growth": 1,
+      "limits": {
+        "fd": 8,
+        "rss_kib": 24576
+      },
+      "rss_growth_kib": 356,
+      "rss_kib": [
+        35412,
+        35396,
+        35752
+      ],
+      "shape": "discard-path",
+      "status": "pass"
+    }
+  ]
+}
