@@ -1155,7 +1155,10 @@ order, and Chromium inserts `Host` / `Connection` / `Content-Length` before
 merging the extra headers, which is the order the capture itself shows.
 
 A session with no profile (`impersonate=""`) has no capture, so this policy
-raises `UnsupportedFeature` rather than inventing a set.
+raises `UnsupportedFeature` rather than inventing a set. A per-call
+`impersonate=""` is the same explicit claim, not an omitted option: it also
+raises under this policy instead of letting the session's profile supply the
+set the caller opted out of.
 
 ### 签名头（`X-Signature` 一类）：`header_allow` 是唯一的放行方式
 

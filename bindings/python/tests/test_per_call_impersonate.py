@@ -164,6 +164,16 @@ class PerCallProfileHeaders(Base):
         for name in ("sec-ch-ua", "Sec-Fetch-Dest", "Upgrade-Insecure-Requests"):
             self.assertNotIn(name, got)
 
+    def test_async_blank_per_call_claim_is_refused_by_profile_policy(self):
+        """The async send path must give the blank override the same meaning."""
+        async def run():
+            async with chrome_client.AsyncSession(
+                    impersonate=NEW, header_policy="profile") as session:
+                with self.assertRaises(chrome_client.UnsupportedFeature):
+                    await session.get(self.url, impersonate="")
+
+        self.run_async(run())
+
     def test_async_per_call_profile_matches_the_sync_wire(self):
         """Both sessions pass through _prepare_call; the wire must agree."""
         with chrome_client.Session(impersonate=NEW) as built:

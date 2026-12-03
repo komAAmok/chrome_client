@@ -2664,9 +2664,15 @@ class BaseSession(object):
         Returns:
             A ``chrome_<major>`` name, or None.
         """
-        return (getattr(request, "impersonate", None)
-                or (options or {}).get("impersonate")
-                or self.impersonate)
+        per_call = (options or {}).get("impersonate")
+        if per_call is not None:
+            # ``""`` is the explicit spelling for the bare transport.  Using
+            # truthiness here treated it as "not supplied" and fell back to the
+            # session profile, so ``header_policy="profile"`` filtered the
+            # request against a capture the caller had just opted out of
+            # instead of refusing it like the constructor spelling does.
+            return normalize_impersonate(per_call)
+        return getattr(request, "impersonate", None) or self.impersonate
 
     def _apply_profile_policy(self, headers, profile):
         """Applies ``header_policy="profile"`` to one request.

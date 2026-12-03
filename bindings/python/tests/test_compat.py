@@ -2221,6 +2221,19 @@ class HopByHopHeaderTests(unittest.TestCase):
             with self.assertRaises(chrome_client.UnsupportedFeature):
                 session.get(self.base)
 
+    def test_profile_policy_refuses_a_per_call_claim_of_no_profile(self):
+        """A blank per-call profile is explicit, not an omitted option.
+
+        The request reached the origin with 200 before this fix: the header
+        merge respected the blank override, but the policy's profile lookup
+        used ``or`` and fell back to the session profile, so it filtered
+        against a capture the caller had opted out of instead of refusing.
+        """
+        with chrome_client.Session(impersonate="chrome_155",
+                                   header_policy="profile") as session:
+            with self.assertRaises(chrome_client.UnsupportedFeature):
+                session.get(self.base, impersonate="")
+
     def test_a_caller_transfer_encoding_never_reaches_the_wire(self):
         """Reverses a decision that was pinned the other way for requests parity.
 

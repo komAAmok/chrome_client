@@ -18,6 +18,16 @@
 
 ## 已完成
 
+### 审查修复（2026-12-03）：per-call 空 profile 与 profile 策略
+
+`Session(impersonate="chrome_155", header_policy="profile").get(url, impersonate="")`
+在修复前返回 200：header 合并尊重了空覆盖，但策略的 profile 查找用 `or` 回退到
+session profile，于是按调用方已放弃的抓包过滤，而不是像构造器空 profile 一样抛
+`UnsupportedFeature`。`_request_profile` 现在先按 `is not None` 读取 per-call 值，
+空串经 `normalize_impersonate` 得到 `None`，策略拒绝。同步与异步回归分别加在
+`test_compat` 和 `test_per_call_impersonate`；云端全量 `692 passed, 9 skipped,
+192 subtests passed`。
+
 ### 性能审计轮：facade 四项 + Core 三项 + 九平台重建
 
 完整记录与全部实测数据见 [PERF_AUDIT_0.2.20.md](PERF_AUDIT_0.2.20.md)（文件名沿用审计开始时的版本号）。
