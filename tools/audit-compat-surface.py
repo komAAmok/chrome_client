@@ -104,6 +104,9 @@ SURFACE = {
     "retry": "REQUEST",
     "discard_cookies": "REQUEST",
     "header_policy": "REQUEST",
+    # Facade-only: it selects which measured header context the injector
+    # applies; no ABI field carries it and the Core never sees the name.
+    "request_context": "FACADE",
     # Facade-only: it widens which caller names header_policy="profile" keeps.
     # No ABI field carries it, and the Core never sees the list.
     "header_allow": "FACADE",

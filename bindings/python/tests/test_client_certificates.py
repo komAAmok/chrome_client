@@ -163,6 +163,23 @@ class ClientCertificateTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.server.seen, ["client.test"])
 
+    def test_per_request_cert_pair_authenticates(self):
+        """``request(cert=...)`` must reach the engine, not only Session().__init__.
+
+        _prepare_call() used to leave cert out of the options dictionary, so the
+        per-call value was accepted and then discarded: the server saw no
+        certificate and answered ERR_SSL_CLIENT_AUTH_CERT_NEEDED.  A direct
+        send(prepared, cert=...) still worked, which is why the constructor and
+        send tests did not catch it.
+        """
+        with chrome_client.Session(verify=self.certs.ca) as session:
+            response = session.get(
+                self.server.url(),
+                cert=(self.certs.client_cert, self.certs.client_key),
+                timeout=10)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.server.seen, ["client.test"])
+
     def test_without_certificate_fails_loudly(self):
         with chrome_client.Session(verify=self.certs.ca) as session:
             with self.assertRaises(chrome_client.SSLError):

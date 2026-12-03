@@ -407,6 +407,7 @@ class _StreamFlag(int):
         extra_fp: Optional[Union[ExtraFingerprints, Mapping[str, Any]]] = None,
         content_callback: Optional[ContentCallback] = None,
         raise_for_status: Optional[bool] = None,
+        request_context: Optional[str] = None,
     ) -> "_StreamContext":
         """Opens a streamed request, curl_cffi style.
 
@@ -428,7 +429,8 @@ class _StreamFlag(int):
             proxies: Per-call proxy mapping, merged over the session's.
             hooks: Per-call response hooks.
             verify: ``True``/``False``/CA bundle path, for this call only.
-            cert: Rejected; ABI v8 has no client-certificate setting.
+            cert: Client certificate pair, combined PEM path, or per-call override;
+                presented only when the server asks.
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
@@ -448,6 +450,8 @@ class _StreamFlag(int):
             content_callback: Called with the fully buffered body on non-streaming
                 requests.
             raise_for_status: Check the response before returning it.
+            request_context: Optional measured-header context override, e.g.
+                ``"fetch_cors"`` or ``"form_navigation"``.
 
         Returns:
             A context manager yielding the :class:`~chrome_client.Response`, so
@@ -494,6 +498,7 @@ class _AsyncStreamFlag(int):
         extra_fp: Optional[Union[ExtraFingerprints, Mapping[str, Any]]] = None,
         content_callback: Optional[ContentCallback] = None,
         raise_for_status: Optional[bool] = None,
+        request_context: Optional[str] = None,
     ) -> "_AsyncStreamContext":
         """Opens a streamed request on an :class:`AsyncSession`.
 
@@ -515,7 +520,8 @@ class _AsyncStreamFlag(int):
             proxies: Per-call proxy mapping, merged over the session's.
             hooks: Per-call response hooks.
             verify: ``True``/``False``/CA bundle path, for this call only.
-            cert: Rejected; ABI v8 has no client-certificate setting.
+            cert: Client certificate pair, combined PEM path, or per-call override;
+                presented only when the server asks.
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
@@ -535,6 +541,8 @@ class _AsyncStreamFlag(int):
             content_callback: Called with the fully buffered body on non-streaming
                 requests.
             raise_for_status: Check the response before returning it.
+            request_context: Optional measured-header context override, e.g.
+                ``"fetch_cors"`` or ``"form_navigation"``.
 
         Returns:
             An async context manager yielding the
@@ -749,8 +757,8 @@ class BaseSession:
             params: Default query parameters.
             auth: Default auth: a callable, an :class:`~chrome_client.AuthBase`,
                 or a ``(user, password)`` tuple.
-            cert: Rejected. Client certificates need a Core setting ABI v8 does
-                not expose.
+            cert: Client certificate pair, combined PEM path, or ``None``.
+                Presented only when the server asks.
             stream: Default for the per-request ``stream=`` flag.
             hooks: ``{"response": callable}`` hooks.
             trust_env: Read ``HTTP_PROXY``/``HTTPS_PROXY``/``NO_PROXY``,
@@ -1055,6 +1063,7 @@ class Session(BaseSession):
         extra_fp: Optional[Union[ExtraFingerprints, Mapping[str, Any]]] = None,
         content_callback: Optional[ContentCallback] = None,
         raise_for_status: Optional[bool] = None,
+        request_context: Optional[str] = None,
     ) -> Response:
         """Sends one request and returns a :class:`~chrome_client.Response`.
 
@@ -1081,7 +1090,8 @@ class Session(BaseSession):
             stream: ``True`` leaves the body unread so ``iter_content`` can
                 consume it incrementally.
             verify: ``True``/``False``/CA bundle path, for this call only.
-            cert: Rejected; ABI v8 has no client-certificate setting.
+            cert: Client certificate pair, combined PEM path, or per-call
+                override; presented only when the server asks.
             json: JSON body. Implies ``Content-Type: application/json`` unless
                 a header already sets it.
             content: Raw body bytes; an alternative to ``data=`` for
@@ -1102,6 +1112,8 @@ class Session(BaseSession):
             content_callback: Called with the fully buffered body on
                 non-streaming requests.
             raise_for_status: Check the response before returning it.
+            request_context: Optional measured-header context override, e.g.
+                ``"fetch_cors"`` or ``"form_navigation"``.
 
         Returns:
             The final :class:`~chrome_client.Response`, with ``history`` holding
@@ -1161,7 +1173,8 @@ class Session(BaseSession):
             stream: ``True`` leaves the body unread so ``iter_content`` can consume it
                 incrementally.
             verify: ``True``/``False``/CA bundle path, for this call only.
-            cert: Rejected; ABI v8 has no client-certificate setting.
+            cert: Client certificate pair, combined PEM path, or per-call override;
+                presented only when the server asks.
             impersonate: Profile override for this call, either an exact
                 ``chrome_<major>`` name or a curl_cffi ``chrome<major>`` alias.
             proxy: Proxy URL for this call; wins over ``proxies``.
@@ -1227,6 +1240,7 @@ class Session(BaseSession):
         extra_fp: Optional[Union[ExtraFingerprints, Mapping[str, Any]]] = None,
         content_callback: Optional[ContentCallback] = None,
         raise_for_status: Optional[bool] = None,
+        request_context: Optional[str] = None,
     ) -> Response:
         """Sends a ``GET``.
 
@@ -1249,7 +1263,8 @@ class Session(BaseSession):
             stream: ``True`` leaves the body unread so ``iter_content`` can consume it
                 incrementally.
             verify: ``True``/``False``/CA bundle path, for this call only.
-            cert: Rejected; ABI v8 has no client-certificate setting.
+            cert: Client certificate pair, combined PEM path, or per-call override;
+                presented only when the server asks.
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
@@ -1269,6 +1284,8 @@ class Session(BaseSession):
             content_callback: Called with the fully buffered body on non-streaming
                 requests.
             raise_for_status: Check the response before returning it.
+            request_context: Optional measured-header context override, e.g.
+                ``"fetch_cors"`` or ``"form_navigation"``.
 
         Returns:
             The :class:`~chrome_client.Response`.
@@ -1309,6 +1326,7 @@ class Session(BaseSession):
         extra_fp: Optional[Union[ExtraFingerprints, Mapping[str, Any]]] = None,
         content_callback: Optional[ContentCallback] = None,
         raise_for_status: Optional[bool] = None,
+        request_context: Optional[str] = None,
     ) -> Response:
         """Sends an ``OPTIONS``.
 
@@ -1331,7 +1349,8 @@ class Session(BaseSession):
             stream: ``True`` leaves the body unread so ``iter_content`` can consume it
                 incrementally.
             verify: ``True``/``False``/CA bundle path, for this call only.
-            cert: Rejected; ABI v8 has no client-certificate setting.
+            cert: Client certificate pair, combined PEM path, or per-call override;
+                presented only when the server asks.
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
@@ -1351,6 +1370,8 @@ class Session(BaseSession):
             content_callback: Called with the fully buffered body on non-streaming
                 requests.
             raise_for_status: Check the response before returning it.
+            request_context: Optional measured-header context override, e.g.
+                ``"fetch_cors"`` or ``"form_navigation"``.
 
         Returns:
             The :class:`~chrome_client.Response`, carrying the ``Allow`` header
@@ -1388,6 +1409,7 @@ class Session(BaseSession):
         extra_fp: Optional[Union[ExtraFingerprints, Mapping[str, Any]]] = None,
         content_callback: Optional[ContentCallback] = None,
         raise_for_status: Optional[bool] = None,
+        request_context: Optional[str] = None,
     ) -> Response:
         """Sends a ``HEAD``.
 
@@ -1412,7 +1434,8 @@ class Session(BaseSession):
             stream: ``True`` leaves the body unread so ``iter_content`` can consume it
                 incrementally.
             verify: ``True``/``False``/CA bundle path, for this call only.
-            cert: Rejected; ABI v8 has no client-certificate setting.
+            cert: Client certificate pair, combined PEM path, or per-call override;
+                presented only when the server asks.
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
@@ -1432,6 +1455,8 @@ class Session(BaseSession):
             content_callback: Called with the fully buffered body on non-streaming
                 requests.
             raise_for_status: Check the response before returning it.
+            request_context: Optional measured-header context override, e.g.
+                ``"fetch_cors"`` or ``"form_navigation"``.
 
         Returns:
             The :class:`~chrome_client.Response` with an empty body; read
@@ -1469,6 +1494,7 @@ class Session(BaseSession):
         extra_fp: Optional[Union[ExtraFingerprints, Mapping[str, Any]]] = None,
         content_callback: Optional[ContentCallback] = None,
         raise_for_status: Optional[bool] = None,
+        request_context: Optional[str] = None,
     ) -> Response:
         """Sends a ``POST``.
 
@@ -1493,7 +1519,8 @@ class Session(BaseSession):
             stream: ``True`` leaves the body unread so ``iter_content`` can consume it
                 incrementally.
             verify: ``True``/``False``/CA bundle path, for this call only.
-            cert: Rejected; ABI v8 has no client-certificate setting.
+            cert: Client certificate pair, combined PEM path, or per-call override;
+                presented only when the server asks.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
                 payloads. Passing both raises ``ValueError``.
             impersonate: Profile override for this call, either an exact
@@ -1511,6 +1538,8 @@ class Session(BaseSession):
             content_callback: Called with the fully buffered body on non-streaming
                 requests.
             raise_for_status: Check the response before returning it.
+            request_context: Optional measured-header context override, e.g.
+                ``"fetch_cors"`` or ``"form_navigation"``.
 
         Returns:
             The :class:`~chrome_client.Response`.
@@ -1552,6 +1581,7 @@ class Session(BaseSession):
         extra_fp: Optional[Union[ExtraFingerprints, Mapping[str, Any]]] = None,
         content_callback: Optional[ContentCallback] = None,
         raise_for_status: Optional[bool] = None,
+        request_context: Optional[str] = None,
     ) -> Response:
         """Sends a ``PUT``.
 
@@ -1574,7 +1604,8 @@ class Session(BaseSession):
             stream: ``True`` leaves the body unread so ``iter_content`` can consume it
                 incrementally.
             verify: ``True``/``False``/CA bundle path, for this call only.
-            cert: Rejected; ABI v8 has no client-certificate setting.
+            cert: Client certificate pair, combined PEM path, or per-call override;
+                presented only when the server asks.
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
@@ -1594,6 +1625,8 @@ class Session(BaseSession):
             content_callback: Called with the fully buffered body on non-streaming
                 requests.
             raise_for_status: Check the response before returning it.
+            request_context: Optional measured-header context override, e.g.
+                ``"fetch_cors"`` or ``"form_navigation"``.
 
         Returns:
             The :class:`~chrome_client.Response`.
@@ -1630,6 +1663,7 @@ class Session(BaseSession):
         extra_fp: Optional[Union[ExtraFingerprints, Mapping[str, Any]]] = None,
         content_callback: Optional[ContentCallback] = None,
         raise_for_status: Optional[bool] = None,
+        request_context: Optional[str] = None,
     ) -> Response:
         """Sends a ``PATCH``.
 
@@ -1652,7 +1686,8 @@ class Session(BaseSession):
             stream: ``True`` leaves the body unread so ``iter_content`` can consume it
                 incrementally.
             verify: ``True``/``False``/CA bundle path, for this call only.
-            cert: Rejected; ABI v8 has no client-certificate setting.
+            cert: Client certificate pair, combined PEM path, or per-call override;
+                presented only when the server asks.
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
@@ -1672,6 +1707,8 @@ class Session(BaseSession):
             content_callback: Called with the fully buffered body on non-streaming
                 requests.
             raise_for_status: Check the response before returning it.
+            request_context: Optional measured-header context override, e.g.
+                ``"fetch_cors"`` or ``"form_navigation"``.
 
         Returns:
             The :class:`~chrome_client.Response`.
@@ -1708,6 +1745,7 @@ class Session(BaseSession):
         extra_fp: Optional[Union[ExtraFingerprints, Mapping[str, Any]]] = None,
         content_callback: Optional[ContentCallback] = None,
         raise_for_status: Optional[bool] = None,
+        request_context: Optional[str] = None,
     ) -> Response:
         """Sends a ``DELETE``.
 
@@ -1730,7 +1768,8 @@ class Session(BaseSession):
             stream: ``True`` leaves the body unread so ``iter_content`` can consume it
                 incrementally.
             verify: ``True``/``False``/CA bundle path, for this call only.
-            cert: Rejected; ABI v8 has no client-certificate setting.
+            cert: Client certificate pair, combined PEM path, or per-call override;
+                presented only when the server asks.
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
@@ -1750,6 +1789,8 @@ class Session(BaseSession):
             content_callback: Called with the fully buffered body on non-streaming
                 requests.
             raise_for_status: Check the response before returning it.
+            request_context: Optional measured-header context override, e.g.
+                ``"fetch_cors"`` or ``"form_navigation"``.
 
         Returns:
             The :class:`~chrome_client.Response`.
@@ -1786,6 +1827,7 @@ class Session(BaseSession):
         extra_fp: Optional[Union[ExtraFingerprints, Mapping[str, Any]]] = None,
         content_callback: Optional[ContentCallback] = None,
         raise_for_status: Optional[bool] = None,
+        request_context: Optional[str] = None,
     ) -> Response:
         """Sends a ``TRACE``.
 
@@ -1808,7 +1850,8 @@ class Session(BaseSession):
             stream: ``True`` leaves the body unread so ``iter_content`` can consume it
                 incrementally.
             verify: ``True``/``False``/CA bundle path, for this call only.
-            cert: Rejected; ABI v8 has no client-certificate setting.
+            cert: Client certificate pair, combined PEM path, or per-call override;
+                presented only when the server asks.
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
@@ -1828,6 +1871,8 @@ class Session(BaseSession):
             content_callback: Called with the fully buffered body on non-streaming
                 requests.
             raise_for_status: Check the response before returning it.
+            request_context: Optional measured-header context override, e.g.
+                ``"fetch_cors"`` or ``"form_navigation"``.
 
         Returns:
             The :class:`~chrome_client.Response`.
@@ -1864,6 +1909,7 @@ class Session(BaseSession):
         extra_fp: Optional[Union[ExtraFingerprints, Mapping[str, Any]]] = None,
         content_callback: Optional[ContentCallback] = None,
         raise_for_status: Optional[bool] = None,
+        request_context: Optional[str] = None,
     ) -> Response:
         """Sends a ``QUERY`` (draft-ietf-httpbis-safe-method-w-body).
 
@@ -1886,7 +1932,8 @@ class Session(BaseSession):
             stream: ``True`` leaves the body unread so ``iter_content`` can consume it
                 incrementally.
             verify: ``True``/``False``/CA bundle path, for this call only.
-            cert: Rejected; ABI v8 has no client-certificate setting.
+            cert: Client certificate pair, combined PEM path, or per-call override;
+                presented only when the server asks.
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
@@ -1906,6 +1953,8 @@ class Session(BaseSession):
             content_callback: Called with the fully buffered body on non-streaming
                 requests.
             raise_for_status: Check the response before returning it.
+            request_context: Optional measured-header context override, e.g.
+                ``"fetch_cors"`` or ``"form_navigation"``.
 
         Returns:
             The :class:`~chrome_client.Response`.
@@ -2175,7 +2224,7 @@ class AsyncSession(BaseSession):
             cookies: Initial cookies.
             params: Default query parameters.
             auth: Default auth.
-            cert: Rejected; see :class:`BaseSession`.
+            cert: Client certificate pair or combined PEM path, or ``None``.
             stream: Default ``stream=`` flag.
             hooks: Response hooks.
             trust_env: Read environment proxy/CA/``.netrc`` settings.
@@ -2258,6 +2307,7 @@ class AsyncSession(BaseSession):
         extra_fp: Optional[Union[ExtraFingerprints, Mapping[str, Any]]] = None,
         content_callback: Optional[ContentCallback] = None,
         raise_for_status: Optional[bool] = None,
+        request_context: Optional[str] = None,
     ) -> AsyncResponse:
         """Sends one request and returns an :class:`~chrome_client.AsyncResponse`.
 
@@ -2282,7 +2332,8 @@ class AsyncSession(BaseSession):
                 not block it.
             stream: ``True`` keeps the body unread for ``aiter_content``.
             verify: Verification setting for this call.
-            cert: Rejected.
+            cert: Client certificate pair, combined PEM path, or per-call
+                override; presented only when the server asks.
             json: JSON body.
             content: Raw body bytes; mutually exclusive with ``data=``.
             impersonate: Profile override for this call.
@@ -2297,6 +2348,8 @@ class AsyncSession(BaseSession):
             extra_fp: Fingerprint overrides.
             content_callback: Called with the fully buffered body.
             raise_for_status: Check the response before returning it.
+            request_context: Optional measured-header context override, e.g.
+                ``"fetch_cors"`` or ``"form_navigation"``.
 
         Returns:
             The :class:`~chrome_client.AsyncResponse`. Await ``acontent()`` or
@@ -2351,7 +2404,8 @@ class AsyncSession(BaseSession):
             stream: ``True`` leaves the body unread so ``iter_content`` can consume it
                 incrementally.
             verify: ``True``/``False``/CA bundle path, for this call only.
-            cert: Rejected; ABI v8 has no client-certificate setting.
+            cert: Client certificate pair, combined PEM path, or per-call override;
+                presented only when the server asks.
             impersonate: Profile override for this call, either an exact
                 ``chrome_<major>`` name or a curl_cffi ``chrome<major>`` alias.
             proxy: Proxy URL for this call; wins over ``proxies``.
@@ -2409,6 +2463,7 @@ class AsyncSession(BaseSession):
         extra_fp: Optional[Union[ExtraFingerprints, Mapping[str, Any]]] = None,
         content_callback: Optional[ContentCallback] = None,
         raise_for_status: Optional[bool] = None,
+        request_context: Optional[str] = None,
     ) -> AsyncResponse:
         """Sends a ``GET``.
 
@@ -2431,7 +2486,8 @@ class AsyncSession(BaseSession):
             stream: ``True`` leaves the body unread so ``iter_content`` can consume it
                 incrementally.
             verify: ``True``/``False``/CA bundle path, for this call only.
-            cert: Rejected; ABI v8 has no client-certificate setting.
+            cert: Client certificate pair, combined PEM path, or per-call override;
+                presented only when the server asks.
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
@@ -2451,6 +2507,8 @@ class AsyncSession(BaseSession):
             content_callback: Called with the fully buffered body on non-streaming
                 requests.
             raise_for_status: Check the response before returning it.
+            request_context: Optional measured-header context override, e.g.
+                ``"fetch_cors"`` or ``"form_navigation"``.
 
         Returns:
             The :class:`~chrome_client.AsyncResponse`.
@@ -2491,6 +2549,7 @@ class AsyncSession(BaseSession):
         extra_fp: Optional[Union[ExtraFingerprints, Mapping[str, Any]]] = None,
         content_callback: Optional[ContentCallback] = None,
         raise_for_status: Optional[bool] = None,
+        request_context: Optional[str] = None,
     ) -> AsyncResponse:
         """Sends an ``OPTIONS``.
 
@@ -2513,7 +2572,8 @@ class AsyncSession(BaseSession):
             stream: ``True`` leaves the body unread so ``iter_content`` can consume it
                 incrementally.
             verify: ``True``/``False``/CA bundle path, for this call only.
-            cert: Rejected; ABI v8 has no client-certificate setting.
+            cert: Client certificate pair, combined PEM path, or per-call override;
+                presented only when the server asks.
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
@@ -2533,6 +2593,8 @@ class AsyncSession(BaseSession):
             content_callback: Called with the fully buffered body on non-streaming
                 requests.
             raise_for_status: Check the response before returning it.
+            request_context: Optional measured-header context override, e.g.
+                ``"fetch_cors"`` or ``"form_navigation"``.
 
         Returns:
             The :class:`~chrome_client.AsyncResponse`.
@@ -2569,6 +2631,7 @@ class AsyncSession(BaseSession):
         extra_fp: Optional[Union[ExtraFingerprints, Mapping[str, Any]]] = None,
         content_callback: Optional[ContentCallback] = None,
         raise_for_status: Optional[bool] = None,
+        request_context: Optional[str] = None,
     ) -> AsyncResponse:
         """Sends a ``HEAD`` (``allow_redirects`` defaults to ``False``).
 
@@ -2591,7 +2654,8 @@ class AsyncSession(BaseSession):
             stream: ``True`` leaves the body unread so ``iter_content`` can consume it
                 incrementally.
             verify: ``True``/``False``/CA bundle path, for this call only.
-            cert: Rejected; ABI v8 has no client-certificate setting.
+            cert: Client certificate pair, combined PEM path, or per-call override;
+                presented only when the server asks.
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
@@ -2611,6 +2675,8 @@ class AsyncSession(BaseSession):
             content_callback: Called with the fully buffered body on non-streaming
                 requests.
             raise_for_status: Check the response before returning it.
+            request_context: Optional measured-header context override, e.g.
+                ``"fetch_cors"`` or ``"form_navigation"``.
 
         Returns:
             The :class:`~chrome_client.AsyncResponse` with an empty body.
@@ -2647,6 +2713,7 @@ class AsyncSession(BaseSession):
         extra_fp: Optional[Union[ExtraFingerprints, Mapping[str, Any]]] = None,
         content_callback: Optional[ContentCallback] = None,
         raise_for_status: Optional[bool] = None,
+        request_context: Optional[str] = None,
     ) -> AsyncResponse:
         """Sends a ``POST``.
 
@@ -2671,7 +2738,8 @@ class AsyncSession(BaseSession):
             stream: ``True`` leaves the body unread so ``iter_content`` can consume it
                 incrementally.
             verify: ``True``/``False``/CA bundle path, for this call only.
-            cert: Rejected; ABI v8 has no client-certificate setting.
+            cert: Client certificate pair, combined PEM path, or per-call override;
+                presented only when the server asks.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
                 payloads. Passing both raises ``ValueError``.
             impersonate: Profile override for this call, either an exact
@@ -2689,6 +2757,8 @@ class AsyncSession(BaseSession):
             content_callback: Called with the fully buffered body on non-streaming
                 requests.
             raise_for_status: Check the response before returning it.
+            request_context: Optional measured-header context override, e.g.
+                ``"fetch_cors"`` or ``"form_navigation"``.
 
         Returns:
             The :class:`~chrome_client.AsyncResponse`.
@@ -2725,6 +2795,7 @@ class AsyncSession(BaseSession):
         extra_fp: Optional[Union[ExtraFingerprints, Mapping[str, Any]]] = None,
         content_callback: Optional[ContentCallback] = None,
         raise_for_status: Optional[bool] = None,
+        request_context: Optional[str] = None,
     ) -> AsyncResponse:
         """Sends a ``PUT``.
 
@@ -2747,7 +2818,8 @@ class AsyncSession(BaseSession):
             stream: ``True`` leaves the body unread so ``iter_content`` can consume it
                 incrementally.
             verify: ``True``/``False``/CA bundle path, for this call only.
-            cert: Rejected; ABI v8 has no client-certificate setting.
+            cert: Client certificate pair, combined PEM path, or per-call override;
+                presented only when the server asks.
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
@@ -2767,6 +2839,8 @@ class AsyncSession(BaseSession):
             content_callback: Called with the fully buffered body on non-streaming
                 requests.
             raise_for_status: Check the response before returning it.
+            request_context: Optional measured-header context override, e.g.
+                ``"fetch_cors"`` or ``"form_navigation"``.
 
         Returns:
             The :class:`~chrome_client.AsyncResponse`.
@@ -2803,6 +2877,7 @@ class AsyncSession(BaseSession):
         extra_fp: Optional[Union[ExtraFingerprints, Mapping[str, Any]]] = None,
         content_callback: Optional[ContentCallback] = None,
         raise_for_status: Optional[bool] = None,
+        request_context: Optional[str] = None,
     ) -> AsyncResponse:
         """Sends a ``PATCH``.
 
@@ -2825,7 +2900,8 @@ class AsyncSession(BaseSession):
             stream: ``True`` leaves the body unread so ``iter_content`` can consume it
                 incrementally.
             verify: ``True``/``False``/CA bundle path, for this call only.
-            cert: Rejected; ABI v8 has no client-certificate setting.
+            cert: Client certificate pair, combined PEM path, or per-call override;
+                presented only when the server asks.
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
@@ -2845,6 +2921,8 @@ class AsyncSession(BaseSession):
             content_callback: Called with the fully buffered body on non-streaming
                 requests.
             raise_for_status: Check the response before returning it.
+            request_context: Optional measured-header context override, e.g.
+                ``"fetch_cors"`` or ``"form_navigation"``.
 
         Returns:
             The :class:`~chrome_client.AsyncResponse`.
@@ -2881,6 +2959,7 @@ class AsyncSession(BaseSession):
         extra_fp: Optional[Union[ExtraFingerprints, Mapping[str, Any]]] = None,
         content_callback: Optional[ContentCallback] = None,
         raise_for_status: Optional[bool] = None,
+        request_context: Optional[str] = None,
     ) -> AsyncResponse:
         """Sends a ``DELETE``.
 
@@ -2903,7 +2982,8 @@ class AsyncSession(BaseSession):
             stream: ``True`` leaves the body unread so ``iter_content`` can consume it
                 incrementally.
             verify: ``True``/``False``/CA bundle path, for this call only.
-            cert: Rejected; ABI v8 has no client-certificate setting.
+            cert: Client certificate pair, combined PEM path, or per-call override;
+                presented only when the server asks.
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
@@ -2923,6 +3003,8 @@ class AsyncSession(BaseSession):
             content_callback: Called with the fully buffered body on non-streaming
                 requests.
             raise_for_status: Check the response before returning it.
+            request_context: Optional measured-header context override, e.g.
+                ``"fetch_cors"`` or ``"form_navigation"``.
 
         Returns:
             The :class:`~chrome_client.AsyncResponse`.
@@ -2959,6 +3041,7 @@ class AsyncSession(BaseSession):
         extra_fp: Optional[Union[ExtraFingerprints, Mapping[str, Any]]] = None,
         content_callback: Optional[ContentCallback] = None,
         raise_for_status: Optional[bool] = None,
+        request_context: Optional[str] = None,
     ) -> AsyncResponse:
         """Sends a ``TRACE``.
 
@@ -2981,7 +3064,8 @@ class AsyncSession(BaseSession):
             stream: ``True`` leaves the body unread so ``iter_content`` can consume it
                 incrementally.
             verify: ``True``/``False``/CA bundle path, for this call only.
-            cert: Rejected; ABI v8 has no client-certificate setting.
+            cert: Client certificate pair, combined PEM path, or per-call override;
+                presented only when the server asks.
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
@@ -3001,6 +3085,8 @@ class AsyncSession(BaseSession):
             content_callback: Called with the fully buffered body on non-streaming
                 requests.
             raise_for_status: Check the response before returning it.
+            request_context: Optional measured-header context override, e.g.
+                ``"fetch_cors"`` or ``"form_navigation"``.
 
         Returns:
             The :class:`~chrome_client.AsyncResponse`.
@@ -3037,6 +3123,7 @@ class AsyncSession(BaseSession):
         extra_fp: Optional[Union[ExtraFingerprints, Mapping[str, Any]]] = None,
         content_callback: Optional[ContentCallback] = None,
         raise_for_status: Optional[bool] = None,
+        request_context: Optional[str] = None,
     ) -> AsyncResponse:
         """Sends a ``QUERY``.
 
@@ -3059,7 +3146,8 @@ class AsyncSession(BaseSession):
             stream: ``True`` leaves the body unread so ``iter_content`` can consume it
                 incrementally.
             verify: ``True``/``False``/CA bundle path, for this call only.
-            cert: Rejected; ABI v8 has no client-certificate setting.
+            cert: Client certificate pair, combined PEM path, or per-call override;
+                presented only when the server asks.
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
@@ -3079,6 +3167,8 @@ class AsyncSession(BaseSession):
             content_callback: Called with the fully buffered body on non-streaming
                 requests.
             raise_for_status: Check the response before returning it.
+            request_context: Optional measured-header context override, e.g.
+                ``"fetch_cors"`` or ``"form_navigation"``.
 
         Returns:
             The :class:`~chrome_client.AsyncResponse`.

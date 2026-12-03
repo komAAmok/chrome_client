@@ -480,7 +480,8 @@ git checkout
 测试：
 
 - `bindings/python/tests/test_header_plan_158.py`：15 个用例，覆盖导航、点击、图片、JSON POST、签名锚点、OKLink、单个自定义头、媒体、上下文推断和显式表单顺序。
-- 云端 Python 全量：`687 passed, 9 skipped, 192 subtests passed`（本文件修改后复跑）。
+- 云端 Python 全量：`690 passed, 9 skipped, 192 subtests passed`（全项目审查新增的流式
+  `Content-Length` 与 per-call `cert=` 回归也包含在内）。
 
 仍未覆盖：
 

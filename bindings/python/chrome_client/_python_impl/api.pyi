@@ -141,7 +141,8 @@ def session(
         params: Default query parameters.
         auth: Default auth: a callable, an :class:`~chrome_client.AuthBase`, or a
             ``(user, password)`` tuple.
-        cert: Rejected. Client certificates need a Core setting ABI v8 does not expose.
+        cert: Client certificate pair, combined PEM path, or ``None``. Presented only
+            when the server asks.
         stream: Default for the per-request ``stream=`` flag.
         hooks: ``{"response": callable}`` hooks.
         trust_env: Read ``HTTP_PROXY``/``HTTPS_PROXY``/``NO_PROXY``,
@@ -273,7 +274,8 @@ def async_session(
         params: Default query parameters.
         auth: Default auth: a callable, an :class:`~chrome_client.AuthBase`, or a
             ``(user, password)`` tuple.
-        cert: Rejected. Client certificates need a Core setting ABI v8 does not expose.
+        cert: Client certificate pair, combined PEM path, or ``None``. Presented only
+            when the server asks.
         stream: Default for the per-request ``stream=`` flag.
         hooks: ``{"response": callable}`` hooks.
         trust_env: Read ``HTTP_PROXY``/``HTTPS_PROXY``/``NO_PROXY``,

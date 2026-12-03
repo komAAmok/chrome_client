@@ -425,7 +425,12 @@ class PreparedRequest(object):
             # Transfer-Encoding in the request block still reaches the wire as
             # "Transfer-Encoding: chunked", so setting it here only created a
             # second place that could disagree with the body.
-            self.headers.pop("Content-Length", None)
+            # The chunked upload has no caller-declared length: Chromium writes
+            # Transfer-Encoding.  Going through the same helper as the fixed
+            # and no-body branches keeps the contract uniform -- "strict"
+            # refuses a caller Content-Length instead of silently discarding
+            # it, and the other policies count the removal in dropped_headers.
+            self._drop_framing_header("Content-Length")
             # The wire will carry "Transfer-Encoding: chunked" for this body, so
             # a caller who asked for exactly that is satisfied and nothing is
             # counted; any other value (gzip, say) really is lost, and the

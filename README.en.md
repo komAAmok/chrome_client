@@ -567,6 +567,7 @@ no further edits.
 | `Session`, `AsyncSession`, `Client`, `AsyncClient` | ✓ (`Client` aliases `Session`) |
 | `params`, `data`, `json`, `content`, `files`, `multipart` | ✓ |
 | `headers`, `cookies`, `auth`, `timeout` | ✓ |
+| `request_context="fetch_cors"` etc. | ✓ overrides only the request-header context for ambiguous entry points; it does not change network semantics |
 | Removing a Core-owned header (`User-Agent`, `Accept-Encoding`, ...) | ✗ raises `UnsupportedFeature`; overriding still works |
 | `dns_padding=` | ✗ **removed** (`TypeError`); Chromium exposes no EDNS0 padding control. The value used to travel into `EngineOptions` and stop -- `core/source/engine.cc` never read it -- so a caller asking for padded queries got unpadded ones with no error |
 | `dns_over_tls=` | ✗ **removed** (`TypeError`); Chromium desktop ships no DoT client, so setting it only disables the built-in resolver (`net/dns/dns_client.cc:168`) and silently falls back to the system one, dropping `dns_nameservers`/`doh_template`. Use `doh_template` with `dns_secure_mode=2` for an encrypted resolver |

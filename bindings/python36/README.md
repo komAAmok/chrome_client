@@ -45,8 +45,9 @@ SHA-256 和依赖清单。ABI 当前为 v16。
 最后收录的 profile，一旦新增 profile，调用方的指纹就会在无人要求的情况下改变，
 因此抛 `ImpersonateError` 并要求写明确切版本。当前支持
 Chrome 86–158，共 73 个 profile；范围外的版本抛 `ImpersonateError`，不会静默降级。
-`available_profiles()` 返回完整列表。Edge、Safari、Firefox、Tor 等非 Chromium 目标
-同样显式报错，而不是当作 Chrome 处理。
+省略 `impersonate` 时使用本构建支持的最新 profile（当前 `chrome_158`）；`impersonate=""`
+表示不要 profile、走裸传输。`available_profiles()` 返回完整列表。Edge、Safari、
+Firefox、Tor 等非 Chromium 目标同样显式报错，而不是当作 Chrome 处理。
 
 | Chrome 主版本 | 可用 profile |
 | --- | --- |
@@ -329,8 +330,10 @@ with Session(impersonate="chrome152", http_version="v2") as session:
     session.get("https://example.com")
 ```
 
-`impersonate` 接受 `chrome_155`、`chrome155`，以及解析到最新 pinned 版本的
-`chrome`。TLS ClientHello、ALPN、HTTP/2 设置与优先级、HTTP/3 传输参数全部来自该
+`impersonate` 接受 `chrome_155`、`chrome155`；**不接受**裸的 `chrome`/`chromium`
+（它会随新增 profile 静默改变指纹）。**不传 `impersonate` 时默认使用本构建支持的
+最新 profile（当前 `chrome_158`）**；要无 profile 的裸传输，写 `impersonate=""`。
+TLS ClientHello、ALPN、HTTP/2 设置与优先级、HTTP/3 传输参数全部来自所选
 profile：这也是 `ja3=`、`akamai=`、`perk=` **不存在**的原因——接受一个 JA3
 字符串却仍然发送 Chromium 自己的 ClientHello，等于谎报保真度，所以它们已被删除
 （传了就是 `TypeError`）。`extra_fp` 现在只剩 facade 真正能实现的两项：
@@ -378,7 +381,8 @@ session.get(url, headers={"Sec-Fetch-User": None})   # 删掉单个注入的字�
 session.get(url, default_headers=False)              # 整个注入关掉
 ```
 
-`impersonate=None` 时**一个都不注入**：没有声称自己是浏览器的会话不该看起来像 Chrome。
+不传 `impersonate` 的会话默认就是最新 profile（`chrome_158`），线上发的是该版本抓包里的
+14 个字段；`impersonate=""` 时**一个都不注入**：显式选择了无 profile 的会话不该看起来像 Chrome。
 
 `Priority` 是这条规则的例外：RFC 9218 的 `priority` 请求头由 `net` 层自己序列化
 （`net/spdy/spdy_http_utils.cc` 的 `CreateSpdyHeadersFromHttpRequest`），不经
@@ -559,6 +563,7 @@ Cookie 会按 URL 匹配后附加到握手上。
 | `Session`、`AsyncSession`、`Client`、`AsyncClient` | ✓（`Client` 是 `Session` 别名） |
 | `params`、`data`、`json`、`content`、`files`、`multipart` | ✓ |
 | `headers`、`cookies`、`auth`、`timeout` | ✓ |
+| `request_context="fetch_cors"` 等 | ✓ 仅覆盖请求头上下文，用于入口无法判断的歧义请求；不改变网络语义 |
 | 删除 Core 自有的头（`User-Agent`、`Accept-Encoding` 等） | ✗ 抛 `UnsupportedFeature`；覆盖仍然可以 |
 | `dns_padding=` | ✗ **已移除**（`TypeError`）；Chromium 没有任何 EDNS0 padding 控制，这个值曾经一路传到 `EngineOptions` 就断了（`core/source/engine.cc` 从不读它），调用方要求填充查询、实际发出未填充的，且没有任何提示 |
 | `dns_over_tls=` | ✗ **已移除**（`TypeError`）；Chromium 桌面版没有 DoT 客户端，设了只会禁用内置解析器（`net/dns/dns_client.cc:168`）并静默退回系统解析，`dns_nameservers`/`doh_template` 全部失效。加密解析请用 `doh_template` + `dns_secure_mode=2` |

@@ -471,6 +471,7 @@ inferred from the code:
 | `POST data=b"abc"` + caller `Content-Length: 999` | `Content-Length: 3` | the caller value is overwritten with the real length |
 | `POST data=b"abc"` + caller `Transfer-Encoding: chunked` | `Content-Length: 3` | the caller field is dropped and counted in `dropped_headers` |
 | `data=iter([...])` (streamed) | `Transfer-Encoding: chunked` | Chromium, from the chunked upload stream |
+| `data=iter([...])` + caller `Content-Length: 999` | `Transfer-Encoding: chunked` | the caller field is dropped and counted in `dropped_headers` |
 | `GET` + caller `Content-Length: 999` | no framing field at all | the caller field is dropped and counted |
 | `POST` with no body | `Content-Length: 0` | the facade, matching `requests` |
 

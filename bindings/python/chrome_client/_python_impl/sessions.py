@@ -4281,6 +4281,11 @@ class BaseSession(object):
             "proxy": values.get("proxy"),
             "proxies": values.get("proxies"),
             "verify": values.get("verify"),
+            # A per-call cert= used to be accepted by request() and then
+            # dropped here: _effective_client_cert() reads options["cert"], so
+            # only the constructor form and a direct send() could authenticate
+            # an mTLS connection.  Keep the value on the options path.
+            "cert": values.get("cert"),
             "http_version": values.get("http_version"),
             "timeout": self.timeout if values.get("timeout") is None else values["timeout"],
             "stream": self.stream if stream is None else stream,

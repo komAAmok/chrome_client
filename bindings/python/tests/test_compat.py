@@ -2481,6 +2481,31 @@ class CoreOwnedHeaderTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(_ECHOED[-1].get("Transfer-Encoding"), "chunked")
 
+    def test_a_streaming_body_counts_an_explicit_content_length(self):
+        """A caller content-length is not silently discarded on a chunked body.
+
+        The stream branch used to call Headers.pop(), which recorded a deletion
+        only in the header object and left session.dropped_headers empty.  A
+        caller could therefore ask for a framing this request cannot honour and
+        never learn that it was removed.
+        """
+        with chrome_client.Session() as session:
+            response = session.post(self.base,
+                                     data=iter([b"a", b"b"]),
+                                     headers={"Content-Length": "2"})
+            dropped = dict(session.dropped_headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(_ECHOED[-1].get("Content-Length"))
+        self.assertEqual(_ECHOED[-1].get("Transfer-Encoding"), "chunked")
+        self.assertEqual(dropped.get("content-length"), 1)
+
+    def test_strict_refuses_an_explicit_content_length_on_a_streaming_body(self):
+        """Strict must hear about the impossible caller value before sending."""
+        with chrome_client.Session(header_policy="strict") as session:
+            with self.assertRaises(chrome_client.UnsupportedFeature):
+                session.post(self.base, data=iter([b"a", b"b"]),
+                             headers={"Content-Length": "2"})
+
     def test_several_removals_are_all_named(self):
         with chrome_client.Session(impersonate="chrome_124") as session:
             with self.assertRaises(chrome_client.UnsupportedFeature) as caught:

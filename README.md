@@ -563,6 +563,7 @@ Cookie 会按 URL 匹配后附加到握手上。
 | `Session`、`AsyncSession`、`Client`、`AsyncClient` | ✓（`Client` 是 `Session` 别名） |
 | `params`、`data`、`json`、`content`、`files`、`multipart` | ✓ |
 | `headers`、`cookies`、`auth`、`timeout` | ✓ |
+| `request_context="fetch_cors"` 等 | ✓ 仅覆盖请求头上下文，用于入口无法判断的歧义请求；不改变网络语义 |
 | 删除 Core 自有的头（`User-Agent`、`Accept-Encoding` 等） | ✗ 抛 `UnsupportedFeature`；覆盖仍然可以 |
 | `dns_padding=` | ✗ **已移除**（`TypeError`）；Chromium 没有任何 EDNS0 padding 控制，这个值曾经一路传到 `EngineOptions` 就断了（`core/source/engine.cc` 从不读它），调用方要求填充查询、实际发出未填充的，且没有任何提示 |
 | `dns_over_tls=` | ✗ **已移除**（`TypeError`）；Chromium 桌面版没有 DoT 客户端，设了只会禁用内置解析器（`net/dns/dns_client.cc:168`）并静默退回系统解析，`dns_nameservers`/`doh_template` 全部失效。加密解析请用 `doh_template` + `dns_secure_mode=2` |
