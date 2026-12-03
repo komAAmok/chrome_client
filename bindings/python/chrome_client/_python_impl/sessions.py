@@ -4521,10 +4521,24 @@ class Session(BaseSession):
         adapter = self.get_adapter(request.url)
         from .adapters import HTTPAdapter
         if not isinstance(adapter, HTTPAdapter):
+            # A custom adapter is another transport, but it is still reached
+            # through this Session.  requests fills stream/verify/cert/proxies
+            # from the session before calling adapter.send(); passing only the
+            # raw per-call values made a session-level verify=False, cert= or
+            # proxies= silently disappear on every mounted adapter.
+            verify = options.get("verify")
+            if verify is None:
+                verify = self.verify
+            cert = options.get("cert")
+            if cert is None:
+                cert = self.cert
+            proxies = options.get("proxies")
+            if proxies is None:
+                proxies = self.proxies
             return adapter.send(
                 request, stream=bool(options.get("stream")),
-                timeout=options.get("timeout"), verify=options.get("verify", True),
-                cert=options.get("cert"), proxies=options.get("proxies"))
+                timeout=options.get("timeout"), verify=verify, cert=cert,
+                proxies=proxies)
         self._check_header_policy(request.headers)
         # Apply the policy to a COPY. ``send()`` takes a PreparedRequest the
         # caller owns and may reuse, and assigning the filtered set back onto it

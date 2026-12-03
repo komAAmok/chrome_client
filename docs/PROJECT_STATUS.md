@@ -25,8 +25,16 @@
 session profile，于是按调用方已放弃的抓包过滤，而不是像构造器空 profile 一样抛
 `UnsupportedFeature`。`_request_profile` 现在先按 `is not None` 读取 per-call 值，
 空串经 `normalize_impersonate` 得到 `None`，策略拒绝。同步与异步回归分别加在
-`test_compat` 和 `test_per_call_impersonate`；云端全量 `692 passed, 9 skipped,
+`test_compat` 和 `test_per_call_impersonate`；云端全量 `693 passed, 9 skipped,
 192 subtests passed`。
+
+### 审查修复（2026-12-03）：自定义 adapter 丢失 session 传输默认
+
+`Session(verify=False, cert=..., proxies=...)` 挂载自定义 `BaseAdapter` 后，
+`adapter.send()` 收到的是 `verify=None`、`cert=None`、`proxies=None`：自定义
+adapter 分支只转发原始 per-call 值，没有像 requests 那样从 Session 补默认。
+现在该分支按“per-call 为 None 才回退”解析 `verify` / `cert` / `proxies`，
+并新增 `test_custom_adapter_receives_session_transport_defaults` 固定这三项。
 
 ### 性能审计轮：facade 四项 + Core 三项 + 九平台重建
 

@@ -752,6 +752,52 @@ class RequestsSurfaceTests(Base):
         self.assertEqual(response.content, b"stub")
         self.assertEqual(len(adapter.calls), 1)
 
+    def test_custom_adapter_receives_session_transport_defaults(self):
+        """A mounted adapter is still called through the Session.
+
+        requests fills ``verify``/``cert``/``proxies`` from the session before
+        ``adapter.send``.  This path used to pass only the raw per-call values,
+        so ``Session(verify=False, cert=..., proxies=...)`` silently dropped
+        all three whenever a custom adapter was mounted.
+        """
+        class Recorded(chrome_client.BaseAdapter):
+            def __init__(self):
+                chrome_client.BaseAdapter.__init__(self)
+                self.kwargs = None
+
+            def send(self, request, **kwargs):
+                self.kwargs = kwargs
+                response = chrome_client.Response()
+                response.status_code = 204
+                response.url = request.url
+                response.content = b""
+                return response
+
+            def close(self):
+                pass
+
+        cert_file = tempfile.NamedTemporaryFile(delete=False)
+        key_file = tempfile.NamedTemporaryFile(delete=False)
+        cert_file.write(b"CERT")
+        cert_file.close()
+        key_file.write(b"KEY")
+        key_file.close()
+        proxies = {"http": "http://proxy.invalid:8080"}
+        try:
+            adapter = Recorded()
+            with chrome_client.Session(
+                    verify=False, cert=(cert_file.name, key_file.name),
+                    proxies=proxies) as session:
+                session.mount("http://", adapter)
+                session.get("http://example.invalid/")
+                expected_cert = session.cert
+        finally:
+            os.unlink(cert_file.name)
+            os.unlink(key_file.name)
+        self.assertIs(adapter.kwargs["verify"], False)
+        self.assertEqual(adapter.kwargs["cert"], expected_cert)
+        self.assertEqual(adapter.kwargs["proxies"], proxies)
+
     def test_encoding_and_text(self):
         with chrome_client.Session() as session:
             response = session.get(self.url + "gbk")
