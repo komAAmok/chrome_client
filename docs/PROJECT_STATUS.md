@@ -56,7 +56,8 @@ adapter 分支只转发原始 per-call 值，没有像 requests 那样从 Sessio
 adapter 返回的 `Response` 适配为 `AsyncResponse`。回归：
 `test_custom_adapter_runs_session_response_policy`、
 `test_http_adapter_subclass_is_not_treated_as_marker`、
-`test_async_custom_adapter_is_used`。云端全量 `696 passed, 9 skipped,
+`test_async_custom_adapter_is_used`、`test_custom_adapter_persists_cookies`。
+云端全量 `697 passed, 9 skipped,
 192 subtests passed`。
 
 ### 性能审计轮：facade 四项 + Core 三项 + 九平台重建

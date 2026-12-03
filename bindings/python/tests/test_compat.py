@@ -826,6 +826,26 @@ class RequestsSurfaceTests(Base):
                 session.get("http://example.invalid/")
         self.assertEqual(seen, [500])
 
+    def test_custom_adapter_persists_cookies(self):
+        """Set-Cookie from a mounted adapter must reach the session jar."""
+        class CookieAdapter(chrome_client.BaseAdapter):
+            def send(self, request, **kwargs):
+                response = chrome_client.Response()
+                response.status_code = 200
+                response.url = request.url
+                response.headers["Set-Cookie"] = "sid=ABC; Path=/"
+                response.content = b"ok"
+                return response
+
+            def close(self):
+                pass
+
+        with chrome_client.Session() as session:
+            session.mount("http://", CookieAdapter())
+            response = session.get("http://example.invalid/")
+            self.assertEqual(session.cookies.get_dict(), {"sid": "ABC"})
+            self.assertEqual(response.cookies.get_dict(), {"sid": "ABC"})
+
     def test_http_adapter_subclass_is_not_treated_as_marker(self):
         """An overridden HTTPAdapter.send must be called, not the Core."""
         class CustomHTTP(chrome_client.HTTPAdapter):

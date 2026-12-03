@@ -4212,6 +4212,19 @@ class BaseSession(object):
         return (isinstance(adapter, HTTPAdapter)
                 and type(adapter).send is HTTPAdapter.send)
 
+    def _absorb_adapter_cookies(self, response, options):
+        """Persists ``Set-Cookie`` from a custom adapter response.
+
+        A custom adapter returns straight to the Session, so without this the
+        session jar never saw the cookies the Core path absorbs.  Only this
+        package's ``Response`` carries the ``Headers``/``history_headers`` shape
+        ``_absorb_cookies`` expects; a foreign response object is left alone.
+        """
+        if not isinstance(response, Response):
+            return
+        discard = options.get("discard_cookies")
+        self._absorb_cookies(None, response, bool(discard))
+
     def _adapter_send_options(self, options):
         """Builds the kwargs a requests-style adapter expects.
 
@@ -4587,6 +4600,7 @@ class Session(BaseSession):
             # proxies= silently disappear on every mounted adapter.
             response = adapter.send(
                 request, **self._adapter_send_options(options))
+            self._absorb_adapter_cookies(response, options)
             return self._finish_response(response, request, options)
         self._check_header_policy(request.headers)
         # Apply the policy to a COPY. ``send()`` takes a PreparedRequest the
@@ -5094,8 +5108,9 @@ class AsyncSession(BaseSession):
         if not self._uses_core_adapter(adapter):
             response = adapter.send(
                 request, **self._adapter_send_options(options))
-            return self._finish_response(
-                self._as_async_response(response), request, options)
+            response = self._as_async_response(response)
+            self._absorb_adapter_cookies(response, options)
+            return self._finish_response(response, request, options)
         self._check_header_policy(request.headers)
         # Apply the policy to a COPY. ``send()`` takes a PreparedRequest the
         # caller owns and may reuse, and assigning the filtered set back onto it

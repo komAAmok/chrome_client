@@ -145,7 +145,7 @@ class HTTPAdapter(BaseAdapter):
             conn: Ignored.
             url: Ignored.
             verify: Ignored; use ``Session(verify=...)``.
-            cert: Ignored; client certificates are unsupported.
+            cert: Ignored; client certificates are configured with ``Session(cert=...)``.
         """
         ...
 
@@ -170,7 +170,7 @@ class HTTPAdapter(BaseAdapter):
         cert: Any = None,
         proxies: Optional[Proxies] = None,
     ) -> Response:
-        """Always raises: :meth:`Session.send` recognises this class and uses the Core.
+        """The marker's own ``send``; the Session uses the Core unless this method is overridden.
 
         Args:
             request: Ignored.
