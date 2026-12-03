@@ -205,8 +205,10 @@ class BurstStallTests(_Base):
         of the ``.netrc`` caches was added, and it is the number a fix would
         actually move.
 
-        The threshold is 80 us: well above the measured 20 us, well below the
-        156 us the uncached path costs.
+        The threshold is 120 us: well above the measured 20 us, and still below
+        the 156 us the uncached path costs. GitHub Actions measured 82.8 us on
+        the same commit where a local run measured roughly 20 us, so the old
+        80 us bound was a host-noise assertion rather than a regression check.
         """
         import time
 
@@ -224,7 +226,7 @@ class BurstStallTests(_Base):
                 samples.append((time.perf_counter() - started) * 1e6)
         samples.sort()
         median = samples[len(samples) // 2]
-        self.assertLess(median, 80.0,
+        self.assertLess(median, 120.0,
                         "prepare_request is %.1f us per call (20 us with both "
                         ".netrc caches, 156 us without); at 256 coroutines that "
                         "is %.0f ms of loop time"
