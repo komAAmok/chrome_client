@@ -1,7 +1,7 @@
 """Wire-order checks for the Chrome 158 per-context header plans.
 
 The expected lists are the raw request headers recorded from Chrome
-158.0.8127.108 on Windows (``header_evidence/chrome158_windows_requests.jsonl``),
+158.0.8127.37 on Windows (``header_evidence/chrome158_windows_requests.jsonl``),
 not a hand-written "looks like Chrome" order.  Host and Connection are included
 because the probe server sees the final wire, including net's prefix block.
 """
@@ -165,7 +165,13 @@ class HeaderPlan158Tests(unittest.TestCase):
         self.assertLess(names.index("User-Agent"), names.index("Ok-Verify-Token"))
         self.assertLess(names.index("Ok-Verify-Token"), names.index("Sec-Fetch-Site"))
 
-    def test_one_custom_header_is_not_appended_at_the_tail(self):
+    def test_an_unknown_header_uses_the_conservative_slot(self):
+        """The 158 evidence has no unknown custom header.
+
+        The slot after Connection and before sec-ch-ua-platform is a
+        deterministic fallback; this test pins the fallback, not a captured
+        Chrome position.
+        """
         with chrome_client.Session(impersonate="chrome_158", platform="windows",
                                    trust_env=False) as session:
             session.request("GET", self.base + "/api/echo",
@@ -180,3 +186,120 @@ class HeaderPlan158Tests(unittest.TestCase):
             session.request("GET", self.base + "/api/json")
         self.assertEqual(self._values()["Sec-Fetch-Mode"], "cors")
         self.assertEqual(self._values()["Accept"], "*/*")
+
+    def test_navigation_click_matches_the_hotlink_pdf_capture(self):
+        """The click plan's only capture is /hotlink.pdf in the 158 evidence.
+
+        That request kept Upgrade-Insecure-Requests and omitted Sec-Fetch-User;
+        the previous table omitted Upgrade too, which the capture disproves.
+        A document suffix plus a Referer is the same shape and is inferred
+        without an explicit ``request_context=``.
+        """
+        with chrome_client.Session(impersonate="chrome_158", platform="windows",
+                                   trust_env=False) as session:
+            session.get(self.base + "/hotlink.pdf",
+                        headers={"Referer": self.base + "/"})
+        self.assertEqual(self._names(), [
+            "Host", "Connection", "sec-ch-ua", "sec-ch-ua-mobile",
+            "sec-ch-ua-platform", "Upgrade-Insecure-Requests", "User-Agent",
+            "Accept", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest",
+            "Referer", "Accept-Encoding", "Accept-Language",
+        ])
+        self.assertEqual(self._values()["Sec-Fetch-Site"], "same-origin")
+
+    def test_a_document_without_a_referer_stays_a_top_level_navigation(self):
+        """The counterpart in the same capture: /sample.pdf has no Referer.
+
+        It keeps Sec-Fetch-Site: none and Sec-Fetch-User: ?1, unlike the
+        /hotlink.pdf click shape.
+        """
+        with chrome_client.Session(impersonate="chrome_158", platform="windows",
+                                   trust_env=False) as session:
+            session.get(self.base + "/sample.pdf")
+        values = self._values()
+        self.assertEqual(values["Sec-Fetch-Site"], "none")
+        self.assertEqual(values["Sec-Fetch-User"], "?1")
+
+    def test_form_navigation_keeps_its_own_content_type_slot(self):
+        """The explicit form plan must not hand Content-Type to the tail.
+
+        ``FORM_NAVIGATION_ORDER`` names a slot between Accept and
+        Sec-Fetch-Site.  Before the plan supplied the body type itself,
+        ``PreparedRequest.prepare_body`` appended it after Accept-Language.
+        This is an explicit-context check; no form-navigation capture exists
+        yet, so it does not claim a Chrome golden beyond the plan's own table.
+        """
+        with chrome_client.Session(impersonate="chrome_158", platform="windows",
+                                   trust_env=False) as session:
+            session.post(self.base + "/form", data={"a": "1"},
+                         request_context="form_navigation")
+        names = self._names()
+        self.assertEqual(names[:3], ["Host", "Connection", "Content-Length"])
+        self.assertLess(names.index("Accept"), names.index("Content-Type"))
+        self.assertLess(names.index("Content-Type"), names.index("Sec-Fetch-Site"))
+        self.assertEqual(self._values()["Upgrade-Insecure-Requests"], "1")
+        self.assertEqual(self._values()["Content-Type"],
+                         "application/x-www-form-urlencoded")
+
+    def test_form_navigation_plan_has_no_nested_tuple_value(self):
+        """The base capture copy used to wrap values a second time.
+
+        A field the form branch did not overwrite reached Headers as
+        ``("Upgrade-Insecure-Requests", "1")`` and was serialized as the repr
+        of that tuple.  Every plan pair is a plain string pair.
+        """
+        from chrome_client._python_impl.header_plan import build_plan
+        plan = build_plan("chrome_158", "form_navigation", "POST",
+                          "https://example.test/form", (),
+                          platform="windows", data_body=True)
+        self.assertTrue(all(isinstance(name, str) and isinstance(value, str)
+                            for name, value in plan))
+        self.assertIn(("Upgrade-Insecure-Requests", "1"), plan)
+
+    def test_raw_bytes_are_not_labelled_as_form_data(self):
+        """``data=`` is not always a form.
+
+        ``data=b"raw"`` becomes a fixed bytes body with no form encoding;
+        passing that through as the plan's ``data_body`` used to make the plan
+        assert ``application/x-www-form-urlencoded`` for a request the facade
+        had not encoded as a form.  A future Chrome value (for example a
+        text/plain default) is allowed; inventing a form type is not.
+        """
+        with chrome_client.Session(impersonate="chrome_158", platform="windows",
+                                   trust_env=False) as session:
+            session.post(self.base + "/api/raw", data=b"raw")
+        self.assertNotEqual(self._values().get("Content-Type"),
+                            "application/x-www-form-urlencoded")
+
+    def test_a_post_to_an_image_suffix_is_still_a_fetch(self):
+        """Only read methods use the resource suffix.
+
+        ``session.post("/upload.png", data=...)`` is a form POST to a path
+        whose name happens to end in an image suffix; treating it as an image
+        subresource sent ``Sec-Fetch-Dest: image`` for a request Chrome would
+        make as a CORS fetch.
+        """
+        with chrome_client.Session(impersonate="chrome_158", platform="windows",
+                                   trust_env=False) as session:
+            session.post(self.base + "/upload.png", data={"a": "1"})
+        values = self._values()
+        self.assertEqual(values["Sec-Fetch-Mode"], "cors")
+        self.assertEqual(values["Sec-Fetch-Dest"], "empty")
+        self.assertEqual(values["Content-Type"],
+                         "application/x-www-form-urlencoded")
+
+    def test_origin_omits_a_default_port(self):
+        """Origin serialization drops 80/443 but keeps a non-default port."""
+        from chrome_client._python_impl.header_plan import build_plan
+        cases = {
+            "https://example.com:443/a": "https://example.com",
+            "http://example.com:80/a": "http://example.com",
+            "https://example.com:8443/a": "https://example.com:8443",
+            "http://[::1]:80/a": "http://[::1]",
+        }
+        for url, expected in cases.items():
+            with self.subTest(url=url):
+                plan = build_plan("chrome_158", "fetch_cors_post", "POST", url,
+                                  (), platform="windows", json_body=True)
+                values = {name.lower(): value for name, value in plan}
+                self.assertEqual(values["origin"], expected)

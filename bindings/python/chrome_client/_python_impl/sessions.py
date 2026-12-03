@@ -2881,7 +2881,14 @@ class BaseSession(object):
         Returns:
             The merged :class:`Headers`.
         """
-        profile = getattr(request, "impersonate", None) or self.impersonate
+        if getattr(request, "_profile_explicit", False):
+            # A per-call ``impersonate=""`` is an explicit request for the bare
+            # transport, not an omitted option.  It normalises to None, so the
+            # truthiness fallback below would silently put the session's
+            # profile back and serve its captured headers on a bare engine.
+            profile = getattr(request, "impersonate", None)
+        else:
+            profile = getattr(request, "impersonate", None) or self.impersonate
         # ``merge_setting`` implements requests' "a None value deletes a key" by
         # dropping the entry, which also erases the caller's *intent* to delete.
         # Without collecting it first, ``headers={"Sec-Fetch-User": None}`` did
@@ -2908,6 +2915,16 @@ class BaseSession(object):
         # navigation capture path below; a plan is only used when a capture of
         # the same release exists.
         caller_pairs = caller.multi_items() if caller is not None else ()
+        data = getattr(request, "data", None)
+        # ``data_body`` is the plan's signal for a form-encoded body, not just
+        # "some bytes exist".  A raw string/bytes body and a streamed upload
+        # have no form Content-Type; treating them as form data made the plan
+        # assert application/x-www-form-urlencoded for a body that never had it.
+        data_body = bool(data) \
+            and getattr(request, "json", None) is None \
+            and not getattr(request, "files", None) \
+            and not isinstance(data, (str, bytes, bytearray, memoryview)) \
+            and not _multipart.is_stream_body(data)
         context = infer_context(
             (request.method or "GET").upper(), self._absolute_url(request.url),
             getattr(request, "request_context", None),
@@ -2917,9 +2934,7 @@ class BaseSession(object):
             profile, context, (request.method or "GET").upper(),
             self._absolute_url(request.url), caller_pairs,
             json_body=getattr(request, "json", None) is not None,
-            data_body=bool(getattr(request, "data", None))
-            and getattr(request, "json", None) is None
-            and not getattr(request, "files", None),
+            data_body=data_body,
             suppressed=dropped,
             accept_language=self.accept_language,
             platform=self.platform)
@@ -4253,6 +4268,14 @@ class BaseSession(object):
             else bool(values.get("allow_redirects"))
         stream = values.get("stream")
         limit = values.get("max_response_bytes")
+        # Resolve the per-call profile here, once, for the priority default.
+        # The engine accepts spellings like ``chrome-158`` and ``CHROME_158``;
+        # passing the raw string to default_priority() made the second spelling
+        # miss the 124+ boundary, so the same profile sent a different H2
+        # priority depending on how the caller wrote its name.
+        per_call_supplied = values.get("impersonate") is not None
+        priority_profile = (normalize_impersonate(values["impersonate"])
+                            if per_call_supplied else self.impersonate)
         options = {
             "impersonate": values.get("impersonate"),
             "proxy": values.get("proxy"),
@@ -4278,9 +4301,7 @@ class BaseSession(object):
             # to fix there and changing it would move their H2 fingerprint.
             "priority": values.get("priority")
             if values.get("priority") is not None
-            else default_priority(values.get("impersonate")
-                                  if values.get("impersonate") is not None
-                                  else self.impersonate),
+            else default_priority(priority_profile),
             "allow_redirects": bool(allow_redirects),
             "retry": RetryStrategy.coerce(values["retry"])
             if values.get("retry") is not None else None,
@@ -4303,6 +4324,12 @@ class BaseSession(object):
         # header tables and the engine key are both keyed by chrome_<major>.
         per_call = options.get("impersonate")
         if per_call is not None:
+            # Remember that the caller named a profile explicitly.  A blank
+            # value normalises to None, which is the "bare transport" request;
+            # without this marker ``_browser_headers`` would read that None as
+            # "not supplied" and fall back to the session's profile, sending
+            # the session's captured headers on an engine that is now bare.
+            request._profile_explicit = True
             request.impersonate = normalize_impersonate(per_call)
         return request, options
 

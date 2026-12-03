@@ -152,6 +152,18 @@ class PerCallProfileHeaders(Base):
         for name in CAPTURED:
             self.assertNotIn(name, got)
 
+    def test_blank_per_call_disables_the_session_profile_headers(self):
+        """``impersonate=""`` is explicit even when the session named a profile.
+
+        Normalising the blank override to None used to make ``_browser_headers``
+        read it as "not supplied" and fall back to the session profile: the
+        engine went bare while the wire kept Chrome 158's captured block.
+        """
+        with chrome_client.Session(impersonate=NEW) as session:
+            got = names(session.get(self.url, impersonate=""))
+        for name in ("sec-ch-ua", "Sec-Fetch-Dest", "Upgrade-Insecure-Requests"):
+            self.assertNotIn(name, got)
+
     def test_async_per_call_profile_matches_the_sync_wire(self):
         """Both sessions pass through _prepare_call; the wire must agree."""
         with chrome_client.Session(impersonate=NEW) as built:

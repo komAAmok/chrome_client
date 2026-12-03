@@ -2908,6 +2908,26 @@ class SilentLossRegressionTests(unittest.TestCase):
         for bogus in ("garbage", "chrome_x", "chrome_"):
             self.assertIsNone(default_priority(bogus), bogus)
 
+    def test_profile_spelling_does_not_change_the_default_priority(self):
+        """A normalized per-call alias must still cross the 124 boundary.
+
+        ``chrome-155`` and ``CHROME_155`` reach the same engine profile; the
+        priority default used to parse the raw spelling, so only the
+        underscore form got ``highest``.
+        """
+        with chrome_client.Session(impersonate="chrome_123") as session:
+            _, options = session._prepare_call({
+                "method": "GET", "url": "https://example.com/",
+                "impersonate": "chrome-155",
+            })
+        self.assertEqual(options["priority"], "highest")
+        with chrome_client.Session(impersonate="chrome_123") as session:
+            _, options = session._prepare_call({
+                "method": "GET", "url": "https://example.com/",
+                "impersonate": "CHROME_155",
+            })
+        self.assertEqual(options["priority"], "highest")
+
     def test_explicit_priority_still_wins_over_the_profile_default(self):
         """A caller asking for "low" must not be upgraded to "highest"."""
         with chrome_client.Session(impersonate="chrome_155") as session:

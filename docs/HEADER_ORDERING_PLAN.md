@@ -2,8 +2,10 @@
 
 分析对象：
 
-- Chromium 源码：tag `158.0.8127.108`，commit `5ff9b21a37fbc784561076fb23670ae4694bb605`，云端稀疏检出在 `/home/user/chromium-158`。
-- 当前项目：`chrome_client_profiles`，HEAD `877de70`，工作区有未提交改动。
+- Chromium 抓包：Chrome `158.0.8127.37`（`header_evidence` 与 `profiles/chrome_158` 的源数据）。
+- Chromium 源码：tag `158.0.8127.108`，commit `5ff9b21a37fbc784561076fb23670ae4694bb605`，云端稀疏检出在 `/home/user/chromium-158`；源码 tag 比抓包 patch 新，不能把两者混写成同一个版本。
+- 该文档的源码行号按上述 `.108` 检出核对；`profiles/chrome_158/source-evidence.json` 自己记录的 profile 源码基准是 `.99`（commit `a67074ee`），两者不是同一个 tag。
+- 当前项目：`chrome_client_profiles`，基线提交 `fcb06f1`（2026-12-03）。
 
 ## 一、结论
 
@@ -450,12 +452,18 @@ git checkout
   - `NAVIGATION_DOCUMENT` / `NAVIGATION_CLICK` / `IMAGE` / `FETCH_CORS` /
     `FETCH_CORS_POST` / `SIGNED_FETCH` / `MEDIA_VIDEO` / `MEDIA_AUDIO` /
     `FORM_NAVIGATION` 九种上下文；
-  - 每种上下文的字段值、`Sec-Fetch-*`、`Accept`、`Origin`、`Content-Type`、
-    `Range` 都来自 158 抓包；
+  - 导航、点击、图片、fetch/XHR、JSON POST、签名、媒体和 OKLink 的字段值与顺序来自
+    158 抓包；`navigation_click` 的唯一抓包是 `/hotlink.pdf`（保留
+    `Upgrade-Insecure-Requests`，无 `Sec-Fetch-User`）；
+  - `form_navigation` 没有 158 表单 POST 抓包，是显式覆盖项，不是 golden，也不参与
+    自动推断；不能把它当作“已实测”；
   - OKLink 的 14 个签名头按 H1 原始线序做锚点（`SIGNED_OKLINK_ORDER`），不再统一塞到尾部；
-  - 单个未知自定义头放在 `Connection` 后、`sec-ch-ua-platform` 前，与 `x-custom` 抓包一致；
+  - 单个未知自定义头放在 `Connection` 后、`sec-ch-ua-platform` 前；这是保守槽位，
+    不是 158 抓包锚点——现有 158 证据没有未知自定义头，真实位置需要单独的自定义头抓包，
+    不能把该测试通过说成“与 Chrome 逐行一致”；
   - 无调用方显式 `header_order` 时，计划直接给出 `Headers` 的插入顺序，`PreparedRequest.wire_headers()` 不再按 rank 重排。
 - `Session.get()` / `request()` / `post(json=...)` / `stream=True` 自动推断上下文；
+  文档后缀带 `Referer` 时按 `/hotlink.pdf` 的点击形状推断，无 `Referer` 时仍按顶层导航；
   `request_context=` 只用于歧义覆盖，调用方仍不需要手写 `Sec-Fetch-*`、`Referer`、`Accept` 或排序。
 - `Accept-Language` 对带 profile 的会话使用该 profile 的抓包值，交给 Core 在 `Referer` 后补齐；这样图片/JSON 的 `Referer` 位置与抓包一致。`default_headers=False` 不设置该默认值。
 - Core 未改 ABI：Python 侧已经把 `extra_headers` 排成最终顺序；`Host`、`Connection`、`Content-Length`、`Referer`、`Cookie` 仍由真实 net 层处理。
@@ -463,6 +471,7 @@ git checkout
 验收结果（云主机，`chrome_158` + `platform="windows"`，本地 probe 记录原始请求行）：
 
 - 顶层导航：`Host, Connection, sec-ch-ua, sec-ch-ua-mobile, sec-ch-ua-platform, Upgrade-Insecure-Requests, User-Agent, Accept, Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-User, Sec-Fetch-Dest, Accept-Encoding, Accept-Language`，逐行一致。
+- 点击导航（`/hotlink.pdf` 形状）：`Host, Connection, sec-ch-ua, sec-ch-ua-mobile, sec-ch-ua-platform, Upgrade-Insecure-Requests, User-Agent, Accept, Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest, Referer, Accept-Encoding, Accept-Language`，无 `Sec-Fetch-User`，与抓包一致。
 - 图片：`Host, Connection, sec-ch-ua-platform, User-Agent, sec-ch-ua, sec-ch-ua-mobile, Accept, Sec-Fetch-*, Referer, Accept-Encoding, Accept-Language`，逐行一致。
 - JSON POST：`Content-Length` 在 `Connection` 后，`Content-Type` 在 `sec-ch-ua` 与 `sec-ch-ua-mobile` 之间，`Origin` 在 `Accept` 后，逐行一致。
 - 签名 API：OKLink 14 个自定义头与内建头交错位置逐行一致（`Cookie` 由 Core 追加）。
@@ -470,8 +479,8 @@ git checkout
 
 测试：
 
-- `bindings/python/tests/test_header_plan_158.py`：8 个新增用例，覆盖导航、图片、JSON POST、签名锚点、OKLink、单个自定义头、媒体和上下文推断。
-- 云端 Python 全量：`665 passed, 9 skipped, 42 subtests passed`；加上新增用例为 `673 passed, 9 skipped`。
+- `bindings/python/tests/test_header_plan_158.py`：15 个用例，覆盖导航、点击、图片、JSON POST、签名锚点、OKLink、单个自定义头、媒体、上下文推断和显式表单顺序。
+- 云端 Python 全量：`687 passed, 9 skipped, 192 subtests passed`（本文件修改后复跑）。
 
 仍未覆盖：
 
