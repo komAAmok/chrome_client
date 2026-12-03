@@ -798,6 +798,89 @@ class RequestsSurfaceTests(Base):
         self.assertEqual(adapter.kwargs["cert"], expected_cert)
         self.assertEqual(adapter.kwargs["proxies"], proxies)
 
+    def test_custom_adapter_runs_session_response_policy(self):
+        """A custom adapter response still goes through Session.send's tail.
+
+        The adapter branch returns before the Core path's post-processing, so
+        without a shared tail it skipped both the ``response`` hook and
+        ``raise_for_status=True``.
+        """
+        class Failing(chrome_client.BaseAdapter):
+            def send(self, request, **kwargs):
+                response = chrome_client.Response()
+                response.status_code = 500
+                response.url = request.url
+                response.content = b"stub"
+                return response
+
+            def close(self):
+                pass
+
+        seen = []
+        adapter = Failing()
+        with chrome_client.Session(
+                hooks={"response": lambda response: seen.append(response.status_code)},
+                raise_for_status=True) as session:
+            session.mount("http://", adapter)
+            with self.assertRaises(chrome_client.HTTPError):
+                session.get("http://example.invalid/")
+        self.assertEqual(seen, [500])
+
+    def test_http_adapter_subclass_is_not_treated_as_marker(self):
+        """An overridden HTTPAdapter.send must be called, not the Core."""
+        class CustomHTTP(chrome_client.HTTPAdapter):
+            def __init__(self):
+                chrome_client.HTTPAdapter.__init__(self)
+                self.calls = 0
+
+            def send(self, request, **kwargs):
+                self.calls += 1
+                response = chrome_client.Response()
+                response.status_code = 204
+                response.url = request.url
+                response.content = b""
+                return response
+
+        adapter = CustomHTTP()
+        with chrome_client.Session() as session:
+            session.mount("http://", adapter)
+            response = session.get("http://example.invalid/")
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(adapter.calls, 1)
+
+    def test_async_custom_adapter_is_used(self):
+        """AsyncSession.send must consult a mounted custom adapter too."""
+        class Recorded(chrome_client.BaseAdapter):
+            def __init__(self):
+                chrome_client.BaseAdapter.__init__(self)
+                self.kwargs = None
+                self.calls = 0
+
+            def send(self, request, **kwargs):
+                self.calls += 1
+                self.kwargs = kwargs
+                response = chrome_client.Response()
+                response.status_code = 200
+                response.url = request.url
+                response.content = b"stub"
+                return response
+
+            def close(self):
+                pass
+
+        adapter = Recorded()
+
+        async def run():
+            async with chrome_client.AsyncSession(verify=False) as session:
+                session.mount("http://", adapter)
+                response = await session.get("http://example.invalid/")
+                self.assertIsInstance(response, chrome_client.AsyncResponse)
+                self.assertEqual(await response.acontent(), b"stub")
+
+        self.run_async(run())
+        self.assertEqual(adapter.calls, 1)
+        self.assertIs(adapter.kwargs["verify"], False)
+
     def test_encoding_and_text(self):
         with chrome_client.Session() as session:
             response = session.get(self.url + "gbk")

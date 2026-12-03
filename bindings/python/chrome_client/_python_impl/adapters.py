@@ -2,8 +2,10 @@
 
 ``requests`` exposes adapters as the mount point for third-party transports
 (``requests_mock``, retry policies, test doubles).  That extension point is kept:
-``Session.send`` delegates to a mounted adapter whose ``send`` is not
-``HTTPAdapter``'s, so code that mounts a custom adapter keeps working.
+``Session.send`` and ``AsyncSession.send`` delegate to a mounted adapter whose
+``send`` is not ``HTTPAdapter``'s, so code that mounts a custom adapter keeps
+working.  An adapter is synchronous even under ``AsyncSession``; its response is
+adapted to ``AsyncResponse`` for the async caller.
 
 ``HTTPAdapter`` itself is a marker.  Its urllib3 pool arguments are recorded but
 cannot be honoured: Chromium owns the socket pools, and reporting otherwise would

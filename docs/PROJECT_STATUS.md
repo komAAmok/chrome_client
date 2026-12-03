@@ -36,6 +36,29 @@ adapter 分支只转发原始 per-call 值，没有像 requests 那样从 Sessio
 现在该分支按“per-call 为 None 才回退”解析 `verify` / `cert` / `proxies`，
 并新增 `test_custom_adapter_receives_session_transport_defaults` 固定这三项。
 
+### 审查修复（2026-12-03）：自定义 adapter 的完整 Session 语义
+
+同一路径还有三处可复现实测的兼容缺陷：
+
+- `AsyncSession.mount(custom_adapter)` 后，`send()` 完全不看 adapter。实测挂载
+  记录型 adapter 请求 `http://127.0.0.1:1/`，返回 `InvalidURL: ERR_UNSAFE_PORT`，
+  `adapter.calls == 0`；它绕过了 adapter 直接进了 Core。
+- `Session` 的自定义 adapter 分支在 `adapter.send()` 后直接 return，跳过了
+  `response` hook 和 `raise_for_status=True`。实测 adapter 返回 500、
+  session 配了 hook 和 `raise_for_status=True`，结果既没有抛 `HTTPError`，
+  hook 也没有被调用。
+- `HTTPAdapter` 的子类如果重写 `send`，`isinstance(adapter, HTTPAdapter)` 仍把
+  它当成 Core 的 marker，重写的方法被静默忽略。
+
+现在 `Session` 和 `AsyncSession` 共用 `_uses_core_adapter()`（按 `send` 方法是否
+仍是 `HTTPAdapter.send` 判断）、`_adapter_send_options()`（补齐 session 传输默认）
+和 `_finish_response()`（统一执行 hooks 与 raise 策略）；`AsyncSession` 把同步
+adapter 返回的 `Response` 适配为 `AsyncResponse`。回归：
+`test_custom_adapter_runs_session_response_policy`、
+`test_http_adapter_subclass_is_not_treated_as_marker`、
+`test_async_custom_adapter_is_used`。云端全量 `696 passed, 9 skipped,
+192 subtests passed`。
+
 ### 性能审计轮：facade 四项 + Core 三项 + 九平台重建
 
 完整记录与全部实测数据见 [PERF_AUDIT_0.2.20.md](PERF_AUDIT_0.2.20.md)（文件名沿用审计开始时的版本号）。

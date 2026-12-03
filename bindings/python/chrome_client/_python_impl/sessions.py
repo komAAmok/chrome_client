@@ -4199,6 +4199,66 @@ class BaseSession(object):
             response._next = following
         return response
 
+    @staticmethod
+    def _uses_core_adapter(adapter):
+        """Whether *adapter* is the marker, not a custom implementation.
+
+        ``isinstance(adapter, HTTPAdapter)`` also matches a subclass that
+        overrides ``send``; treating that as the marker silently discarded the
+        override and sent through the Core instead.  The binding contract is
+        "whose send is not HTTPAdapter's", so compare the method, not the type.
+        """
+        from .adapters import HTTPAdapter
+        return (isinstance(adapter, HTTPAdapter)
+                and type(adapter).send is HTTPAdapter.send)
+
+    def _adapter_send_options(self, options):
+        """Builds the kwargs a requests-style adapter expects.
+
+        A mounted adapter is called by the Session, so it must receive the
+        session-level transport defaults when the call did not override them.
+        """
+        verify = options.get("verify")
+        if verify is None:
+            verify = self.verify
+        cert = options.get("cert")
+        if cert is None:
+            cert = self.cert
+        proxies = options.get("proxies")
+        if proxies is None:
+            proxies = self.proxies
+        return {"stream": bool(options.get("stream")),
+                "timeout": options.get("timeout"), "verify": verify,
+                "cert": cert, "proxies": proxies}
+
+    def _finish_response(self, response, prepared, options):
+        """Applies the Session-level response hooks and raise policy.
+
+        A custom adapter returns before the Core path's post-processing, so
+        without this shared tail its response skipped both the ``response``
+        hook and ``raise_for_status=True``.
+        """
+        response = self._dispatch_hooks(response, prepared)
+        raise_flag = options.get("raise_for_status")
+        if self.raise_for_status if raise_flag is None else raise_flag:
+            response.raise_for_status()
+        return response
+
+    @staticmethod
+    def _as_async_response(response):
+        """Adapts a synchronous adapter response for ``AsyncSession``.
+
+        ``BaseAdapter.send`` is synchronous (that is the requests contract), so
+        a custom adapter mounted on ``AsyncSession`` returns a ``Response``.
+        The async caller still gets an ``AsyncResponse``; a fully buffered body
+        and all metadata carry over unchanged.
+        """
+        if isinstance(response, AsyncResponse) or not isinstance(response, Response):
+            return response
+        converted = AsyncResponse()
+        converted.__dict__.update(response.__dict__)
+        return converted
+
     def _dispatch_hooks(self, response, prepared):
         for hook in prepared.hooks.get("response", ()):
             result = hook(response)
@@ -4519,26 +4579,15 @@ class Session(BaseSession):
             raise ValueError("You can only send PreparedRequests")
         options = self._with_session_defaults(options)
         adapter = self.get_adapter(request.url)
-        from .adapters import HTTPAdapter
-        if not isinstance(adapter, HTTPAdapter):
+        if not self._uses_core_adapter(adapter):
             # A custom adapter is another transport, but it is still reached
             # through this Session.  requests fills stream/verify/cert/proxies
             # from the session before calling adapter.send(); passing only the
             # raw per-call values made a session-level verify=False, cert= or
             # proxies= silently disappear on every mounted adapter.
-            verify = options.get("verify")
-            if verify is None:
-                verify = self.verify
-            cert = options.get("cert")
-            if cert is None:
-                cert = self.cert
-            proxies = options.get("proxies")
-            if proxies is None:
-                proxies = self.proxies
-            return adapter.send(
-                request, stream=bool(options.get("stream")),
-                timeout=options.get("timeout"), verify=verify, cert=cert,
-                proxies=proxies)
+            response = adapter.send(
+                request, **self._adapter_send_options(options))
+            return self._finish_response(response, request, options)
         self._check_header_policy(request.headers)
         # Apply the policy to a COPY. ``send()`` takes a PreparedRequest the
         # caller owns and may reuse, and assigning the filtered set back onto it
@@ -4592,11 +4641,7 @@ class Session(BaseSession):
                 time.sleep(retry.sleep_for(attempt))
                 continue
             break
-        response = self._dispatch_hooks(response, request)
-        if options.get("raise_for_status") if options.get("raise_for_status") is not None \
-                else self.raise_for_status:
-            response.raise_for_status()
-        return response
+        return self._finish_response(response, request, options)
 
     def _send_once(self, prepared, options):
         """Sends one prepared request on the engine its binding selects.
@@ -5045,6 +5090,12 @@ class AsyncSession(BaseSession):
         if not isinstance(request, PreparedRequest):
             raise ValueError("You can only send PreparedRequests")
         options = self._with_session_defaults(options)
+        adapter = self.get_adapter(request.url)
+        if not self._uses_core_adapter(adapter):
+            response = adapter.send(
+                request, **self._adapter_send_options(options))
+            return self._finish_response(
+                self._as_async_response(response), request, options)
         self._check_header_policy(request.headers)
         # Apply the policy to a COPY. ``send()`` takes a PreparedRequest the
         # caller owns and may reuse, and assigning the filtered set back onto it
@@ -5089,11 +5140,7 @@ class AsyncSession(BaseSession):
                 await asyncio.sleep(retry.sleep_for(attempt))
                 continue
             break
-        response = self._dispatch_hooks(response, request)
-        raise_flag = options.get("raise_for_status")
-        if self.raise_for_status if raise_flag is None else raise_flag:
-            response.raise_for_status()
-        return response
+        return self._finish_response(response, request, options)
 
     async def _send_once(self, prepared, options):
         """Sends one prepared request, bounded by ``max_clients`` when set.
