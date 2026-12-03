@@ -3,7 +3,7 @@
 分析对象：
 
 - Chromium 抓包：Chrome `158.0.8127.37`（`header_evidence` 与 `profiles/chrome_158` 的源数据）。
-- Chromium 源码：tag `158.0.8127.108`，commit `5ff9b21a37fbc784561076fb23670ae4694bb605`，云端稀疏检出在 `/home/user/chromium-158`；源码 tag 比抓包 patch 新，不能把两者混写成同一个版本。
+- Chromium 源码：tag `158.0.8127.108`（commit `5ff9b21`），云端稀疏检出在 `/home/user/chromium-158`；源码 tag 比抓包 patch 新，不能把两者混写成同一个版本。
 - 该文档的源码行号按上述 `.108` 检出核对；`profiles/chrome_158/source-evidence.json` 自己记录的 profile 源码基准是 `.99`（commit `a67074ee`），两者不是同一个 tag。
 - 当前项目：`chrome_client_profiles`，基线提交 `fcb06f1`（2026-12-03）。
 
