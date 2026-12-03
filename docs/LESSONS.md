@@ -3294,3 +3294,53 @@ profile 在发出任何字节前被拒（服务端计数为 0）；模块级调�
 `api.Session` 为抛错）、首次 builds +1、二次 hits +1；模块级一个 profile 下种的 cookie
 在另一个 profile 下被带上。`test_compat` 里原来的「断言 `_SESSION_ONLY` 含 impersonate」
 改为「断言不含，且该选项被转发给共享 Session 的 `request`」。
+
+## 99. 抓包里没有的字段，不等于那个版本不发：无 body 的抓包对 body 头什么也没说
+
+**现象**：`Session(impersonate="chrome_155", header_policy="profile").post(url, json={"a": 1})`
+线上只有 `Content-Length: 8`，没有 `Content-Type`；回显服务器拿到一个无法解码的 body。
+同一会话的 GET 仍然是抓包里的 14 个头、顺序一致。`files=` 更糟：请求头里既没有
+`multipart/form-data` 也没有 boundary，而 body 里满是 `--<boundary>`，对端只能当成
+未知字节。`header_allow=["Content-Type"]` 能救回来，但那等于要求每个 POST 调用方
+自己补一个本应由编码器产出的字段。
+
+**根因**：`header_policy="profile"` 的判据是「名字出现在该 profile 的抓包里」。六条抓包
+都是无 body 的导航 GET，`Content-Type` 从来不在集合里，于是被当成「多出来的字段」
+丢掉。判据本身没错，错在把「证据里没有」当成「版本不发」——那份证据没有携带 body
+的能力，它对 body 头是沉默，不是否认。
+
+**规则**：用「证据里没有」推断「版本不发」之前，先问这份证据有没有能力携带该字段。
+无 body 的抓包不能给 body 头作证；同理，一条只覆盖 GET 的审计不能给 POST 的分帧
+背书。这类字段应当作为判据的显式例外写进代码，而不是留给调用方用 allow 列表补。
+
+**门禁**：`sessions.BODY_DESCRIPTORS = ("content-type", "content-encoding")` 在 profile
+策略里无条件保留，仍然要求 `MN_HEADER_FLAG_SETTABLE`（`Content-Length` /
+`Transfer-Encoding` 由 Core 计算，不在其中）。`test_compat.HopByHopHeaderTests`
+新增两条：JSON POST 的 `Content-Type: application/json` 与 body 原样到达；`files=`
+的 multipart 类型与 boundary 同时出现在头和 body 里。撤掉判据里的例外，两条都红
+（`Content-Type` 为空串）；GET 的「等于抓包」断言不受影响，仍绿。
+
+## 100. 「不传」不是「不要」：默认值也是一段身份，而且会随构建漂移
+
+**现象**：`Session()` 过去把 `impersonate=None` 原样送到 Core，Core 回退到
+`chromium_current`：User-Agent 是构建所基于的 Chromium（实测 `Chrome/157.0.0.0`），
+线上只有 `Host` / `Connection` / `User-Agent` / `Accept-Encoding` 四个字段。而本构建
+已经能复现到 `chrome_158`。最省事的调用方式拿到的身份，比库里最新的 profile 还旧一代。
+
+**根因**：`None` 被当成「没有要求」，于是 Core 回退到自己的编译版本。但调用方不写
+`impersonate=` 的常见语义是「用你最新的」，不是「用你编译时的」。两种读法都不算错，
+区别在于产品把哪一种沉默当默认；一旦定了，就必须有测试把默认值钉住，否则新增
+profile 时它会无声漂移。
+
+**规则**：省略参数应落在构建定义的最新值（`LATEST_CHROME`）上，而不是内部回退值；
+想明确要回退值，必须有一个显式拼写。这里沿用 `normalize_impersonate` 已有的空串
+语义：`impersonate=""` 仍是「无 profile、裸传输」，省略则调用
+`default_impersonate()`（当前 `chrome_158`）。另一条边界：`user_agent=` 与 pinned
+profile 的 UA 版本冲突会被 Core 拒绝（`ProfileConflict`），所以显式 UA 抑制隐式默认，
+让 `Session(user_agent="Engine/1.0")` 保持可用。
+
+**门禁**：`test_compat` 断言省略与显式 `None` 都得到 `chrome_158`，空串仍为 `None`；
+`test_client_hints` 用抓包逐字段比对默认会话的 14 个头，并单独断言异步路径与空串；
+`test_per_call_impersonate` 把「裸会话」改用 `impersonate=""`，保留 per-call 覆盖的
+原意；`test_compat` 新增自定义 UA 不触发 `ProfileConflict`。README 里两处「裸
+`chrome` 解析到最新」的旧说法一并改正——运行时从来是拒绝的，测试也一直这么断言。

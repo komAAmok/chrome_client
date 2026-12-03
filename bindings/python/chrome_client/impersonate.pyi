@@ -18,6 +18,7 @@ from ._python_impl.impersonate import (
     HTTP_VERSIONS as HTTP_VERSIONS,
     normalize_http_version as normalize_http_version,
     normalize_impersonate as normalize_impersonate,
+    default_impersonate as default_impersonate,
     validate_extra_fp as validate_extra_fp,
     available_profiles as available_profiles,
     default_priority as default_priority,

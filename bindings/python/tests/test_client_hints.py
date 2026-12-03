@@ -10,8 +10,9 @@ Two properties matter beyond "the headers are there":
 
 * the platform follows the host, because a ``"Windows"`` hint beside an
   ``X11; Linux`` User-Agent is a louder contradiction than a missing hint;
-* nothing is injected when no profile is named, because a session that never
-  claimed to be a browser must not start looking like Chrome.
+* omitting ``impersonate`` selects the newest pinned major, while a blank
+  ``impersonate=""`` still selects the bare transport -- "no value" and "no
+  profile" are two different requests and both must stay reachable.
 
 Run with the audited Core available::
 
@@ -227,8 +228,19 @@ class SyncWireTests(Base):
                                "chrome_%d is below the engine floor yet was "
                                "treated as pending" % major)
 
-    def test_no_profile_means_no_browser_headers(self):
-        names = [name for name, _value in self.headers_of()]
+    def test_omitting_impersonate_uses_the_newest_profile(self):
+        """No value is not "no browser": the default is the newest pinned major.
+
+        The Core's ``chromium_current`` answered with the revision the binary
+        was built from (measured: Chrome/157.0.0.0) and a four-field block, so a
+        session that simply did not name a profile sent an identity older than
+        the newest release this build captures.
+        """
+        self.assertEqual(self.headers_of(), expected_pairs(LATEST_CHROME, self.port))
+
+    def test_a_blank_impersonate_keeps_the_bare_transport(self):
+        """The escape hatch: "" means no profile, and nothing is injected."""
+        names = [name for name, _value in self.headers_of(impersonate="")]
         self.assertEqual(names, ["Host", "Connection", "User-Agent", "Accept-Encoding"])
 
     def test_default_headers_false_opts_out_even_with_a_profile(self):
@@ -303,8 +315,11 @@ class AsyncWireTests(Base):
         self.assertEqual(self.headers_async(impersonate="chrome_155"),
                          expected_pairs(155, self.port))
 
-    def test_the_async_path_injects_nothing_without_a_profile(self):
-        names = [name for name, _value in self.headers_async()]
+    def test_the_async_path_defaults_to_the_newest_profile(self):
+        self.assertEqual(self.headers_async(), expected_pairs(LATEST_CHROME, self.port))
+
+    def test_the_async_path_keeps_a_blank_profile_bare(self):
+        names = [name for name, _value in self.headers_async(impersonate="")]
         self.assertEqual(names, ["Host", "Connection", "User-Agent", "Accept-Encoding"])
 
     def test_the_async_path_honours_default_headers_false(self):

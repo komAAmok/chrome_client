@@ -33,6 +33,7 @@ from . import multipart as _multipart
 from ._native import native as _native
 from .browser_headers import (browser_headers,
                               full_header_order as browser_header_order)
+from .header_plan import build_plan as build_header_plan, infer_context
 from .auth import build_auth
 from .cookies import RequestsCookieJar, cookiejar_from_dict, merge_cookies
 from .engine import (BINDING_FIELDS, CAPABILITY_QUIC_PROXY, DEFAULT_MAX_ENGINES,
@@ -42,8 +43,9 @@ from .exceptions import (InvalidProxyURL, InvalidURL, ProxyError,
                          RequestException, ResponseTooLarge, SessionClosed,
                          SSLError, Timeout, TooManyRedirects,
                          UnsupportedFeature, map_native_error)
-from .impersonate import (default_priority, normalize_http_version,
-                          normalize_impersonate, validate_extra_fp)
+from .impersonate import (default_impersonate, default_priority,
+                          normalize_http_version, normalize_impersonate,
+                          validate_extra_fp)
 from .models import (PreparedRequest, Request, Response, AsyncResponse,
                      _headers_from_fields, _negotiated_http_version, compose_status_line,
                      ech_of, parse_raw_headers,
@@ -443,6 +445,19 @@ def _profile_header_names(profile):
     return tuple(name.lower() for name in order)
 
 
+#: Representation metadata: fields that say how to read the body the caller is
+#: sending. They are kept under ``header_policy="profile"`` even though no
+#: capture carries them, because every capture is a bodyless GET and therefore
+#: could not have carried them. Without this, a POST under that policy went out
+#: with ``Content-Length`` and no ``Content-Type`` -- a form endpoint cannot read
+#: that -- and a ``files=`` upload lost the multipart boundary with it.
+#:
+#: ``Content-Length``/``Transfer-Encoding`` are not listed: the Core computes
+#: them, they are not the caller's to send, and the settable test below already
+#: excludes them.
+BODY_DESCRIPTORS = ("content-type", "content-encoding")
+
+
 def _apply_profile_policy(headers, profile, sink, allow=()):
     """Keeps only the headers that profile's capture carries and can be written.
 
@@ -459,6 +474,13 @@ def _apply_profile_policy(headers, profile, sink, allow=()):
     the block. Order is untouched -- ``PreparedRequest.wire_headers`` sorts by
     the capture order and Chromium inserts Host/Connection before merging -- so
     no extra field and no reordering can come from here.
+
+    One exception, because the evidence cannot speak to it: fields that describe
+    the *body* (:data:`BODY_DESCRIPTORS`) survive even though no capture carries
+    them. Every capture is a bodyless GET, so its silence about
+    ``Content-Type`` is not evidence that the release never sent one; treating
+    it as evidence stripped the header from every POST under this policy, which
+    left a body with no type and a multipart part with no boundary.
 
     Args:
         headers: The prepared request headers, or None.
@@ -488,8 +510,10 @@ def _apply_profile_policy(headers, profile, sink, allow=()):
     for name, value in headers.multi_items():
         lowered = name.lower()
         # Both conditions: named by the capture or by the caller's allow list,
-        # and writable by the Core.
-        if lowered in allowed_set and _header_flags(name) & _HEADER_SETTABLE:
+        # and writable by the Core. Body descriptors are the documented
+        # exception: the capture never had a body to describe.
+        if (lowered in BODY_DESCRIPTORS
+                or lowered in allowed_set) and _header_flags(name) & _HEADER_SETTABLE:
             kept.add(name, value)
             continue
         sink[lowered] = sink.get(lowered, 0) + 1
@@ -2383,7 +2407,9 @@ class BaseSession(object):
                  header_policy=None, header_allow=None):
         """Configures defaults shared by requests made through this session.
 
-        ``impersonate`` selects a pinned Chromium profile, ``http_version`` can
+        ``impersonate`` selects a pinned Chromium profile; omitted, it selects
+        the newest one this build ships (``chrome_158`` today), and
+        ``impersonate=""`` keeps the bare transport. ``http_version`` can
         pin ``v1``, ``v2`` or ``v3``, and ``proxy``/``proxies`` select the route.
         ``verify`` accepts a boolean or CA bundle path; ``timeout`` accepts one
         deadline or a ``(connect, read)`` pair. Request methods may override these
@@ -2398,6 +2424,21 @@ class BaseSession(object):
         self.header_order, self.form_boundary = validate_extra_fp(extra_fp)
 
         self.impersonate = normalize_impersonate(impersonate)
+        if impersonate is None and user_agent is None:
+            # Omitting the option means "the newest profile this build ships",
+            # not "no profile".  None reaches the Core as chromium_current,
+            # whose UA names the revision the Core was built from (measured:
+            # Chrome/157.0.0.0) and whose wire block is four fields, so the
+            # default identity was older than the newest captured release.
+            # "impersonate=''" still selects the bare transport.
+            #
+            # A caller-supplied ``user_agent`` suppresses the implicit profile:
+            # the Core rejects a UA whose version differs from the pinned
+            # profile's (ProfileConflict), so defaulting to chrome_158 would
+            # turn ``Session(user_agent="Engine/1.0")`` -- a working call --
+            # into a construction-time error. The explicit UA is itself an
+            # identity choice, and no pinned release claims it.
+            self.impersonate = default_impersonate()
         self.http_version = normalize_http_version(http_version)
         self.proxy = proxy
         self.proxies = dict(proxies) if proxies else {}
@@ -2491,6 +2532,20 @@ class BaseSession(object):
         #: every request, and a session that says "no default headers" must keep
         #: saying so for its whole life.
         self.default_headers = True if default_headers is None else bool(default_headers)
+        # A pinned release carries a measured Accept-Language.  The Core emits
+        # this field from the engine settings when it is absent from extra
+        # headers, which is required around Referer: Chromium strips Referer
+        # from extra headers and re-adds it before the language field.  The
+        # fallback is only for the profile path; default_headers=False means
+        # the caller asked for the bare transport and gets no profile value.
+        if self.accept_language is None and self.impersonate and self.default_headers:
+            from .client_hints import CAPTURED_HEADERS
+            major = self.impersonate.split("_", 1)[-1]
+            if major.isdigit():
+                for name, value in CAPTURED_HEADERS.get(int(major), ()):
+                    if name.lower() == "accept-language":
+                        self.accept_language = value
+                        break
         self.headers = Headers(_default_headers() if self.default_headers else None)
         #: "strict" refuses a hop-by-hop field; "drop" removes it and counts it
         #: in dropped_headers. See _apply_header_policy for what each removed
@@ -2809,10 +2864,10 @@ class BaseSession(object):
 
         Two things are deliberately *not* injected:
 
-        * Nothing at all when the effective profile is ``None`` -- no per-call
-          ``impersonate=`` and none on the session -- or ``default_headers=False``.
-          A session that never claimed a profile must not start looking like Chrome,
-          and the switch is how a caller who wants the bare transport turns it off.
+        * Nothing at all when the effective profile is ``None`` or
+          ``default_headers=False``.  A session that asked for no profile
+          (``impersonate=""``) must not start looking like Chrome, and the
+          switch is how a caller who wants the bare transport turns it off.
         * ``Accept-Language`` keeps the caller's value when the session set
           ``accept_language=``.  The Core emits that field itself, so injecting a
           second copy would send the header twice.
@@ -2849,6 +2904,37 @@ class BaseSession(object):
             caller, keep_accept_language=not replaced)
         if not self.default_headers or not profile:
             return _reorder_wire_prefix(caller)
+        # Chrome 158's per-context plans.  Every other profile keeps the
+        # navigation capture path below; a plan is only used when a capture of
+        # the same release exists.
+        caller_pairs = caller.multi_items() if caller is not None else ()
+        context = infer_context(
+            (request.method or "GET").upper(), self._absolute_url(request.url),
+            getattr(request, "request_context", None),
+            json_body=getattr(request, "json", None) is not None,
+            stream=False, headers=caller_pairs)
+        plan = build_header_plan(
+            profile, context, (request.method or "GET").upper(),
+            self._absolute_url(request.url), caller_pairs,
+            json_body=getattr(request, "json", None) is not None,
+            data_body=bool(getattr(request, "data", None))
+            and getattr(request, "json", None) is None
+            and not getattr(request, "files", None),
+            suppressed=dropped,
+            accept_language=self.accept_language,
+            platform=self.platform)
+        owned_names = {"host", "connection", "content-length",
+                       "transfer-encoding"}
+        has_owned = any(name.lower() in owned_names for name, _ in caller_pairs)
+        if plan is not None and not prepared.header_order and not has_owned:
+            ordered = Headers()
+            for name, value in plan:
+                ordered.add(name, value)
+            if caller is not None:
+                for name in caller.deleted_names:
+                    ordered._remove(name)
+            prepared.header_order = None
+            return ordered
         # ``self.accept_language`` is passed as-is: when it is empty the Core
         # produces the header from the engine field and the captured value must
         # stay out of the way, which is exactly what a falsy override does in
@@ -4131,6 +4217,7 @@ class BaseSession(object):
         values.pop("self", None)
         method = values.pop("method")
         url = values.pop("url")
+        request_context = values.pop("request_context", None)
         header_order, form_boundary = self.header_order, self.form_boundary
         if values.get("extra_fp") is not None:
             header_order, form_boundary = validate_extra_fp(values["extra_fp"])
@@ -4158,6 +4245,7 @@ class BaseSession(object):
             hooks=values.get("hooks"),
         )
         request.header_order = header_order
+        request.request_context = request_context
         _reject_core_owned_removals(request.headers)
         self._check_header_policy(request.headers)
         allow_redirects = self.allow_redirects \
@@ -4366,7 +4454,7 @@ class Session(BaseSession):
                 default_encoding=None,
                 discard_cookies=None, retry=None, cache_mode=None, priority=None,
                 extra_fp=None, content_callback=None,
-                raise_for_status=None):
+                raise_for_status=None, request_context=None):
         """Sends one request and returns a :class:`Response`.
 
         Session defaults are used when an option is ``None``. ``params`` appends
@@ -4374,6 +4462,13 @@ class Session(BaseSession):
         ``headers`` and ``cookies`` merge with session state. Transport overrides
         include ``timeout``, redirects, proxy, certificate verification, profile,
         HTTP version, response-size limit, cache mode and request priority.
+
+        ``request_context`` optionally names the measured Chrome context
+        (``"navigation_document"``, ``"image"``, ``"fetch_cors"``,
+        ``"fetch_cors_post"``, ``"signed_fetch"``, ``"media_video"``,
+        ``"media_audio"``, ``"navigation_click"`` or ``"form_navigation"``).
+        It is normally inferred from the URL suffix, method, JSON body and
+        signature headers; use it only to resolve an ambiguity.
         """
         request, options = self._prepare_call(locals())
         return self.send(self.prepare_request(request), **options)
@@ -4879,7 +4974,8 @@ class AsyncSession(BaseSession):
                       default_encoding=None,
                       discard_cookies=None, retry=None, cache_mode=None, priority=None,
                       extra_fp=None,
-                      content_callback=None, raise_for_status=None):
+                      content_callback=None, raise_for_status=None,
+                      request_context=None):
         request, options = self._prepare_call(locals())
         return await self.send(self.prepare_request(request), **options)
 

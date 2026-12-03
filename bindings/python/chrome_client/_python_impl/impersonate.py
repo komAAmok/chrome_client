@@ -1,7 +1,7 @@
 """Impersonation and protocol selection.
 
 The Core registers one profile per pinned Chromium major (``chrome_86`` through
-``chrome_157``).  Everything about the TLS ClientHello, the HTTP/2 SETTINGS and
+``chrome_158``).  Everything about the TLS ClientHello, the HTTP/2 SETTINGS and
 priority frames, and the HTTP/3 transport parameters lives inside that profile;
 there is no knob to bend one profile into another.
 
@@ -22,10 +22,18 @@ own ClientHello would report a fidelity this build does not have.
 
 from .exceptions import ImpersonateError, UnsupportedFeature
 
-#: Bounds of the pinned profile range.  There is no "latest" alias: a caller must
-#: name the exact major, because "whatever is newest" silently re-points at a
-#: different TLS/H2 fingerprint the moment a profile is added, and a fingerprint
-#: that drifts without the caller asking is worse than one that is missing.
+#: Bounds of the pinned profile range.
+#:
+#: A session that names no profile uses :func:`default_impersonate` -- the
+#: newest profile this build ships.  That default is deliberate and checked by
+#: a test: a Chromium impersonation client whose default identity is the Core's
+#: own ``chromium_current`` sends an older Chrome (157) with a four-field header
+#: block, which is neither the newest release nor a browser this build captured.
+#:
+#: The bare family names (``"chrome"``) are still refused, so a caller who asks
+#: for a version gets the one they wrote, never "whatever is newest today"; the
+#: *omitted* value is the only place a build-defined default applies.  Passing
+#: ``impersonate=""`` still means "no profile" and keeps the bare transport.
 #:
 #: This is the range the CORE accepts (core/source/minicronet.cc
 #: kLastProfileMajor), not the range profiles/ holds captures for: the facade
@@ -34,6 +42,21 @@ from .exceptions import ImpersonateError, UnsupportedFeature
 #: artifact rather than with the capture set.
 LATEST_CHROME = 158
 OLDEST_CHROME = 86
+
+
+def default_impersonate():
+    """Returns the profile a session uses when the caller omits ``impersonate``.
+
+    The newest pinned major, not ``None``: ``None`` reaches the Core as
+    ``chromium_current``, whose User-Agent names the Chromium revision the Core
+    was built from (measured: Chrome/157.0.0.0) and whose header block is four
+    fields.  Omitting the option therefore produced an identity older than the
+    newest release this build can reproduce.
+
+    Returns:
+        A profile name the Core accepts, e.g. ``"chrome_158"``.
+    """
+    return "chrome_%d" % LATEST_CHROME
 
 #: First major whose requests carry an RFC 9218 priority header.  Measured
 #: against the pinned profiles: chrome_86..chrome_123 send no such header on
@@ -81,9 +104,11 @@ def normalize_impersonate(value):
     """Maps curl_cffi-style targets onto Core profile identifiers.
 
     Only exact majors are accepted.  The bare family names ``chrome`` and
-    ``chromium`` are rejected: curl_cffi resolves them to whatever its own build
-    considers newest, which here would mean a fingerprint that changes under the
-    caller the moment a profile is added.  Name the major you audited.
+    ``chromium`` are rejected: written down in a call site they hide which
+    release was audited, and resolve to whatever this build happens to ship
+    last.  Omitting the option is a different statement and is handled by the
+    session: it selects :func:`default_impersonate` (the newest profile),
+    tested so the default cannot drift unnoticed.
     """
     if value is None:
         return None

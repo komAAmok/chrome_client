@@ -1214,3 +1214,38 @@ strip 与提交产物逐字节相同）。门禁与泄漏全部复跑：
 - **review-before-tag.py 0 failures**（证据在 `docs/review-<version>/` 下本轮的 summary、bench、leak、leak-hunt）。
 - **本地门禁 32/32**；`bindings/python/tests` 621 用例 OK（skip 2）；六形态泄漏与十三形态 leak-hunt 全 flat。
 - 本轮修掉的缺陷：`send()` 改写调用方 `PreparedRequest`（两次发送第二次丢头）、无名 cookie 的 Chromium 语义（`Set-Cookie: JSESSIONID` 是 name="" value=token，不是空值）、`Set-Cookie` 无值时的 ABI 类型错误、分帧头可被调用方伪造、`header_allow` 放行签名头。
+
+## 审查修复（2026-12-02）：profile 策略丢弃 body 头
+
+`Session(impersonate="chrome_155", header_policy="profile").post(url, json={...})` 线上只有
+`Content-Length`、没有 `Content-Type`；`files=` 上传连 `multipart/form-data; boundary=...`
+一起丢，body 里仍有 `--<boundary>`，对端无法解析。GET 不受影响（14 个头与抓包逐字节一致）。
+
+- **根因**：profile 策略的判据是「名字出现在该 profile 的抓包里」，而六条抓包全是无 body 的
+  导航 GET——`Content-Type` 永不入集，被当作「抓包外字段」移除。证据的沉默被读成了否认。
+- **修复**：`BODY_DESCRIPTORS = ("content-type", "content-encoding")` 在 profile 策略内保留
+  （仍要求 `MN_HEADER_FLAG_SETTABLE`；`Content-Length`/`Transfer-Encoding` 由 Core 计算，不在此列）。
+- **测试**：`test_compat.HopByHopHeaderTests` 新增两条——JSON POST 的类型与 body、multipart 的
+  boundary 与 body 一致；撤掉例外两条都红，恢复后绿。
+- **门禁**：与本改动相关的 6 项（`audit-session-parity` / `audit-frozen-headers` /
+  `audit-compat-surface` / `audit-binding-surface` / `audit-client-hints` / `audit-readme-tables`）
+  复跑 PASS；`bindings/python/tests` 670 用例 OK（skip 9）；`cargo clippy --workspace --all-targets`
+  无告警；profile 表生成器逐字节复现。
+
+## 行为变更（2026-12-02）：省略 `impersonate` 默认使用最新 profile
+
+`Session()` / `AsyncSession()` / 模块级 `chrome_client.get()` 不传 `impersonate` 时，
+现在使用 `default_impersonate()` = `chrome_158`（`LATEST_CHROME`）；此前落到 Core 的
+`chromium_current`，UA 是构建所基于的 Chromium（实测 `Chrome/157.0.0.0`），线上只有
+四个字段——比库里最新 profile 还旧一代。
+
+- **保留的逃生口**：`impersonate=""` 仍是「无 profile、裸传输」；`default_headers=False`
+  仍可只关掉抓包头注入。
+- **显式 UA 的边界**：`user_agent=` 会抑制隐式默认。Core 对 pinned profile 与不同版本
+  的 UA 抛 `ProfileConflict`；若不抑制，`Session(user_agent="Engine/1.0")` 会从可用变成
+  构造期报错。显式 UA 本身就是另一种身份选择。
+- **测试**：`test_compat` 断言省略/显式 `None` 都得到 `chrome_158`、空串仍为 `None`、
+  自定义 UA 不触发 `ProfileConflict`；`test_client_hints` 用抓包逐字段比对默认会话
+  （同步与异步），并断言空串仍是四个字段；`test_per_call_impersonate` 的裸会话改用
+  空串，保留 per-call 覆盖原意。
+- **验收**：`bindings/python/tests` 674 用例 OK（skip 9）；相关门禁复跑 PASS。

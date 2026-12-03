@@ -317,10 +317,11 @@ constant set here would overwrite or duplicate what the profile emits -- an
 injected `Accept: */*` is visible to a fingerprinter.
 
 What the facade does add is **profile data, not a constant**: when
-`impersonate=` names a pinned major, `browser_headers.browser_headers()` supplies
+`impersonate=` names a pinned major -- or is omitted, which selects the newest
+one (`chrome_158` today) -- `browser_headers.browser_headers()` supplies
 the exact ordered header list that release's own build sent, taken from
 `profiles/chrome_<major>/h1/captures.json`, and
-`BaseSession._browser_headers` merges it *under* the caller's headers.  All 72
+`BaseSession._browser_headers` merges it *under* the caller's headers.  All 73
 pinned profiles reproduce their capture byte for byte, order included.
 
 Three limits on that:
@@ -333,8 +334,16 @@ Three limits on that:
 * **`Sec-Fetch-*` describe a top-level navigation**, which is what every capture
   is and what `session.get(url)` does.  A subresource fetch passes its own two or
   three fields; the rest of the set stays.
-* **`impersonate=None` and `default_headers=False` inject nothing.** A session
-  that never claimed a profile must not start looking like Chrome.
+* **`impersonate=""` and `default_headers=False` inject nothing.** A session
+  that explicitly asked for no profile must not start looking like Chrome.
+  Omitting `impersonate` is *not* that request: it selects the newest pinned
+  major, because the Core's `chromium_current` still sends the UA of whatever
+  revision the binary was built from (measured: Chrome/157.0.0.0) with a
+  four-field block -- an identity older than every capture in this tree.
+  A caller-supplied `user_agent=` also keeps the implicit profile out, because
+  the Core rejects a UA whose version differs from a pinned profile's
+  (`ProfileConflict`); pass `impersonate="chrome_<major>"` yourself only with a
+  UA that carries that major.
 
 These headers travel as extra headers, not through Chromium's URLLoader factory,
 so Chromium's own `Sec-Fetch` policy and client-hint negotiation (the `Accept-CH`
@@ -1116,8 +1125,17 @@ Two conditions decide survival, both from the evidence rather than from taste:
 | the name is in that profile's capture | `profiles/chrome_<major>/h1/captures.json`, six connections per release, identical order in all six |
 | the Core can write it | `mn_header_disposition` `MN_HEADER_FLAG_SETTABLE` |
 
+One documented exception: `Content-Type` and `Content-Encoding` describe the
+**body**, and every capture is a bodyless GET, so the evidence cannot say
+whether a release sent them. They survive the filter whenever the caller (or
+the form/JSON/multipart encoder) supplies one. Measured before this exception:
+a POST under this policy went out with `Content-Length` and no `Content-Type`,
+so the origin had a body it could not decode, and `files=` lost the multipart
+boundary along with the type.
+
 Measured against the captures, the resulting block is the capture **exactly** --
-same names, same order, nothing added:
+same names, same order, nothing added (a GET carries no body descriptor, so the
+exception does not apply to these rows):
 
 | profile | captured fields | wire fields | extra |
 | --- | --- | --- | --- |
@@ -1135,8 +1153,8 @@ Ordering needs no work here: `PreparedRequest.wire_headers` sorts by the capture
 order, and Chromium inserts `Host` / `Connection` / `Content-Length` before
 merging the extra headers, which is the order the capture itself shows.
 
-A session with `impersonate=None` has no capture, so this policy raises
-`UnsupportedFeature` rather than inventing a set.
+A session with no profile (`impersonate=""`) has no capture, so this policy
+raises `UnsupportedFeature` rather than inventing a set.
 
 ### 签名头（`X-Signature` 一类）：`header_allow` 是唯一的放行方式
 

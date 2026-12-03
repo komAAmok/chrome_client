@@ -919,6 +919,31 @@ class CurlCffiSurfaceTests(Base):
             with self.assertRaises(chrome_client.ImpersonateError):
                 chrome_client.Session(impersonate=target)
 
+    def test_omitting_impersonate_selects_the_newest_profile(self):
+        """Omitting the option is a request for the newest pinned Chrome.
+
+        ``None`` used to reach the Core as ``chromium_current``, whose UA names
+        the revision the binary was built from (measured: Chrome/157.0.0.0):
+        the default identity was older than the newest capture this build
+        ships. ``impersonate=""`` remains the spelling for "no profile".
+        """
+        expected = "chrome_%d" % LATEST_CHROME
+        for kwargs in ({}, {"impersonate": None}):
+            with chrome_client.Session(**kwargs) as session:
+                self.assertEqual(session.impersonate, expected)
+
+    def test_a_custom_user_agent_suppresses_the_implicit_profile(self):
+        """A UA the pinned release never sent cannot ride on its engine.
+
+        ``Session(user_agent="Engine/1.0")`` worked while the default was
+        ``chromium_current``; a pinned profile makes the Core compare UA
+        versions and raise ProfileConflict. The explicit UA is an identity
+        choice of its own, so it keeps the bare transport instead of turning a
+        working call into an error.
+        """
+        with chrome_client.Session(user_agent="Engine/1.0") as session:
+            self.assertIsNone(session.impersonate)
+
     def test_blank_impersonate_means_no_profile(self):
         # "" and whitespace are the "no profile" spelling, the same way
         # normalize_http_version reads "" as "let Chromium negotiate".
@@ -2145,6 +2170,40 @@ class HopByHopHeaderTests(unittest.TestCase):
         self.assertEqual(dropped.get("x-trace"), 1)
         self.assertEqual(dropped.get("x-second"), 1)
 
+    def test_profile_policy_keeps_the_content_type_of_a_posted_body(self):
+        """A bodyless capture is no evidence about the body's own fields.
+
+        Measured before this fix: a POST under this policy reached the server
+        with ``Content-Length`` and no ``Content-Type``, so the origin had a
+        body it could not decode. The capture is a navigation GET, which never
+        carries a body, so its silence about Content-Type says nothing about a
+        request that does.
+        """
+        import json
+        with chrome_client.Session(impersonate="chrome_155",
+                                   header_policy="profile") as session:
+            session.post(self.base, json={"a": 1})
+            dropped = dict(session.dropped_headers)
+        self.assertEqual(_ECHOED[-1].get("Content-Type"), "application/json")
+        self.assertEqual(json.loads(_POSTED[-1].decode("utf-8")), {"a": 1})
+        self.assertNotIn("content-type", dropped,
+                         "the body's own type is not an extra field")
+
+    def test_profile_policy_keeps_the_multipart_boundary(self):
+        """``files=`` puts the boundary in Content-Type; dropping it loses the body."""
+        with chrome_client.Session(impersonate="chrome_155",
+                                   header_policy="profile") as session:
+            session.post(self.base, files={"f": ("a.txt", b"payload", "text/plain")})
+            dropped = dict(session.dropped_headers)
+        content_type = _ECHOED[-1].get("Content-Type", "")
+        self.assertTrue(content_type.startswith("multipart/form-data; boundary="),
+                        "the multipart type and its boundary must survive: %r"
+                        % (content_type,))
+        boundary = content_type.split("boundary=", 1)[1]
+        self.assertIn(b"--" + boundary.encode("ascii"), _POSTED[-1],
+                      "the boundary in the header must be the one in the body")
+        self.assertNotIn("content-type", dropped)
+
     def test_profile_policy_keeps_no_field_an_old_release_did_not_send(self):
         """A modern hint on a release that predates it is the defect this
         policy exists for: chrome_86 has no sec-ch-ua at all."""
@@ -2156,7 +2215,9 @@ class HopByHopHeaderTests(unittest.TestCase):
         self.assertEqual(dropped.get("sec-ch-ua"), 1)
 
     def test_profile_policy_refuses_a_session_that_claims_no_profile(self):
-        with chrome_client.Session(header_policy="profile") as session:
+        # "" is the spelling for "no profile" now that omitting impersonate
+        # selects the newest pinned major.
+        with chrome_client.Session(impersonate="", header_policy="profile") as session:
             with self.assertRaises(chrome_client.UnsupportedFeature):
                 session.get(self.base)
 
@@ -3389,17 +3450,18 @@ class NativeProxyRuleTests(unittest.TestCase):
             api.request("GET", url, impersonate=profile)
         shared.request.assert_called_once_with("GET", url, impersonate=profile)
 
-    def test_a_module_level_call_with_no_profile_stays_a_bare_transport(self):
+    def test_a_module_level_call_with_no_profile_uses_the_default_profile(self):
         """Adding impersonate to the list must not make every call look like Chrome.
 
-        ``chrome_client.get(url)`` keeps using the shared session, and that
-        session has no profile, so the captured set stays out. This is the
-        property that would break if _SESSION_ONLY gained a default value.
+        ``chrome_client.get(url)`` keeps using the shared session; that session
+        now defaults to the newest pinned profile, so the captured set reaches
+        the wire without building a private Session. The bare transport stays
+        reachable through ``Session(impersonate="")``.
         """
         from chrome_client._python_impl import api
 
         shared = api.shared_session()
-        self.assertIsNone(shared.impersonate)
+        self.assertEqual(shared.impersonate, "chrome_%d" % LATEST_CHROME)
 
     def test_core_overridden_headers_are_stripped(self):
         """Accept-Encoding/Accept-Language are Chromium's, not the caller's.
@@ -4312,7 +4374,7 @@ class HeaderPolicyTests(unittest.TestCase):
                 session.get(self.base, headers={'Connection': 'keep-alive'})
 
     def test_drop_also_removes_what_chromium_would_overwrite(self):
-        with chrome_client.Session(header_policy="drop") as session:
+        with chrome_client.Session(impersonate="", header_policy="drop") as session:
             response = session.get(self.base, headers={
                 "Connection": "keep-alive",
                 "Host": "spoofed.example",
@@ -4331,7 +4393,7 @@ class HeaderPolicyTests(unittest.TestCase):
             self.assertEqual(seen.get("Accept-Language"), "zh-CN,zh;q=0.9")
 
     def test_accept_language_survives_without_a_profile(self):
-        with chrome_client.Session() as session:
+        with chrome_client.Session(impersonate="") as session:
             session.get(self.base, headers={"Accept-Language": "zh-CN,zh;q=0.9"})
         self.assertEqual(self._last().get("Accept-Language"), "zh-CN,zh;q=0.9")
 

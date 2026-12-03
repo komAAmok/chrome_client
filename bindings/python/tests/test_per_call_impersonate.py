@@ -120,7 +120,7 @@ class PerCallProfileHeaders(Base):
         Before the fix this sent Host, Connection, User-Agent and
         Accept-Encoding -- Chrome 158 TLS under four bare headers.
         """
-        with chrome_client.Session() as plain:
+        with chrome_client.Session(impersonate="") as plain:
             per_call = wire(plain.get(self.url, impersonate=NEW))
         with chrome_client.Session(impersonate=NEW) as built:
             constructor = wire(built.get(self.url))
@@ -145,9 +145,9 @@ class PerCallProfileHeaders(Base):
         self.assertNotEqual(got, stale)
         self.assertIn("Chrome/%d.0.0.0" % LATEST_CHROME, dict(got)["User-Agent"])
 
-    def test_no_profile_stays_a_bare_transport(self):
+    def test_a_blank_profile_stays_a_bare_transport(self):
         """The fix must not make a profile-less call look like Chrome."""
-        with chrome_client.Session() as plain:
+        with chrome_client.Session(impersonate="") as plain:
             got = names(plain.get(self.url))
         for name in CAPTURED:
             self.assertNotIn(name, got)
@@ -158,7 +158,7 @@ class PerCallProfileHeaders(Base):
             want = wire(built.get(self.url))
 
         async def run():
-            async with chrome_client.AsyncSession() as session:
+            async with chrome_client.AsyncSession(impersonate="") as session:
                 return wire(await session.get(self.url, impersonate=NEW))
 
         self.assertEqual(self.run_async(run()), want)

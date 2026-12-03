@@ -48,7 +48,9 @@ so a caller's fingerprint would change whenever a profile is added, silently and
 without the caller asking -- it raises `ImpersonateError` and asks for the exact
 major instead. Chrome 86 through 158 are supported (73 profiles); a version
 outside that range raises `ImpersonateError` rather than being downgraded, and
-`available_profiles()` returns the full list. Non-Chromium targets such as Edge,
+`available_profiles()` returns the full list. Omitting `impersonate` uses the
+newest profile this build ships (`chrome_158` today); `impersonate=""` selects
+the bare transport. Non-Chromium targets such as Edge,
 Safari, Firefox and Tor also raise rather than being treated as Chrome.
 
 | Chrome major | Profile IDs |
@@ -337,8 +339,11 @@ with Session(impersonate="chrome152", http_version="v2") as session:
     session.get("https://example.com")
 ```
 
-`impersonate` accepts `chrome_155`, `chrome155`, and `chrome` (resolving to the
-newest pinned major). The TLS ClientHello, ALPN, HTTP/2 settings and priorities,
+`impersonate` accepts `chrome_155`, `chrome155`; a bare `chrome`/`chromium` is
+not accepted (it would drift silently when a profile is added). When
+`impersonate` is omitted the session uses the newest profile this build ships
+(`chrome_158` today); pass `impersonate=""` for the bare transport. The TLS
+ClientHello, ALPN, HTTP/2 settings and priorities,
 and HTTP/3 transport parameters all come from that profile. That is why `ja3=`,
 `akamai=` and `perk=` do not exist (a `TypeError` if you pass one): accepting a JA3
 string while still sending Chromium's own ClientHello would misreport fidelity.
@@ -354,6 +359,10 @@ connections: `sec-ch-ua`, `sec-ch-ua-mobile`, `sec-ch-ua-platform`,
 those sets into `libminicronet` (three distinct sets cover all 73 profiles: 9,
 11 and 12 fields, 39 KB of text) and `Request::StartOnNetworkThread` sends them
 through `SetExtraRequestHeaders`.
+
+A session that omits `impersonate` defaults to the newest profile (`chrome_158`
+today), so its wire block is that release's 14 captured fields. A session that
+wants no profile at all passes `impersonate=""`, and then nothing is injected.
 
 That placement is the point. Chrome builds these headers in the
 `services/network` URLLoader factory, which is the same layer

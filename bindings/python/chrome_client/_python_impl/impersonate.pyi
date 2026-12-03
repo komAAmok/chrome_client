@@ -5,11 +5,12 @@ Everything about the TLS ClientHello, the HTTP/2 SETTINGS and priority frames,
 and the HTTP/3 transport parameters comes from that profile; there is no knob
 that bends one profile into another.
 
-A profile does not own the default request header set.  It owns the
-``User-Agent`` version string and nothing else on that axis: Chrome's
-``sec-ch-ua*``, ``Sec-Fetch-*``, ``Accept`` and ``Priority`` are injected by the
-``services/network`` URLLoader factory layer, which this Core cannot reach.  See
-``default_headers`` in :mod:`chrome_client.utils`.
+A profile owns the default request header set: each pinned major carries the
+exact ordered list its own Chrome build sent, captured in
+``profiles/chrome_<major>/h1/captures.json``.  ``Sec-Fetch-*`` and
+``sec-ch-ua*`` are part of that set because the ``services/network`` URLLoader
+factory layer that generates them in Chrome is above the ``net`` layer this
+Core builds on, so the ``net`` layer cannot produce them by itself.
 
 That is why ``ja3``, ``akamai``, ``perk`` and most ``extra_fp`` fields raise
 :class:`~chrome_client.exceptions.UnsupportedFeature` instead of being ignored:
@@ -25,7 +26,8 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 from typing_extensions import Final, Literal, TypeAlias
 
-#: Highest pinned profile. ``impersonate="chrome"`` resolves here.
+#: Highest pinned profile; the profile a session uses when ``impersonate`` is
+#: omitted.
 LATEST_CHROME: Final[int]
 #: Lowest pinned profile.
 OLDEST_CHROME: Final[int]
@@ -82,9 +84,9 @@ ChromeProfileAlias: TypeAlias = Literal[
     "chrome158",
 ]
 
-#: Everything ``impersonate=`` accepts. ``None`` means "send Chromium's own
-#: defaults for the linked revision" and is expressed by the ``Optional`` in the
-#: signatures that take it.
+#: Everything ``impersonate=`` accepts. At the session level ``None`` (i.e. the
+#: option omitted) means the newest profile this build ships, and ``""`` means
+#: the linked revision's own defaults (no profile).
 #:
 #: The bare family names ``"chrome"`` and ``"chromium"`` are **not** accepted.
 #: They would resolve to whichever profile this build ships last, so a caller's
@@ -209,8 +211,20 @@ def normalize_impersonate(value: Optional[Any]) -> Optional[str]:
     Example:
         >>> normalize_impersonate("chrome152")
         'chrome_152'
+        >>> normalize_impersonate("")
         >>> normalize_impersonate("chrome")
-        'chrome_155'
+        Traceback (most recent call last):
+        ...
+        ImpersonateError: ...
+    """
+    ...
+
+
+def default_impersonate() -> str:
+    """Returns the profile a session uses when ``impersonate`` is omitted.
+
+    Returns:
+        The newest pinned major, e.g. ``"chrome_158"``.
     """
     ...
 
