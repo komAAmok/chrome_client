@@ -6,6 +6,9 @@
 
 #include <cstdio>
 #include <cstring>
+
+#include "base/threading/platform_thread.h"
+#include "base/time/time.h"
 #include <memory>
 #include <string>
 
@@ -327,6 +330,10 @@ int main(int argc, char** argv) {
                    net::LOAD_DISABLE_CACHE)) {
     return 13;
   }
+  // The fixture advertises ma=1 (see profile_state_harness.py: Chromium cannot
+  // parse ma=0, so "expire on the spot" is not expressible on the wire).  Wait
+  // past that lifetime before asserting the entry is gone.
+  base::PlatformThread::Sleep(base::Milliseconds(1200));
   bool alt_svc_expired = false;
   base::WaitableEvent alt_svc_expired_checked;
   e122->task_runner()->PostTask(

@@ -6,7 +6,7 @@
   "target": "linux-x86",
   "triple": "i686-unknown-linux-gnu",
   "library": "libminicronet.so",
-  "sha256": "4d974a80f23db10fb6a5e7590a2342e4a95c66b877c8c1a31a742e6e1782e57b",
+  "sha256": "a1d483d6d0acc86bcabdc1774567497d89e6075f9c64ae48c94d7a44c1175bc4",
   "size_bytes": 8268688,
   "runtime_dependencies": [
     "libc.so.6",
@@ -19,5 +19,5 @@
     "libpthread.so.0",
     "ld-linux.so.2"
   ],
-  "core_sources_sha256": "fecf46ae3fd299012ccc3c754a570a4fccd407934a673b31ce53b9d83999fbcf"
+  "core_sources_sha256": "8f0a6f22386185c3eef5a98c60d4234655fceabc12fa805314646709bcac9e70"
 }

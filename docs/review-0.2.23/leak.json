@@ -1,0 +1,126 @@
+{
+  "failures": 0,
+  "requests_per_batch": 60,
+  "shapes": [
+    {
+      "fd": [
+        10,
+        10,
+        10
+      ],
+      "fd_growth": 0,
+      "limits": {
+        "fd": 8,
+        "rss_kib": 24576
+      },
+      "rss_growth_kib": -28,
+      "rss_kib": [
+        35560,
+        35556,
+        35528
+      ],
+      "shape": "sync-get",
+      "status": "pass"
+    },
+    {
+      "fd": [
+        10,
+        10,
+        10
+      ],
+      "fd_growth": 0,
+      "limits": {
+        "fd": 8,
+        "rss_kib": 24576
+      },
+      "rss_growth_kib": 4,
+      "rss_kib": [
+        35408,
+        35444,
+        35448
+      ],
+      "shape": "sync-stream",
+      "status": "pass"
+    },
+    {
+      "fd": [
+        11,
+        11,
+        11
+      ],
+      "fd_growth": 0,
+      "limits": {
+        "fd": 8,
+        "rss_kib": 24576
+      },
+      "rss_growth_kib": 4,
+      "rss_kib": [
+        35912,
+        35920,
+        35924
+      ],
+      "shape": "sync-abandon",
+      "status": "pass"
+    },
+    {
+      "fd": [
+        10,
+        13,
+        10
+      ],
+      "fd_growth": -3,
+      "limits": {
+        "fd": 8,
+        "rss_kib": 24576
+      },
+      "rss_growth_kib": -352,
+      "rss_kib": [
+        36756,
+        37280,
+        36928
+      ],
+      "shape": "async-gather",
+      "status": "pass"
+    },
+    {
+      "fd": [
+        10,
+        10,
+        10
+      ],
+      "fd_growth": 0,
+      "limits": {
+        "fd": 8,
+        "rss_kib": 24576
+      },
+      "rss_growth_kib": 0,
+      "rss_kib": [
+        35248,
+        35280,
+        35280
+      ],
+      "shape": "error-path",
+      "status": "pass"
+    },
+    {
+      "fd": [
+        10,
+        11,
+        11
+      ],
+      "fd_growth": 0,
+      "limits": {
+        "fd": 8,
+        "rss_kib": 24576
+      },
+      "rss_growth_kib": 192,
+      "rss_kib": [
+        35700,
+        35776,
+        35968
+      ],
+      "shape": "discard-path",
+      "status": "pass"
+    }
+  ]
+}

@@ -18,6 +18,23 @@
 
 ## 已完成
 
+### 发布轮：九平台按新版本号重建 + 修掉探针里一条不可能成立的条件
+
+**Core 源码只改了一处**：`core/source/profile_state_isolation_probe.cc`。
+
+上游 `446cb39` 新增的 `profile_state_isolation_probe` 断言「`/alt-svc-expired` 之后 Alt-Svc 条目应被清除」，
+而 fixture 用 `ma=0` 表达这件事。**Chromium 解析不了 `ma=0`**：
+
+- `spdy_alt_svc_wire_format.cc:36` 的 `ParsePositiveIntegerImpl` 结尾是 `return (c == end && *value > 0)`，0 直接判非法；
+- 整条头解析因此失败，`http_stream_factory.cc:143-146` 提前 `return`，`SetAlternativeServices` **从未被调用**；
+- 全仓库 `grep ClearAlternativeService net/` 只有两个单测命中，**没有生产路径**把 `ma=0` 解释成删除。
+
+所以那条断言在自己描述的场景里不可能通过：实测 6 个独立 harness 全部 `exit 14`。
+修法是让 fixture 表达解析器能表达的最短生命周期——`ma=1`——并由探针等过 1.2 s 再断言过期。
+改后 6 个 harness 全部 `exit 0`，`tools/audit-profile-probes.sh` 整体通过
+（`real cache, cookie, Alt-Svc expiry, TLS session and pool isolation passed`）。
+
+九个平台产物按新版本号重建并安装，ABI 仍 17 / 35 符号。
 ### 发布轮（自上次 tag 以来的累积）：Chrome 158 请求头上下文计划 + 审查修复
 
 这一节的十个提交是在两个 tag 之间累积的，本次打包发布。**九个平台产物已按新版本号重建**，

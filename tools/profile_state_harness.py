@@ -215,8 +215,18 @@ class _Handler(BaseHTTPRequestHandler):
             ])
             return
         if path == "/alt-svc-expired":
+            # ma=1, not ma=0.  RFC 7838 spells "remove this entry" as ma=0, but
+            # Chromium's parser never accepts it: SpdyAltSvcWireFormat's
+            # ParsePositiveIntegerImpl ends with `*value > 0`
+            # (quiche/http2/core/spdy_alt_svc_wire_format.cc:36), so ma=0 fails
+            # the parse, ParseHeaderFieldValue returns false, and
+            # ProcessAlternativeServices returns before SetAlternativeServices
+            # is ever called -- the previously advertised entry would survive
+            # and the probe would assert on a state the wire cannot produce.
+            # A one-second lifetime is what this parser can actually express;
+            # the probe waits for it to lapse.
             self._send(200, b"alt-svc-expired", [
-                ("Alt-Svc", 'h3=":%d"; ma=0' % self.server.state.https_port),
+                ("Alt-Svc", 'h3=":%d"; ma=1' % self.server.state.https_port),
                 ("Content-Type", "text/plain"),
             ])
             return
