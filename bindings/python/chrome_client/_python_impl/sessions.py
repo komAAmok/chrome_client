@@ -88,6 +88,16 @@ CHROMIUM_MAX_REDIRECTS = 20
 #: Bytes buffered per streaming async response before the reader is throttled.
 STREAM_BUFFER_LIMIT = 1024 * 1024
 
+#: Planning unit for the last events of a streaming drain.
+#:
+#: ``poll_events`` returns chunks, not bytes, so a full ``ASYNC_POLL_BATCH`` can
+#: overshoot the Python watermark by 64 chunks.  Measured with 64 KiB chunks:
+#: ``python_peak`` was 2,097,152 bytes for a 1 MiB limit (2.00x).  When the
+#: remaining headroom is smaller than a full batch, narrow the poll so one
+#: event is the most that can cross the limit.  The Core's read buffer is the
+#: floor for this estimate; the exact chunk size is only known after ``poll_events``.
+STREAM_POLL_CHUNK_BUDGET = 64 * 1024
+
 
 #: Chromium derives the Referer from `URLRequest::SetReferrer`, not from the
 #: extra headers. The Core routes a caller-supplied Referer there
@@ -1911,14 +1921,45 @@ class _SyncBodyReader(object):
             pass
 
 
+class _StreamPermit(object):
+    """One slot in an ``AsyncSession``'s active-stream budget.
+
+    The permit is acquired before the request starts and is transferred to the
+    asynchronous body reader when the response head arrives.  The reader releases
+    it on EOF, ``aclose()``, cancellation or an error, so the budget covers the
+    whole body phase rather than only the wait for headers.
+    """
+
+    __slots__ = ("_gate", "_released", "transferred")
+
+    def __init__(self, gate):
+        self._gate = gate
+        self._released = False
+        #: Set when the body reader owns the permit.  The ``_send_once``
+        #: cleanup must not release a permit that was handed over.
+        self.transferred = False
+
+    def transfer(self):
+        """Hands the permit to the body reader."""
+        self.transferred = True
+
+    def release(self):
+        """Returns the slot exactly once."""
+        if not self._released:
+            self._released = True
+            self._gate.release()
+
+
 class _AsyncBodyReader(object):
-    def __init__(self, state, limit, lease=None):
+    def __init__(self, state, limit, lease=None, stream_permit=None):
         self._state = state
         self._limit = limit
         self._total = 0
         self._closed = False
         #: Same pin as the synchronous reader: held until the body ends.
         self._lease = lease
+        #: The active-stream slot, when the session configured one.
+        self._stream_permit = stream_permit
 
     @property
     def state(self):
@@ -1928,6 +1969,11 @@ class _AsyncBodyReader(object):
         event loop to cancel from.
         """
         return self._state
+
+    @property
+    def buffer_stats(self):
+        """Python/Rust buffer high-water marks and pause counts for this body."""
+        return self._state.buffer_stats
 
     def __aiter__(self):
         return self
@@ -1978,6 +2024,11 @@ class _AsyncBodyReader(object):
         if self._closed:
             return
         self._closed = True
+        # Release the stream budget before the engine pin: a new body may start
+        # on the same engine while this reader's teardown is still running.
+        permit, self._stream_permit = self._stream_permit, None
+        if permit is not None:
+            permit.release()
         lease, self._lease = self._lease, None
         if lease is not None:
             slot = lease.release()
@@ -2020,7 +2071,10 @@ class _AsyncState(object):
     __slots__ = ("request", "loop", "future", "chunks", "buffered", "done", "error",
                  "status", "raw_headers", "body", "stream", "limit", "total",
                  "wake", "timer", "closed", "throttled", "hops", "follow",
-                 "http_version", "header_fields", "reason_phrase", "ech_status")
+                 "http_version", "header_fields", "reason_phrase", "ech_status",
+                 "python_buffer_peak", "python_pauses", "native_buffer_peak",
+                 "native_pauses", "native_paused", "notify_calls", "poll_calls",
+                 "events_seen")
 
     def __init__(self, request, loop, stream, limit, timeout, follow=True):
         self.request = request
@@ -2030,6 +2084,21 @@ class _AsyncState(object):
         self.limit = limit
         self.chunks = deque() if stream else None
         self.buffered = 0
+        #: Peaks and pause transitions are diagnostic, not a public API.  The
+        #: Python deque and the Rust queue are separate buffers; each is counted
+        #: separately so a threshold cannot be tuned from one and blamed on the
+        #: other.
+        self.python_buffer_peak = 0
+        self.python_pauses = 0
+        self.native_buffer_peak = 0
+        self.native_pauses = 0
+        self.native_paused = False
+        #: Wakeup diagnostics.  ``notify_calls`` is what the Core (or the batch
+        #: dispatcher) called; ``poll_calls`` is the number of drains, and
+        #: ``events_seen`` the total events those drains carried.
+        self.notify_calls = 0
+        self.poll_calls = 0
+        self.events_seen = 0
         self.total = 0
         self.done = False
         self.error = None
@@ -2063,14 +2132,29 @@ class _AsyncState(object):
     def notify(self):
         if self.closed:
             return
+        self.notify_calls += 1
+        self._sample_native()
         if self.stream and self.buffered >= STREAM_BUFFER_LIMIT:
-            self.throttled = True
+            if not self.throttled:
+                self.throttled = True
+                self.python_pauses += 1
             return
+        self.poll_calls += 1
+        batch = ASYNC_POLL_BATCH
+        if self.stream:
+            # A full batch can add 64 chunks at once.  Once the remaining room
+            # is smaller than that, drain one event at a time so the Python
+            # buffer cannot jump to twice the watermark (measured 2.00x before
+            # this guard).
+            headroom = STREAM_BUFFER_LIMIT - self.buffered
+            if headroom <= batch * STREAM_POLL_CHUNK_BUDGET:
+                batch = max(1, headroom // STREAM_POLL_CHUNK_BUDGET)
         try:
-            events = self.request.poll_events(ASYNC_POLL_BATCH)
+            events = self.request.poll_events(batch)
         except RuntimeError as error:
             self._fail(map_native_error(error))
             return
+        self.events_seen += len(events)
         for kind, code, raw_headers, chunk, message, fields in events:
             if kind == "body":
                 self._on_body(chunk)
@@ -2106,12 +2190,12 @@ class _AsyncState(object):
                 self._fail(map_native_error(message or "request failed"))
             if self.closed:
                 return
-        if len(events) == ASYNC_POLL_BATCH:
-            # The ceiling, not an empty queue, ended the drain, so nothing else
-            # will wake us: re-arm explicitly.  Measured on a 4 MiB streamed
-            # body this branch ran once in 156 drains; it exists for the case
-            # where several requests' events are queued at once, which is the
-            # only way this request can still have work left after a full batch.
+        self._sample_native()
+        if len(events) == batch:
+            # The requested ceiling, not an empty queue, ended the drain, so
+            # nothing else will wake us: re-arm explicitly.  A narrowed batch
+            # (near the Python watermark) takes the same path; otherwise the
+            # remaining events would sit in the native queue with no wakeup.
             self.loop.call_soon(self.notify)
 
     def error_is_lazy(self):
@@ -2139,6 +2223,8 @@ class _AsyncState(object):
         if self.stream:
             self.chunks.append(bytes(chunk))
             self.buffered += len(chunk)
+            if self.buffered > self.python_buffer_peak:
+                self.python_buffer_peak = self.buffered
             self._signal()
         else:
             # A list of the Core's own buffers, joined once when the response is
@@ -2146,6 +2232,47 @@ class _AsyncState(object):
             # then copied the whole body again on ``bytes(...)``, so a large
             # download paid two full copies; joining once pays one.
             self.body.append(chunk)
+
+    def _sample_native(self):
+        """Samples the Rust queue without making diagnostics a hard dependency.
+
+        The two extensions ship together, but a caller can still load an older
+        native module against a newer facade; a missing method must not turn a
+        request into a failure.
+        """
+        sample = getattr(self.request, "buffer_stats", None)
+        if sample is None:
+            return
+        try:
+            queued, peak, pauses, paused = sample()
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            return
+        if peak > self.native_buffer_peak:
+            self.native_buffer_peak = peak
+        if pauses > self.native_pauses:
+            self.native_pauses = pauses
+        self.native_paused = bool(paused)
+
+    @property
+    def buffer_stats(self):
+        """Returns the Python and Rust buffer high-water marks and pauses."""
+        self._sample_native()
+        return {
+            "python_peak": self.python_buffer_peak,
+            "python_pauses": self.python_pauses,
+            "native_peak": self.native_buffer_peak,
+            "native_pauses": self.native_pauses,
+            "native_paused": self.native_paused,
+        }
+
+    @property
+    def wakeup_stats(self):
+        """Returns per-request callback, poll and event counts."""
+        return {
+            "notify_calls": self.notify_calls,
+            "poll_calls": self.poll_calls,
+            "events_seen": self.events_seen,
+        }
 
     def _on_redirect(self, status_code, raw_headers, new_url, fields=None):
         if self.follow:
@@ -2226,6 +2353,7 @@ class _AsyncState(object):
     def finish(self, cancel=False):
         if self.closed:
             return
+        self._sample_native()
         self.closed = True
         self._cancel_timer()
         if cancel:
@@ -2243,6 +2371,115 @@ class _AsyncState(object):
         self._signal()
         if not self.future.done():
             self.future.cancel()
+
+
+class _RequestExecution(object):
+    """One prepared request on a pinned lease, shared by both drivers.
+
+    This is deliberately not a pool and not a third request implementation. The
+    caller still acquires the lease and still owns the wait loop, cancellation,
+    body reader and stream permit. What lives here is the part that must not
+    differ between the blocking and asyncio drivers: resolving request-scoped
+    cookies on the chosen slot, rebinding the lease when that resolution
+    produced a replacement engine, registering a per-request certificate,
+    constructing the native request, and retiring the slot/cookies exactly once
+    on every exit.
+
+    It performs no blocking I/O, never ``await``s and never transfers the lease
+    to a body reader. Those are driver decisions, and keeping them out is what
+    lets the synchronous and asynchronous paths share policy without sharing a
+    wait loop.
+    """
+
+    def __init__(self, session, lease, prepared, options, discard):
+        self.session = session
+        self.lease = lease
+        self.prepared = prepared
+        self.options = options
+        self.discard = discard
+        self.slot = lease.slot
+        self.written = []
+        self.previous = []
+        self.throwaway = False
+        self.stream = bool(options.get("stream"))
+        self.limit = options.get("max_response_bytes")
+        self.follow = bool(options.get("allow_redirects", True))
+        self.native = None
+        self.started = None
+        self._retired = False
+
+    def prepare(self):
+        """Resolves cookies on the current slot and adopts the result."""
+        resolved = self.session._resolve_cookies(
+            self.slot, self.prepared, self.discard)
+        self.slot, self.prepared, self.written, self.previous = resolved
+        return self.adopt(self.slot, self.prepared, self.written, self.previous)
+
+    def adopt(self, slot, prepared, written=None, previous=None):
+        """Moves this execution onto the engine that will actually send it.
+
+        Called by the synchronous path after :meth:`prepare`, and by the
+        asyncio path after it has built a discard engine in its executor. The
+        certificate is registered before the request starts and the lease is
+        rebound so ``inflight`` follows the replacement engine rather than the
+        one the request abandoned.
+        """
+        self.slot = slot
+        self.prepared = prepared
+        self.written = list(written or ())
+        self.previous = list(previous or ())
+        self.lease.rebind(slot)
+        self.throwaway = bool(getattr(slot, "single_use", False))
+        cert = self.session._effective_client_cert(prepared.url, self.options)
+        if cert is not None:
+            slot.set_client_certificate(*cert)
+        return self
+
+    def begin(self):
+        """Starts the elapsed clock after slot preparation, as before."""
+        self.started = _now()
+
+    def native_request(self):
+        """Builds the Core request; maps a Core construction error once."""
+        try:
+            self.native = self.session._native_request(
+                self.slot, self.prepared, self.options.get("timeout"),
+                self.follow, self.options.get("cache_mode"),
+                self.options.get("priority"))
+        except RuntimeError as error:
+            # ``UnsupportedFeature`` inherits from both RequestException and
+            # RuntimeError; the facade raised it on purpose and its wording must
+            # not be re-classified as a Core error.
+            if isinstance(error, RequestException):
+                raise
+            raise map_native_error(error, request=self.prepared)
+        return self.native
+
+    def new_response(self, async_mode=False):
+        """Creates the response shell; the driver picks its blocking model."""
+        return self.session._new_response(async_mode=async_mode)
+
+    def finalize(self, response, status_code, raw_headers, hops, body=None,
+                 http_version=None, header_fields=None, reason_phrase=None,
+                 ech_status=None):
+        """Assembles a response through the one shared finalizer."""
+        return self.session._finalize(
+            response, self.prepared, status_code, raw_headers, hops,
+            self.started, self.slot, self.discard, body=body,
+            http_version=http_version, header_fields=header_fields,
+            reason_phrase=reason_phrase, ech_status=ech_status)
+
+    def retire(self):
+        """Retires request-scoped cookies and a one-request engine, once."""
+        if self._retired:
+            return
+        self._retired = True
+        try:
+            self.session._retire_request_cookies(
+                self.slot, self.written, self.previous, self.prepared.url)
+        finally:
+            if self.throwaway:
+                retire_engine_slot(self.slot)
 
 
 class _StreamFlag(int):
@@ -4057,13 +4294,13 @@ class BaseSession(object):
             response: The assembled response, whose ``history_headers`` and
                 headers carry the ``Set-Cookie`` lines.
             discard: When true the request asked for "neither send nor record",
-                so nothing is absorbed anywhere.
+                so the session jar is not changed.  ``response.cookies`` still
+                reports what the response set; it is a per-response view, not a
+                session record.
 
         Returns:
             ``None``.
         """
-        if discard:
-            return
         # Scan before locking. Most responses carry no Set-Cookie at all, and
         # taking the session cookie lock for a response that cannot change the
         # jar serialises every concurrent request behind it for nothing:
@@ -4077,6 +4314,27 @@ class BaseSession(object):
         final_lines = response.headers.get_list("set-cookie")
         if not pending and not final_lines:
             return
+        if discard:
+            # ``discard_cookies`` promises not to send or record cookies for
+            # the session.  It does not make the response lie about what the
+            # server set: callers can inspect response.cookies without that
+            # per-response view surviving into the shared jar.
+            for url, lines in pending:
+                response.cookies.absorb_set_cookie(url, lines, mirror=False)
+            if final_lines:
+                response.cookies.absorb_set_cookie(response.url, final_lines,
+                                                   mirror=False)
+            return
+        # A request-scoped ``cookies=`` request runs on a single-use engine.
+        # Its response may still populate ``response.cookies`` -- the caller
+        # reads that from this response -- but it must not add NEW scopes to the
+        # session jar. Updates stay: if the response replaces a cookie the
+        # session already held at the same domain/path, that cookie has the last
+        # word (test_compat's "server set cookie outranks the restore"). A new
+        # name or a same-name cookie at a new path/domain is rolled back after
+        # absorption, because a one-request override must not change what later
+        # requests send.
+        single_use = bool(getattr(slot, "single_use", False))
         # mirror=False on both: each call extracts into its own jar, which is
         # what fills ``response.cookies`` and the session jar. The extra jar
         # ``absorb_set_cookie`` would build and return is a copy of the same
@@ -4085,6 +4343,12 @@ class BaseSession(object):
         # a Set-Cookie response. The public method still builds it by default,
         # because its documented contract is to return it.
         with self._cookie_lock:
+            # Snapshot under the same lock as the absorption: a concurrent
+            # response that finished between the two would otherwise be mistaken
+            # for this response's new scope and rolled back.
+            triples_before = ({(cookie.domain, cookie.path, cookie.name)
+                               for cookie in self.cookies}
+                              if single_use else None)
             for url, lines in pending:
                 response.cookies.absorb_set_cookie(url, lines, mirror=False)
                 self.cookies.absorb_set_cookie(url, lines, mirror=False)
@@ -4092,7 +4356,23 @@ class BaseSession(object):
                 response.cookies.absorb_set_cookie(response.url, final_lines,
                                                    mirror=False)
                 self.cookies.absorb_set_cookie(response.url, final_lines,
-                                              mirror=False)
+                                               mirror=False)
+            if triples_before is not None:
+                new_triples = ({(cookie.domain, cookie.path, cookie.name)
+                                for cookie in self.cookies} - triples_before)
+                if new_triples:
+                    # Use the jar's own clear, not ``cookielib.CookieJar``:
+                    # the jar writes the removal through to the session's store,
+                    # and a bare cookielib clear left the row in the store while
+                    # the jar looked clean. Measured: a request-scoped response
+                    # setting ``scoped_A=1`` disappeared from ``session.cookies``
+                    # but the next plain request sent ``Cookie: scoped_A=1``;
+                    # a same-name cookie on a new Path leaked the same way.
+                    # ``RequestsCookieJar.clear`` also widens the scope from one
+                    # exact triple to the entries that triple covers, which is
+                    # what a new same-name path needs.
+                    for domain, path, name in new_triples:
+                        self.cookies.clear(domain, path, name)
 
     # -- response assembly --------------------------------------------------
     def _new_response(self, async_mode=False):
@@ -4693,65 +4973,36 @@ class Session(BaseSession):
         Returns:
             The assembled :class:`Response`.
         """
-        slot, prepared, written, previous = self._resolve_cookies(
-            lease.slot, prepared, discard)
-        # Cookie resolution may have replaced the engine, and the replacement is
-        # the one this request runs on: move the pin so the in-flight count
-        # follows the request instead of the engine it abandoned. It may also
-        # have produced a copy of the request (``discard_cookies`` drops the
-        # Cookie header from a copy rather than from the caller's object).
-        lease.rebind(slot)
-        throwaway = slot.single_use
-        # After the rebind, so the certificate lands on the engine that will
-        # actually open the connection rather than the one just abandoned.
-        cert = self._effective_client_cert(prepared.url, options)
-        if cert is not None:
-            slot.set_client_certificate(*cert)
-        limit = options.get("max_response_bytes")
-        stream = bool(options.get("stream"))
-        started = _now()
-        follow = bool(options.get("allow_redirects", True))
-        native = None
+        execution = _RequestExecution(self, lease, prepared, options, discard)
         try:
-            return self._transfer_on_slot(
-                slot, prepared, options, discard, throwaway, limit, stream,
-                started, follow, lease=lease)
+            execution.prepare()
+            execution.begin()
+            return self._transfer_on_slot(execution)
         finally:
             # Before the throwaway engine is retired: a per-request cookie
             # belongs to this request, and the store it landed in is this one.
-            self._retire_request_cookies(slot, written, previous, prepared.url)
-            if throwaway:
-                # The request is finished or has failed, and the Core holds its
-                # own reference for as long as it runs. Releasing the engine here
-                # would block this thread on the Core's network thread
-                # (core/source/engine.cc:493-521); hand it to the retire worker.
-                retire_engine_slot(slot)
+            execution.retire()
 
-    def _transfer_on_slot(self, slot, prepared, options, discard, throwaway, limit,
-                          stream, started, follow, lease=None):
+    def _transfer_on_slot(self, execution):
         """Performs the transfer. Split out so the slot can be retired on every exit.
 
         Args:
-            slot: The engine this request runs on.
-            prepared: The prepared request.
-            options: The resolved call options.
-            discard: Whether cookies must be neither sent nor recorded.
-            throwaway: Whether *slot* is a one-request engine.
-            lease: The pin this frame took, when the caller had one; a streamed
-                body takes it over so ``inflight`` covers the body as well.
-            limit: ``max_response_bytes``, or ``None``.
-            stream: Whether the body is handed back unread.
-            started: The monotonic start time, for ``elapsed``.
-            follow: Whether Chromium follows redirects inside the request.
+            execution: The :class:`_RequestExecution` that owns the resolved
+                slot, request and cookie bookkeeping.
 
         Returns:
             The assembled :class:`Response`.
         """
+        slot = execution.slot
+        prepared = execution.prepared
+        options = execution.options
+        limit = execution.limit
+        stream = execution.stream
+        follow = execution.follow
+        lease = execution.lease
         native = None
         try:
-            native = self._native_request(
-                slot, prepared, options.get("timeout"), follow,
-                options.get("cache_mode"), options.get("priority"))
+            native = execution.native_request()
             if prepared.stream_body:
                 native.start()
                 for chunk in _multipart.iter_body(prepared.body):
@@ -4774,8 +5025,8 @@ class Session(BaseSession):
                     # Chromium holds the hop open waiting for `follow_redirect`;
                     # the caller asked not to follow, so the 3xx is the response.
                     _cancel_quietly(native)
-                    return self._finalize(self._new_response(), prepared, hop[0], hop[1],
-                                          [], started, slot, discard, body=b"")
+                    return execution.finalize(
+                        execution.new_response(), hop[0], hop[1], [], body=b"")
                 status_code, raw_headers = head
         except BaseException as error:
             # A failure here leaves a live Core request behind. Only
@@ -4798,7 +5049,7 @@ class Session(BaseSession):
                 raise map_native_error(error, request=prepared)
             raise
         hops = native.take_redirects()
-        response = self._new_response()
+        response = execution.new_response()
         try:
             if stream:
                 # The body outlives this frame, so the pin goes with it: without
@@ -4827,10 +5078,10 @@ class Session(BaseSession):
         negotiated = getattr(head, "http_version", None) if head is not None else None
         fields = getattr(head, "header_fields", None) if head is not None else None
         reason = getattr(head, "reason_phrase", None) if head is not None else None
-        return self._finalize(response, prepared, status_code, raw_headers,
-                              hops, started, slot, discard,
-                              http_version=negotiated, header_fields=fields,
-                              reason_phrase=reason, ech_status=ech_of(head))
+        return execution.finalize(
+            response, status_code, raw_headers, hops,
+            http_version=negotiated, header_fields=fields,
+            reason_phrase=reason, ech_status=ech_of(head))
 
     # -- verbs --------------------------------------------------------------
     def get(self, url, **kwargs):
@@ -5017,6 +5268,14 @@ class AsyncSession(BaseSession):
     connection limit: one HTTP/2 engine multiplexes every request it is given
     over a single connection, so ``max_clients`` is backpressure for the far end
     while the engine is where the sockets actually live.
+
+    ``max_active_streams`` is a separate, opt-in budget for streaming bodies.
+    A stream gives its ``max_clients`` slot back as soon as the response head
+    arrives, but its body can still hold a Python buffer, a Rust buffer and an
+    engine lease.  A permit from this budget is held until the body reaches EOF
+    or is closed/cancelled, so ``max_clients=32`` cannot silently allow hundreds
+    of unread bodies.  It is per session; if several sessions share an engine
+    pool, a process-wide limit needs a shared limiter.
     """
 
     def __init__(self, impersonate=None, proxy=None, proxies=None, proxy_auth=None,
@@ -5043,7 +5302,12 @@ class AsyncSession(BaseSession):
                  doh_template=None, dns_secure_mode=None,
                  dns_rotate=False, hsts_bypass=None,
                  proxy_chain=None, platform="auto", max_sockets_per_group=0,
-                 header_policy=None, header_allow=None):
+                 header_policy=None, header_allow=None,
+                 max_active_streams=None):
+        if max_active_streams is not None:
+            if not isinstance(max_active_streams, int) or max_active_streams < 1:
+                raise ValueError("max_active_streams must be a positive integer "
+                                 "or None")
         BaseSession.__init__(
             self, impersonate=impersonate, proxy=proxy, proxies=proxies,
             proxy_auth=proxy_auth, verify=verify, timeout=timeout, headers=headers,
@@ -5067,6 +5331,9 @@ class AsyncSession(BaseSession):
         self.max_clients = max_clients
         self._gate = None
         self._gate_loop = None
+        self.max_active_streams = max_active_streams
+        self._stream_gate = None
+        self._stream_gate_loop = None
 
     def _semaphore(self, loop):
         if not self.max_clients:
@@ -5075,6 +5342,15 @@ class AsyncSession(BaseSession):
             self._gate = asyncio.Semaphore(self.max_clients)
             self._gate_loop = loop
         return self._gate
+
+    def _active_stream_semaphore(self, loop):
+        """Returns the body-lifetime stream budget for this loop, if enabled."""
+        if not self.max_active_streams:
+            return None
+        if self._stream_gate is None or self._stream_gate_loop is not loop:
+            self._stream_gate = asyncio.Semaphore(self.max_active_streams)
+            self._stream_gate_loop = loop
+        return self._stream_gate
 
     async def request(self, method, url, params=None, data=None, headers=None,
                       cookies=None, files=None, auth=None, timeout=None,
@@ -5175,20 +5451,39 @@ class AsyncSession(BaseSession):
             The assembled :class:`AsyncResponse`.
         """
         loop = _running_loop()
-        gate = self._semaphore(loop)
-        if gate is not None:
-            await gate.acquire()
+        stream = bool(options.get("stream"))
+        stream_permit = None
+        gate = None
+        gate_acquired = False
         try:
+            # Take the body-lifetime budget before the header gate.  A stream
+            # that is waiting for its response head is already an active stream:
+            # it holds a lease and a Core request, and it will release the
+            # header gate as soon as the head arrives.
+            if stream:
+                stream_gate = self._active_stream_semaphore(loop)
+                if stream_gate is not None:
+                    await stream_gate.acquire()
+                    stream_permit = _StreamPermit(stream_gate)
+            gate = self._semaphore(loop)
+            if gate is not None:
+                await gate.acquire()
+                gate_acquired = True
             lease = self._lease(prepared.url, options.get("impersonate"),
                                 options.get("proxy"), options.get("proxies"),
                                 options.get("verify"), options.get("http_version"))
             with lease:
-                return await self._perform(lease, prepared, options, loop)
+                return await self._perform(lease, prepared, options, loop,
+                                           stream_permit=stream_permit)
         finally:
-            if gate is not None:
+            if gate_acquired:
                 gate.release()
+            # If the response was streamed, _perform transferred the permit to
+            # its body reader.  Every earlier exit path releases it here.
+            if stream_permit is not None and not stream_permit.transferred:
+                stream_permit.release()
 
-    async def _perform(self, lease, prepared, options, loop):
+    async def _perform(self, lease, prepared, options, loop, stream_permit=None):
         """Performs the transfer on the pinned slot.
 
         Args:
@@ -5207,74 +5502,46 @@ class AsyncSession(BaseSession):
         # ``_discard_config`` returns the request to send as well as the config:
         # it drops the caller's Cookie header from a COPY, because the caller
         # owns the PreparedRequest and may send it again.
-        written = []
-        previous = []
-        if discard:
-            config, prepared = self._discard_config(lease.slot, prepared)
-            # The build posts to the Core's network thread and waits there
-            # (mn_engine_create -> Engine::Start, core/source/engine.cc:517-538),
-            # 3.4 ms measured. Inline that is 3.4 ms of loop stall per discard
-            # request; in an executor it is 3.4 ms of a worker thread.
-            slot = await loop.run_in_executor(None, self._throwaway_slot, config)
-        else:
-            slot, prepared, written, previous = self._resolve_cookies(
-                lease.slot, prepared, discard)
-        cert = self._effective_client_cert(prepared.url, options)
-        if cert is not None:
-            slot.set_client_certificate(*cert)
-        # The replacement engine is the one this request runs on; move the pin so
-        # the in-flight count follows the request rather than the engine it left.
-        lease.rebind(slot)
-        throwaway = slot.single_use
+        execution = _RequestExecution(self, lease, prepared, options, discard)
         try:
-            return await self._perform_on_slot(slot, prepared, options, loop,
-                                                 discard, lease=lease)
+            if discard:
+                config, prepared = self._discard_config(lease.slot, prepared)
+                # The build posts to the Core's network thread and waits there
+                # (mn_engine_create -> Engine::Start, core/source/engine.cc:517-538),
+                # 3.4 ms measured. Inline that is 3.4 ms of loop stall per discard
+                # request; in an executor it is 3.4 ms of a worker thread.
+                slot = await loop.run_in_executor(
+                    None, self._throwaway_slot, config)
+                execution.adopt(slot, prepared)
+            else:
+                execution.prepare()
+            execution.begin()
+            return await self._perform_on_slot(
+                execution, loop, stream_permit=stream_permit)
         finally:
-            # ``mn_engine_cookies_delete`` runs on the Core's store directly and
-            # does not post a round trip the way a context teardown does, so this
-            # stays on the loop: measured, one delete per request-scoped cookie,
-            # which is a handful of microseconds rather than the 83 ms a context
-            # shutdown costs.
-            self._retire_request_cookies(slot, written, previous, prepared.url)
-            if throwaway:
-                # Dropping this engine blocks on the Core's network thread
-                # (core/source/engine.cc:493-521 posts a shutdown task and waits
-                # on a WaitableEvent). Doing that here would stall the event loop
-                # for the length of that round trip per discard request --
-                # measured 83 ms at 16 concurrent discards against 2.5 ms for the
-                # same load without discard_cookies. Hand it to the retire worker.
-                #
-                # The Core request holds its own reference to the Chromium
-                # context, so a streaming body keeps reading after this returns
-                # (AGENTS section 2, measured).
-                retire_engine_slot(slot)
+            execution.retire()
 
-    async def _perform_on_slot(self, slot, prepared, options, loop, discard,
-                               lease=None):
-        """Performs the transfer on *slot*, which the caller keeps alive.
+    async def _perform_on_slot(self, execution, loop, stream_permit=None):
+        """Performs the transfer on the execution's pinned slot.
 
         Args:
-            slot: The engine this request runs on.
-            prepared: The prepared request.
-            options: The resolved call options.
+            execution: The :class:`_RequestExecution` that owns the resolved
+                slot, request and cookie bookkeeping.
             loop: The running event loop.
-            discard: Whether cookies must be neither sent nor recorded.
+            stream_permit: The body-lifetime permit, when this is a stream.
 
         Returns:
             The assembled :class:`AsyncResponse`.
         """
-        stream = bool(options.get("stream"))
-        limit = options.get("max_response_bytes")
+        slot = execution.slot
+        prepared = execution.prepared
+        options = execution.options
+        lease = execution.lease
+        stream = execution.stream
+        limit = execution.limit
         timeout = _split_timeout(options.get("timeout"))
-        started = _now()
-        try:
-            native = self._native_request(
-                slot, prepared, options.get("timeout"),
-                bool(options.get("allow_redirects", True)), options.get("cache_mode"),
-                options.get("priority"))
-        except RuntimeError as error:
-            raise map_native_error(error, request=prepared)
-        follow = bool(options.get("allow_redirects", True))
+        follow = execution.follow
+        native = execution.native_request()
         # ABI 16: one wakeup per batch instead of one per request. Called per
         # request on purpose -- it is idempotent (two locks and two references)
         # and it keeps the engine's report pointing at the loop this request is
@@ -5328,7 +5595,10 @@ class AsyncSession(BaseSession):
         except BaseException:
             state.finish(cancel=True)
             raise
-        response = self._new_response(async_mode=True)
+        response = execution.new_response(async_mode=True)
+        # Diagnostic handle for the wakeup and buffer counters.  Private: the
+        # public surface remains the response and its body.
+        response._async_state = state
         if options.get("default_encoding") is not None:
             response.default_encoding = options["default_encoding"]
         if stream:
@@ -5343,19 +5613,22 @@ class AsyncSession(BaseSession):
                 # Same transfer as the synchronous path: the reader owns the
                 # pin until the body ends.
                 lease.transfer()
-            response._async_body_reader = _AsyncBodyReader(state, limit, lease)
+            response._async_body_reader = _AsyncBodyReader(
+                state, limit, lease, stream_permit=stream_permit)
+            if stream_permit is not None:
+                # The reader now owns the body-lifetime slot.  _send_once's
+                # cleanup sees ``transferred`` and leaves it alone.
+                stream_permit.transfer()
         else:
             response.content = b"".join(state.body) if state.body is not None else b""
             state.finish()
             callback = options.get("content_callback")
             if callback is not None:
                 callback(response.content)
-        return self._finalize(response, prepared, state.status, state.raw_headers,
-                              state.hops, started, slot, discard,
-                              http_version=state.http_version,
-                              header_fields=state.header_fields,
-                              reason_phrase=state.reason_phrase,
-                              ech_status=state.ech_status)
+        return execution.finalize(
+            response, state.status, state.raw_headers, state.hops,
+            http_version=state.http_version, header_fields=state.header_fields,
+            reason_phrase=state.reason_phrase, ech_status=state.ech_status)
 
     @staticmethod
     async def _await_headers(state):

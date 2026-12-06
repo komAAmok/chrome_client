@@ -34,7 +34,7 @@ sys.path.insert(0, str(REPO / "bindings" / "python"))
 
 #: Options that are legitimately session-specific. Everything else has to be
 #: accepted by both constructors.
-ASYNC_ONLY = frozenset({"max_clients"})
+ASYNC_ONLY = frozenset({"max_clients", "max_active_streams"})
 SYNC_ONLY = frozenset()
 
 

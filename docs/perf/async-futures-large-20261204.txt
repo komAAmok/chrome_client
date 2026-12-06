@@ -1,0 +1,8 @@
+before : tasks=1 objects=23408
+after  : tasks=1 objects=23873
+settled: tasks=1 objects=23712
+
+dangling tasks after the batch: +0
+a positive number that scales with --requests is a future that is never
+awaited or cancelled. The AsyncSession itself is closed above, so a task
+that survives that is holding a native request open.

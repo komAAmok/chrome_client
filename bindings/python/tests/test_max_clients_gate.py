@@ -67,6 +67,17 @@ class _Fixture(object):
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
+                if self.path.startswith("/stall"):
+                    # No response head, no fixture counter: the client must
+                    # time out before admission and release its permit.
+                    time.sleep(2.0)
+                    try:
+                        self.send_response(200)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                    return
                 with fixture.lock:
                     fixture.now += 1
                     fixture.peak = max(fixture.peak, fixture.now)

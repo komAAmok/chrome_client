@@ -15,6 +15,8 @@ Core 产物 `core/binaries/linux-x86_64/libminicronet.so`（0.2.11，ABI v11）�
 | `bindings/python/tests/test_resource_release.py` | 泄漏缺陷的回归测试（含变异验证） |
 | `bindings/python/tests/test_client_alias.py` | `Client`/`AsyncClient` 别名与本次修复的行为回归（含变异验证） |
 | `bindings/python/tests/test_max_clients_gate.py` | `max_clients` 门边界（两种模式）的实测门禁（含变异验证） |
+| `bindings/python/tests/test_stream_active_budget.py` | `max_active_streams` 到 body 关闭的预算、EOF/取消/超时/超限/构造失败/重复 close 回归 |
+| `bindings/python/tests/test_stream_queue_contract.py` | 调用方固定 worker + 有界队列的 wait/reject 契约、排队取消、下一批可用、许可与 inflight 归零 |
 
 `tools/leak-probe.py`（发布门禁用）与 `tools/bench-core-baseline.py`（基线）保持原样：
 它们回答「平不平」和「快不快」，本文的工具回答「为什么」和「哪一条路径」。
@@ -277,17 +279,25 @@ small-1k async c=1  qps=303  p50=2.797  p99=7.501  queue_p50=119.067
   记录 `fd_before/after` 与结果分类）
 - 实测：
 
-  | 故障 | 结果 | fd 增量 | p50 |
+  | 故障 | 结果 | fd 增量* | p50 |
   | --- | --- | --- | --- |
-  | stall（不回包） | `Timeout` ×5 | +2 | 10011 ms（= deadline） |
-  | reset（RST） | `ConnectionError` ×5 | 0 | 2.2 ms |
-  | 截断 body | `IncompleteRead` ×5 | 0 | 2.9 ms |
-  | 拒绝端口 | `InvalidURL` ×5（ERR_UNSAFE_PORT） | 0 | 1.0 ms |
-  | 503 | `HTTP 503` ×5 | +1 | 2.0 ms |
-  | 重定向 50 跳 | `TooManyRedirects` ×5 | 0 | 21.5 ms |
+  | stall（不回包） | `Timeout` ×5 | 0 | 10010 ms（= deadline） |
+  | reset（RST） | `ConnectionError` ×5 | 0 | 1.0 ms |
+  | 截断 body | `IncompleteRead` ×5 | 0 | 1.1 ms |
+  | 拒绝端口 | `ConnectionError` ×5（ERR_CONNECTION_REFUSED） | 0 | 0.7 ms |
+  | 503 | `HTTP 503` ×5 | 0 | 0.8 ms |
+  | 重定向 50 跳 | `TooManyRedirects` ×5 | 0 | 5.9 ms |
 
-- 结论：**全部按 deadline 终止，没有挂起，没有描述符泄漏**。`+2` 是 fixture 侧
-  新连接进入池，不是泄漏（跑第二轮不叠加）。
+- 结论：**全部按 deadline 终止，没有挂起，没有描述符泄漏**。
+  `*` fd 增量来自独立的 client 进程探针（fixture 在另一进程），并在测基线前
+  先预热一次正常 Session：预热会一次性建立进程级 Core 网络线程的 eventpoll /
+  eventfd / socket，之后六类故障的 fd 均回到同一基线（`11 -> 11`）。
+  `load-matrix.py` 在同一进程内跑 fixture 与 client，fixture 的 accept socket 会
+  计入该进程，所以它的 `stall` fd 增量（本次 +2）不能当作客户端泄漏。
+- 2026-12-04 修正：旧表用 `http://127.0.0.1:1/` 做“拒绝端口”，Chromium 在
+  URL 层就返回 `InvalidURL: ERR_UNSAFE_PORT`，根本没有走到 TCP connect；现在改用
+  `http://127.0.0.1:65000/`，结果才是真正的 `ConnectionError:
+  ERR_CONNECTION_REFUSED`。`tools/load-matrix.py` 同步修正。
 
 ### H8 GC 是吞吐瓶颈
 
@@ -560,6 +570,194 @@ LD_LIBRARY_PATH=core/binaries/linux-x86_64 \
   PYTHONPATH=bindings/python python3 tools/slow-consumer-probe.py
 ```
 
+### 5.7 `max_active_streams` 在 HTTP/2 复用下的对照
+
+HTTP/1.1 的 128 连接实验只能证明每连接一条 body 的预算；HTTP/2 把 128 个请求复用到
+一条 TLS 连接，`max_clients` 仍然在响应头处释放，body 阶段的峰值可以远高于它。临时
+Node `http2` 源站（TLS/ALPN=h2，单连接，`connections_peak=1`；每响应 640 KiB =
+10×64 KiB、40 ms/块；客户端每块消费后睡 5 ms）测得：
+
+| 配置 | 服务端 body 峰值 | 客户端 RSS | 墙钟 |
+| --- | ---: | ---: | ---: |
+| `max_clients=32`，无 active gate | 98–101 | 约 114–116 MiB | 1.02–1.10 s |
+| 同上 + `max_active_streams=16` | 16 | 约 54 MiB | 3.28 s |
+| 同上 + `max_active_streams=32` | 32 | 约 66 MiB | 1.67 s |
+
+三次运行的 128/128 body 均完整；HTTP/2 无 gate 的峰值被 Chromium 单连接并发流上限
+截在约 100，而不是 128。与 HTTP/1.1 的 128 连接实验（无 gate 峰值 128、约 120 MiB、
+0.711 s；gate16 峰值 16、约 54 MiB、3.282 s）相比，active gate 的效果一致，且
+`max_active_streams=32` 是这次测量里的折中点：相对无 gate 少约 50 MiB RSS，墙钟只从
+约 1.06 s 增至 1.67 s；16 则把峰值压到 16，墙钟约 3.28 s。这仍是 **per-session**
+预算，且不等同于提交侧队列；`max_clients` 的 header-only 语义在 h2 下没有改变。
+
+该实验使用临时 Node 源站，未纳入仓库工具；TLS 证书只用于本机，服务端统计的是
+「已开始写 body 到写完 body」的流数。
+
+### 5.8 调用方有界队列：wait 与 reject
+
+库内没有 `max_pending`；有界提交由调用方固定 worker + `asyncio.Queue(maxsize=N)`
+完成。用 16 个 worker、queue 32、`max_active_streams=16`，仍是 128 个 640 KiB 慢流：
+
+| 策略 | 提交/完成 | 拒绝 | 活跃峰值 | 队列峰值 | 排队 p50/p95 | 网络 p50/p95 | 墙钟 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| wait | 128 / 128 | 0 | 16 | 32 | 0.82 / 0.84 s | 0.41 / 0.41 s | 3.28 s |
+| reject | 32 / 32 | 96 | 16 | 32 | 0.015 / 0.40 s | 0.38 / 0.42 s | 0.81 s |
+
+`reject` 的 96 是队列满的显式拒绝（`QueueFull`），不是网络错误；`wait` 则让提交方
+在 `queue.put()` 处等待。两组的服务端 body 峰值都不超过 16，128/128（wait）或
+32/32（reject）body 均完整。排队时间与网络时间分开记录：wait 的中位排队约 0.82 s，
+而单请求网络阶段约 0.41 s，不能把墙钟全部归因于网络。
+
+`bindings/python/tests/test_stream_queue_contract.py` 锁住 wait/reject、排队中取消、
+以及两批之后仍能继续；它不是库内队列，也不改变公开 API。
+
+### 5.9 非流式大响应的总并发内存基线（2026-12-04）
+
+`max_response_bytes` 是每条响应的上限，不是进程或并发的总内存上限。用
+`tools/memory-baseline.py`（独立 server 进程 + 每轮独立 client 进程）测 8 MiB
+响应、`max_response_bytes = 9 MiB`、`max_active_streams = 并发数`，每组 5 次取
+中位数：
+
+| 模式 | 并发 | RSS 增长 | RSS 峰值 | CPU / MiB | 请求 p99 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 非流式 | 4 | 68,024 KiB（66.4 MiB） | 93,984 KiB（91.8 MiB） | 7.1 ms | 161.6 ms |
+| 非流式 | 8 | 124,864 KiB（121.9 MiB） | 150,828 KiB（147.3 MiB） | 6.6 ms | 418.2 ms |
+| 流式 | 4 | 44,552 KiB（43.5 MiB） | 70,760 KiB（69.1 MiB） | 5.0 ms | 117.9 ms |
+| 流式 | 8 | 70,252 KiB（68.6 MiB） | 96,216 KiB（94.0 MiB） | 4.8 ms | 326.9 ms |
+
+4×8 MiB 的总 body 是 32 MiB，8×8 MiB 是 64 MiB，全部轮次 `ok=true`，校验和与
+长度一致：单响应上限 9 MiB 没有、也不应该阻止总 body 达到 32/64 MiB。非流式的
+RSS 增长约为 body 总量的 2.0–2.1 倍，流式约为 1.1–1.4 倍；这个数包含 Python
+解释器、Chromium 共享库、分配器 arena 等基线，不是“净 body 占用”，只作为同一台
+机器上的相对基线。它证明需要独立的总内存/并发预算，不能拿
+`max_response_bytes` 代替。
+
+`take_body_buffers=True` 的同矩阵 5 次中位数（非流式 4/8、流式 4/8）分别为
+65,356/113,288/46,172/73,120 KiB 增长，91,360/139,120/72,264/99,204 KiB 峰值，
+6.3/6.7/5.8/4.8 ms/MiB，147.1/473.2/133.2/341.5 ms p99。与关闭组相比，非流式
+4 并发有小幅下降，8 并发和流式则互有胜负、落在噪声内；没有稳定的端到端收益。
+该选项只减少 Core 侧复制，不能把 Python 峰值变成零拷贝，也不能替代总内存上限。
+
+复现：
+
+```bash
+LD_LIBRARY_PATH=core/binaries/linux-x86_64 PYTHONPATH=bindings/python   python3 tools/memory-baseline.py --mode nonstream --concurrency 4 --runs 5
+LD_LIBRARY_PATH=core/binaries/linux-x86_64 PYTHONPATH=bindings/python   python3 tools/memory-baseline.py --mode stream --concurrency 8 --runs 5 --take
+```
+
+### 5.10 PR1：代理轮转与 Cookie 并发（2026-12-04）
+
+**代理轮转**（`test_proxy_rotation.py`，3 条）用 4 个本地 HTTP/1.1 代理和固定的
+非 loopback 目标 `http://proxy-target.test/hello`，避免 Chromium 对 localhost 的
+隐式 bypass；同时读 `session.stats` 和代理侧 accept 计数：
+
+| 配置 | builds | hits | evictions | live | 代理连接 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 固定代理，`max_engines=1`，4 次串行 | 1 | 3 | 0 | 1 | 每个 1 |
+| 4 代理轮转，`max_engines=1` | 4 | 0 | 3 | 1 | 每个 1 |
+| 4 代理轮转，`max_engines=4`，两轮 | 4 | 4 | 0 | 4 | 每个 1，各 seen=2 |
+
+第二行说明池容量不足时命中数不会掩盖重建；第三行说明稳定热点工作集同时保住了
+Engine 和 TCP 连接。
+
+**Cookie 并发**（`test_cookie_isolation.py`，2 条）用 `threading.Barrier(2)` 让两个
+请求真正重叠：两个请求分别带 `cookies={"k":"A"}` / `{"k":"B"}` 和 session cookie
+`keep=K`，各自只看到自己的 `k`，两边都保留 `keep=K`，结束后 session jar 只有
+`keep`；两个 request-scoped 响应的 `Set-Cookie: scoped_A/B` 只进入
+`response.cookies`，不进入 session jar。普通请求与 `discard_cookies=True` 并发时，
+普通请求仍收到 `keep=K`，discard 请求收到空 Cookie，discard 响应的
+`Set-Cookie: discarded=1` 不进入 session jar。
+
+实现上，single-use engine 的响应不再无条件写穿 session jar：**已存在的名字**
+仍允许响应更新/删除（`test_compat` 的 “server set cookie outranks the restore”
+仍绿），**新名字**在吸收后按精确 triple 回滚，避免一次 request-scoped 覆盖给
+后续请求留下新 cookie。回归总数因此从 721 增加到 727。
+
+### 5.11 内部执行层的大规模回归（2026-12-04）
+
+环境：Linux x86_64，2 vCPU，约 3.9 GiB 内存，无 swap；Python 3.12.11，Chrome
+158；所有负载走 loopback HTTP/1.1，矩阵默认每个并发请求使用不同 URL。该机器的
+绝对 QPS 不能和文档里 8 核机器的历史数字直接比较，本节只使用同机梯度、错误数、
+fd/线程/RSS 斜率和 p99。
+
+全量回归：`733 tests, OK (skipped=1)`，177.290 s。`test_session_defects` 的
+描述符断言本次没有触发；解释器退出时仍会打印测试 fixture 的
+`ResourceWarning: unclosed socket`，但独立 client 进程的故障探针没有看到对应的
+持续 fd 增长。
+
+**并发梯度**（`tools/load-matrix.py --ladder 1,8,32,64 --requests 64 --mode both`）：
+
+| 形态 | c=8 sync / async | c=64 sync / async | c=128 sync / async* |
+| --- | ---: | ---: | ---: |
+| small-1k | 1,329 / 1,387 QPS | 1,258 / 1,367 QPS | 1,184 / 1,340 QPS |
+| body-64k | 916 / 796 QPS | 808 / 810 QPS | 862 / 987 QPS |
+| chunked-4m | 38.6 / 38.2 QPS | 39.5 / 38.7 QPS | 未跑（内存） |
+| delay-10ms | 508 / 472 QPS | 456 / 434 QPS | 490 / 479 QPS |
+
+`*` c=128 是单独的 `--ladder 128 --requests 256` 补跑，只测 small-1k、body-64k、
+delay-10ms；因为 128 × 4 MiB 的 chunked 会把这台 3.9 GiB 机器的内存压力误判成
+客户端问题。
+
+- 40 个 c≤64 矩阵格和 6 个 c=128 补跑格全部 `errors={}`；fd 峰值分别不超过
+  25/28，异步线程峰值 17，同步线程峰值 145（c=128 delay）。
+- `chunked-4m` 从 c=1 到 c=64 的 QPS 基本平在 38–41，说明瓶颈是单网络线程上的
+  4 MiB body 处理，不是并发数不足；p99 在 c=64 为 1.56 s（sync）/ 1.62 s
+  （async），没有超时或错误。
+- 对照组的 `http.client` 在 c=1/8/32/64 为 10,163 / 6,079 / 6,142 / 5,859 QPS，
+  说明库的数字受 2 vCPU 和单网络线程共同约束；本轮结论只取梯度形状。
+
+**故障清理**（6 类 × 5 次，deadline 10 s；client 独立进程）：
+
+| 故障 | 结果 | client fd |
+| --- | --- | ---: |
+| stall | `Timeout` ×5 | +0 |
+| reset | `ConnectionError` ×5 | +0 |
+| truncate | `IncompleteRead` ×5 | +0 |
+| refused（65000） | `ConnectionError` ×5 | +0 |
+| 503 | `HTTP 503` ×5 | +0 |
+| redirect-loop | `TooManyRedirects` ×5 | +0 |
+
+预热一次正常 Session 后基线为 11 个 fd，六类故障结束后仍是 11；`stall` 的 p50
+10,010 ms 就是 deadline。`load-matrix` 同进程跑 fixture 时会多出 fixture 侧
+accept socket，不能拿它的 `fd+2` 当作客户端泄漏，原因和复现见 §4 H7。
+
+**泄漏扫描**（`tools/leak-hunt.py --requests 20 --batches 6 --repeat 2`）：
+13/13 个 shape 全部 `flat`，0 failures；覆盖 sync-get/stream/abandon/error/timeout、
+async-gather/abandon、session/client/asyncclient churn、`churn-nogc`、
+config-rotation 和 discard-cookies。每个 shape 两次重复的 late slope 都一致；
+`sync-abandon` 的 late fd slope 为 0.025/request，属于该 shape 的噪声上界，不是
+逐请求线性增长。
+
+**总内存基线**（8 MiB × c，3 次中位数；独立 server/client 进程）：
+
+| 模式 | c=4 增长 / 峰值 | c=8 增长 / 峰值 | c=16 增长 / 峰值 |
+| --- | ---: | ---: | ---: |
+| 非流式 | 66.8 / 92.2 MiB | 122.8 / 148.2 MiB | 159.6 / 185.0 MiB |
+| 流式 | 43.8 / 69.2 MiB | 68.8 / 94.3 MiB | 95.6 / 120.9 MiB |
+
+全部轮次 `ok=true`，长度和 SHA-256 校验一致。c=16 的非流式三次增长为
+150.7/163.5/189.1 MiB，波动明显，所以只报中位数；总 body 为 128 MiB 时仍没有
+OOM。流式增长约为 body 总量的 0.7–1.2 倍，非流式 c=4/8 约为 2 倍，继续说明
+`max_response_bytes` 不是进程总内存预算。
+
+**异步 loop lag 与背压**：
+
+- `loop-lag-check --requests 512 --shape both --cache-mode no_store`：one-url /
+  distinct 的 QPS 均约 144，loop lag p50 0.09 ms、p99 1.07/1.02 ms、max
+  166.9/155.0 ms；`--requests 1024 --shape distinct` 的 max 354.4 ms、p99 1.0 ms。
+  max 是 `gather` 提交阶段的同步前缀，不是持续循环阻塞；p99 仍接近 1 ms。
+- `async-diag slow-consumer --chunks 256 --consumer-ms 5`：消费 16 MiB，RSS
+  增长 +6,848 KiB 后在约 16.4 MiB 平台走平，1 MiB `STREAM_BUFFER_LIMIT` 生效。
+- `async-diag tasks --requests 256`：任务数 `1 -> 1`，没有悬挂 task。取消 256 个
+  stalled 请求时 fd 从 10 到 270，是对端未关闭造成的 FIN-WAIT-2/CLOSE-WAIT；
+  对端应答后会回收，详见 `docs/ASYNC_CONCURRENCY.md` §4。
+
+**混合 Cookie 压测**（临时 16 线程 × 30 轮，每驱动 480 请求；同步和异步各一遍）：
+普通请求、`cookies={"k": tag}`、`discard_cookies=True`，以及两种 `stream=True`
+组合在 wire 上都保持隔离；同步 2.30 s、异步 2.07 s 完成，结束后 session jar 只有
+`keep=K`，缓存 Engine 数为 1。该探针用于放大 `test_cookie_isolation.py` 的两线程
+场景，不替代正式回归。
+
 ## 6. 复现命令
 
 ```bash
@@ -577,7 +775,7 @@ python3 tools/prof-attr.py syscalls --shape small-1k --concurrency 16
 python3 tools/prof-attr.py stacks   --concurrency 16 --seconds 20
 python3 tools/prof-attr.py perf        # 报告本机 perf/eBPF 是否可用
 
-# 3) 泄漏（11 条路径，每条重复 2 次，只有全部一致才算增长）
+# 3) 泄漏（13 条路径，每条重复 2 次，只有全部一致才算增长）
 python3 tools/leak-hunt.py --requests 20 --batches 6 --repeat 2 \
     --out docs/perf/leak-after-fix.json
 

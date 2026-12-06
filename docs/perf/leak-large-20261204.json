@@ -1,0 +1,1398 @@
+{
+  "batches": 6,
+  "failures": 0,
+  "requests_per_batch": 20,
+  "shapes": [
+    {
+      "batches": 7,
+      "fd_kinds_last": {
+        "anon-inode": 1,
+        "dev": 2,
+        "eventfd": 2,
+        "eventpoll": 2,
+        "file": 2,
+        "socket": 1
+      },
+      "fd_kinds_per_request": {
+        "anon-inode": 0.0,
+        "dev": 0.0,
+        "eventfd": 0.0,
+        "eventpoll": 0.0,
+        "file": 0.0,
+        "socket": 0.0
+      },
+      "fd_per_request": 0.0,
+      "fd_series": [
+        10,
+        10,
+        10,
+        10,
+        10,
+        10
+      ],
+      "late": {
+        "fd_per_request": 0.0,
+        "rss_kib_per_request": -0.1,
+        "threads_per_request": 0.0
+      },
+      "late_abs": {
+        "fd": 0,
+        "rss_kib": -4,
+        "threads": 0
+      },
+      "ok_count": 2,
+      "reproduced": true,
+      "requests_per_batch": 20,
+      "rss_kib_per_request": -0.0286,
+      "rss_kib_series": [
+        35672,
+        35672,
+        35672,
+        35672,
+        35672,
+        35668
+      ],
+      "run_count": 2,
+      "runs": [
+        {
+          "fd_per_request": 0.0,
+          "fd_series": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "late_abs": {
+            "fd": 0,
+            "rss_kib": -4,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": -0.0286,
+          "status": "ok",
+          "verdict": "flat"
+        },
+        {
+          "fd_per_request": 0.0,
+          "fd_series": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "late_abs": {
+            "fd": 0,
+            "rss_kib": -4,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": 2.1371,
+          "status": "ok",
+          "verdict": "flat"
+        }
+      ],
+      "shape": "sync-get",
+      "status": "ok",
+      "threads_per_request": 0.0,
+      "threads_series": [
+        9,
+        9,
+        9,
+        9,
+        9,
+        9
+      ],
+      "verdict": "flat"
+    },
+    {
+      "batches": 7,
+      "fd_kinds_last": {
+        "anon-inode": 1,
+        "dev": 2,
+        "eventfd": 2,
+        "eventpoll": 2,
+        "file": 2,
+        "socket": 1
+      },
+      "fd_kinds_per_request": {
+        "anon-inode": 0.0,
+        "dev": 0.0,
+        "eventfd": 0.0,
+        "eventpoll": 0.0,
+        "file": 0.0,
+        "socket": 0.0
+      },
+      "fd_per_request": 0.0,
+      "fd_series": [
+        10,
+        10,
+        10,
+        10,
+        10,
+        10
+      ],
+      "late": {
+        "fd_per_request": 0.0,
+        "rss_kib_per_request": -0.6,
+        "threads_per_request": 0.0
+      },
+      "late_abs": {
+        "fd": 0,
+        "rss_kib": -24,
+        "threads": 0
+      },
+      "ok_count": 2,
+      "reproduced": true,
+      "requests_per_batch": 20,
+      "rss_kib_per_request": 1.6,
+      "rss_kib_series": [
+        35088,
+        35336,
+        35336,
+        35336,
+        35336,
+        35312
+      ],
+      "run_count": 2,
+      "runs": [
+        {
+          "fd_per_request": 0.0,
+          "fd_series": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "late_abs": {
+            "fd": 0,
+            "rss_kib": -24,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": 1.6,
+          "status": "ok",
+          "verdict": "flat"
+        },
+        {
+          "fd_per_request": 0.0,
+          "fd_series": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "late_abs": {
+            "fd": 0,
+            "rss_kib": -144,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": 1.1657,
+          "status": "ok",
+          "verdict": "flat"
+        }
+      ],
+      "shape": "sync-stream",
+      "status": "ok",
+      "threads_per_request": 0.0,
+      "threads_series": [
+        9,
+        9,
+        9,
+        9,
+        9,
+        9
+      ],
+      "verdict": "flat"
+    },
+    {
+      "batches": 7,
+      "fd_kinds_last": {
+        "anon-inode": 1,
+        "dev": 2,
+        "eventfd": 2,
+        "eventpoll": 2,
+        "file": 2,
+        "socket": 2
+      },
+      "fd_kinds_per_request": {
+        "anon-inode": 0.0,
+        "dev": 0.0,
+        "eventfd": 0.0,
+        "eventpoll": 0.0,
+        "file": 0.0,
+        "socket": 0.007143
+      },
+      "fd_per_request": 0.007143,
+      "fd_series": [
+        10,
+        10,
+        10,
+        10,
+        10,
+        11
+      ],
+      "late": {
+        "fd_per_request": 0.025,
+        "rss_kib_per_request": 3.2,
+        "threads_per_request": 0.0
+      },
+      "late_abs": {
+        "fd": 1,
+        "rss_kib": 128,
+        "threads": 0
+      },
+      "ok_count": 2,
+      "reproduced": true,
+      "requests_per_batch": 20,
+      "rss_kib_per_request": 3.5143,
+      "rss_kib_series": [
+        35500,
+        35864,
+        35864,
+        35864,
+        35864,
+        35992
+      ],
+      "run_count": 2,
+      "runs": [
+        {
+          "fd_per_request": 0.007143,
+          "fd_series": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            11
+          ],
+          "late_abs": {
+            "fd": 1,
+            "rss_kib": 128,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": 3.5143,
+          "status": "ok",
+          "verdict": "flat"
+        },
+        {
+          "fd_per_request": 0.0,
+          "fd_series": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "late_abs": {
+            "fd": 0,
+            "rss_kib": 208,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": 1.8743,
+          "status": "ok",
+          "verdict": "flat"
+        }
+      ],
+      "shape": "sync-abandon",
+      "status": "ok",
+      "threads_per_request": 0.0,
+      "threads_series": [
+        9,
+        9,
+        9,
+        9,
+        9,
+        9
+      ],
+      "verdict": "flat"
+    },
+    {
+      "batches": 7,
+      "fd_kinds_last": {
+        "anon-inode": 1,
+        "dev": 2,
+        "eventfd": 2,
+        "eventpoll": 2,
+        "file": 2,
+        "socket": 1
+      },
+      "fd_kinds_per_request": {
+        "anon-inode": 0.0,
+        "dev": 0.0,
+        "eventfd": 0.0,
+        "eventpoll": 0.0,
+        "file": 0.0,
+        "socket": 0.0
+      },
+      "fd_per_request": 0.0,
+      "fd_series": [
+        10,
+        10,
+        10,
+        10,
+        10,
+        10
+      ],
+      "late": {
+        "fd_per_request": 0.0,
+        "rss_kib_per_request": 3.1,
+        "threads_per_request": 0.0
+      },
+      "late_abs": {
+        "fd": 0,
+        "rss_kib": 124,
+        "threads": 0
+      },
+      "ok_count": 2,
+      "reproduced": true,
+      "requests_per_batch": 20,
+      "rss_kib_per_request": 2.0114,
+      "rss_kib_series": [
+        35400,
+        35620,
+        35608,
+        35584,
+        35584,
+        35708
+      ],
+      "run_count": 2,
+      "runs": [
+        {
+          "fd_per_request": 0.0,
+          "fd_series": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "late_abs": {
+            "fd": 0,
+            "rss_kib": 124,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": 2.0114,
+          "status": "ok",
+          "verdict": "flat"
+        },
+        {
+          "fd_per_request": 0.0,
+          "fd_series": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "late_abs": {
+            "fd": 0,
+            "rss_kib": 0,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": 2.1086,
+          "status": "ok",
+          "verdict": "flat"
+        }
+      ],
+      "shape": "sync-error",
+      "status": "ok",
+      "threads_per_request": 0.0,
+      "threads_series": [
+        9,
+        9,
+        9,
+        9,
+        9,
+        9
+      ],
+      "verdict": "flat"
+    },
+    {
+      "batches": 7,
+      "fd_kinds_last": {
+        "anon-inode": 1,
+        "dev": 2,
+        "eventfd": 2,
+        "eventpoll": 2,
+        "file": 2,
+        "socket": 1
+      },
+      "fd_kinds_per_request": {
+        "anon-inode": 0.0,
+        "dev": 0.0,
+        "eventfd": 0.0,
+        "eventpoll": 0.0,
+        "file": 0.0,
+        "socket": 0.0
+      },
+      "fd_per_request": 0.0,
+      "fd_series": [
+        10,
+        10,
+        10,
+        10,
+        10,
+        10
+      ],
+      "late": {
+        "fd_per_request": 0.0,
+        "rss_kib_per_request": -4.4,
+        "threads_per_request": 0.0
+      },
+      "late_abs": {
+        "fd": 0,
+        "rss_kib": -176,
+        "threads": 0
+      },
+      "ok_count": 2,
+      "reproduced": true,
+      "requests_per_batch": 20,
+      "rss_kib_per_request": -1.0629,
+      "rss_kib_series": [
+        35380,
+        35496,
+        35496,
+        35496,
+        35348,
+        35320
+      ],
+      "run_count": 2,
+      "runs": [
+        {
+          "fd_per_request": 0.0,
+          "fd_series": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "late_abs": {
+            "fd": 0,
+            "rss_kib": -176,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": -1.0629,
+          "status": "ok",
+          "verdict": "flat"
+        },
+        {
+          "fd_per_request": 0.0,
+          "fd_series": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "late_abs": {
+            "fd": 0,
+            "rss_kib": -144,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": 1.6171,
+          "status": "ok",
+          "verdict": "flat"
+        }
+      ],
+      "shape": "sync-timeout",
+      "status": "ok",
+      "threads_per_request": 0.0,
+      "threads_series": [
+        9,
+        9,
+        9,
+        9,
+        9,
+        9
+      ],
+      "verdict": "flat"
+    },
+    {
+      "batches": 7,
+      "fd_kinds_last": {
+        "anon-inode": 1,
+        "dev": 2,
+        "eventfd": 2,
+        "eventpoll": 2,
+        "file": 2,
+        "socket": 1
+      },
+      "fd_kinds_per_request": {
+        "anon-inode": 0.0,
+        "dev": 0.0,
+        "eventfd": 0.0,
+        "eventpoll": 0.0,
+        "file": 0.0,
+        "socket": 0.0
+      },
+      "fd_per_request": 0.0,
+      "fd_series": [
+        10,
+        10,
+        10,
+        10,
+        10,
+        10
+      ],
+      "late": {
+        "fd_per_request": 0.0,
+        "rss_kib_per_request": -0.8,
+        "threads_per_request": 0.0
+      },
+      "late_abs": {
+        "fd": 0,
+        "rss_kib": -32,
+        "threads": 0
+      },
+      "ok_count": 2,
+      "reproduced": true,
+      "requests_per_batch": 20,
+      "rss_kib_per_request": 0.1771,
+      "rss_kib_series": [
+        36232,
+        36324,
+        36320,
+        36304,
+        36304,
+        36272
+      ],
+      "run_count": 2,
+      "runs": [
+        {
+          "fd_per_request": 0.0,
+          "fd_series": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "late_abs": {
+            "fd": 0,
+            "rss_kib": -32,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": 0.1771,
+          "status": "ok",
+          "verdict": "flat"
+        },
+        {
+          "fd_per_request": 0.0,
+          "fd_series": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "late_abs": {
+            "fd": 0,
+            "rss_kib": 88,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": 0.6571,
+          "status": "ok",
+          "verdict": "flat"
+        }
+      ],
+      "shape": "async-gather",
+      "status": "ok",
+      "threads_per_request": 0.0,
+      "threads_series": [
+        9,
+        9,
+        9,
+        9,
+        9,
+        9
+      ],
+      "verdict": "flat"
+    },
+    {
+      "batches": 7,
+      "fd_kinds_last": {
+        "anon-inode": 1,
+        "dev": 2,
+        "eventfd": 2,
+        "eventpoll": 2,
+        "file": 2,
+        "socket": 2
+      },
+      "fd_kinds_per_request": {
+        "anon-inode": 0.0,
+        "dev": 0.0,
+        "eventfd": 0.0,
+        "eventpoll": 0.0,
+        "file": 0.0,
+        "socket": 0.0
+      },
+      "fd_per_request": 0.0,
+      "fd_series": [
+        11,
+        11,
+        11,
+        11,
+        11,
+        11
+      ],
+      "late": {
+        "fd_per_request": 0.0,
+        "rss_kib_per_request": 0.0,
+        "threads_per_request": 0.0
+      },
+      "late_abs": {
+        "fd": 0,
+        "rss_kib": 0,
+        "threads": 0
+      },
+      "ok_count": 2,
+      "reproduced": true,
+      "requests_per_batch": 20,
+      "rss_kib_per_request": 2.2286,
+      "rss_kib_series": [
+        35900,
+        36020,
+        36140,
+        36140,
+        36140,
+        36140
+      ],
+      "run_count": 2,
+      "runs": [
+        {
+          "fd_per_request": 0.0,
+          "fd_series": [
+            11,
+            11,
+            11,
+            11,
+            11,
+            11
+          ],
+          "late_abs": {
+            "fd": 0,
+            "rss_kib": 0,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": 2.2286,
+          "status": "ok",
+          "verdict": "flat"
+        },
+        {
+          "fd_per_request": 0.0,
+          "fd_series": [
+            11,
+            11,
+            10,
+            10,
+            11,
+            11
+          ],
+          "late_abs": {
+            "fd": 1,
+            "rss_kib": 252,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": 2.1943,
+          "status": "ok",
+          "verdict": "flat"
+        }
+      ],
+      "shape": "async-abandon",
+      "status": "ok",
+      "threads_per_request": 0.0,
+      "threads_series": [
+        9,
+        9,
+        9,
+        9,
+        9,
+        9
+      ],
+      "verdict": "flat"
+    },
+    {
+      "batches": 7,
+      "fd_kinds_last": {
+        "anon-inode": 1,
+        "dev": 2,
+        "eventfd": 2,
+        "eventpoll": 2,
+        "file": 2,
+        "socket": 1
+      },
+      "fd_kinds_per_request": {
+        "anon-inode": 0.0,
+        "dev": 0.0,
+        "eventfd": 0.0,
+        "eventpoll": 0.0,
+        "file": 0.0,
+        "socket": -0.001429
+      },
+      "fd_per_request": 0.0,
+      "fd_series": [
+        10,
+        10,
+        10,
+        10,
+        10,
+        10
+      ],
+      "late": {
+        "fd_per_request": 0.0,
+        "rss_kib_per_request": -0.5,
+        "threads_per_request": 0.0
+      },
+      "late_abs": {
+        "fd": 0,
+        "rss_kib": -20,
+        "threads": 0
+      },
+      "ok_count": 2,
+      "reproduced": true,
+      "requests_per_batch": 20,
+      "rss_kib_per_request": 2.4571,
+      "rss_kib_series": [
+        35280,
+        35688,
+        35668,
+        35668,
+        35648,
+        35648
+      ],
+      "run_count": 2,
+      "runs": [
+        {
+          "fd_per_request": 0.0,
+          "fd_series": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "late_abs": {
+            "fd": 0,
+            "rss_kib": -20,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": 2.4571,
+          "status": "ok",
+          "verdict": "flat"
+        },
+        {
+          "fd_per_request": 0.0,
+          "fd_series": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "late_abs": {
+            "fd": 0,
+            "rss_kib": -36,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": 1.4514,
+          "status": "ok",
+          "verdict": "flat"
+        }
+      ],
+      "shape": "session-churn",
+      "status": "ok",
+      "threads_per_request": 0.0,
+      "threads_series": [
+        9,
+        9,
+        9,
+        9,
+        9,
+        9
+      ],
+      "verdict": "flat"
+    },
+    {
+      "batches": 7,
+      "fd_kinds_last": {
+        "anon-inode": 1,
+        "dev": 2,
+        "eventfd": 2,
+        "eventpoll": 2,
+        "file": 2,
+        "socket": 1
+      },
+      "fd_kinds_per_request": {
+        "anon-inode": 0.0,
+        "dev": 0.0,
+        "eventfd": 0.0,
+        "eventpoll": 0.0,
+        "file": 0.0,
+        "socket": 0.0
+      },
+      "fd_per_request": 0.0,
+      "fd_series": [
+        10,
+        10,
+        10,
+        10,
+        10,
+        10
+      ],
+      "late": {
+        "fd_per_request": 0.0,
+        "rss_kib_per_request": 1.7,
+        "threads_per_request": 0.0
+      },
+      "late_abs": {
+        "fd": 0,
+        "rss_kib": 68,
+        "threads": 0
+      },
+      "ok_count": 2,
+      "reproduced": true,
+      "requests_per_batch": 20,
+      "rss_kib_per_request": 2.5657,
+      "rss_kib_series": [
+        35504,
+        35812,
+        35776,
+        35776,
+        35844,
+        35844
+      ],
+      "run_count": 2,
+      "runs": [
+        {
+          "fd_per_request": 0.0,
+          "fd_series": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "late_abs": {
+            "fd": 0,
+            "rss_kib": 68,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": 2.5657,
+          "status": "ok",
+          "verdict": "flat"
+        },
+        {
+          "fd_per_request": 0.0,
+          "fd_series": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "late_abs": {
+            "fd": 0,
+            "rss_kib": -28,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": 2.4229,
+          "status": "ok",
+          "verdict": "flat"
+        }
+      ],
+      "shape": "churn-nogc",
+      "status": "ok",
+      "threads_per_request": 0.0,
+      "threads_series": [
+        9,
+        9,
+        9,
+        9,
+        9,
+        9
+      ],
+      "verdict": "flat"
+    },
+    {
+      "batches": 7,
+      "fd_kinds_last": {
+        "anon-inode": 1,
+        "dev": 2,
+        "eventfd": 2,
+        "eventpoll": 2,
+        "file": 2,
+        "socket": 1
+      },
+      "fd_kinds_per_request": {
+        "anon-inode": 0.0,
+        "dev": 0.0,
+        "eventfd": 0.0,
+        "eventpoll": 0.0,
+        "file": 0.0,
+        "socket": 0.0
+      },
+      "fd_per_request": 0.0,
+      "fd_series": [
+        10,
+        10,
+        10,
+        10,
+        10,
+        10
+      ],
+      "late": {
+        "fd_per_request": 0.0,
+        "rss_kib_per_request": 1.1,
+        "threads_per_request": 0.0
+      },
+      "late_abs": {
+        "fd": 0,
+        "rss_kib": 44,
+        "threads": 0
+      },
+      "ok_count": 2,
+      "reproduced": true,
+      "requests_per_batch": 20,
+      "rss_kib_per_request": 2.4457,
+      "rss_kib_series": [
+        35480,
+        35848,
+        35836,
+        35808,
+        35808,
+        35852
+      ],
+      "run_count": 2,
+      "runs": [
+        {
+          "fd_per_request": 0.0,
+          "fd_series": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "late_abs": {
+            "fd": 0,
+            "rss_kib": 44,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": 2.4457,
+          "status": "ok",
+          "verdict": "flat"
+        },
+        {
+          "fd_per_request": 0.0,
+          "fd_series": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "late_abs": {
+            "fd": 0,
+            "rss_kib": -24,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": 1.8114,
+          "status": "ok",
+          "verdict": "flat"
+        }
+      ],
+      "shape": "client-churn",
+      "status": "ok",
+      "threads_per_request": 0.0,
+      "threads_series": [
+        9,
+        9,
+        9,
+        9,
+        9,
+        9
+      ],
+      "verdict": "flat"
+    },
+    {
+      "batches": 7,
+      "fd_kinds_last": {
+        "anon-inode": 1,
+        "dev": 2,
+        "eventfd": 2,
+        "eventpoll": 2,
+        "file": 2,
+        "socket": 1
+      },
+      "fd_kinds_per_request": {
+        "anon-inode": 0.0,
+        "dev": 0.0,
+        "eventfd": 0.0,
+        "eventpoll": 0.0,
+        "file": 0.0,
+        "socket": 0.0
+      },
+      "fd_per_request": 0.0,
+      "fd_series": [
+        10,
+        10,
+        10,
+        10,
+        10,
+        10
+      ],
+      "late": {
+        "fd_per_request": 0.0,
+        "rss_kib_per_request": 0.0,
+        "threads_per_request": 0.0
+      },
+      "late_abs": {
+        "fd": 0,
+        "rss_kib": 0,
+        "threads": 0
+      },
+      "ok_count": 2,
+      "reproduced": true,
+      "requests_per_batch": 20,
+      "rss_kib_per_request": 1.0743,
+      "rss_kib_series": [
+        35988,
+        36204,
+        36172,
+        36164,
+        36164,
+        36164
+      ],
+      "run_count": 2,
+      "runs": [
+        {
+          "fd_per_request": 0.0,
+          "fd_series": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "late_abs": {
+            "fd": 0,
+            "rss_kib": 0,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": 1.0743,
+          "status": "ok",
+          "verdict": "flat"
+        },
+        {
+          "fd_per_request": -0.001429,
+          "fd_series": [
+            10,
+            10,
+            11,
+            10,
+            10,
+            10
+          ],
+          "late_abs": {
+            "fd": 0,
+            "rss_kib": -76,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": 0.9429,
+          "status": "ok",
+          "verdict": "flat"
+        }
+      ],
+      "shape": "asyncclient-churn",
+      "status": "ok",
+      "threads_per_request": 0.0,
+      "threads_series": [
+        9,
+        9,
+        9,
+        9,
+        9,
+        9
+      ],
+      "verdict": "flat"
+    },
+    {
+      "batches": 7,
+      "fd_kinds_last": {
+        "anon-inode": 1,
+        "dev": 2,
+        "eventfd": 2,
+        "eventpoll": 2,
+        "file": 2,
+        "socket": 1
+      },
+      "fd_kinds_per_request": {
+        "anon-inode": 0.0,
+        "dev": 0.0,
+        "eventfd": 0.0,
+        "eventpoll": 0.0,
+        "file": 0.0,
+        "socket": 0.0
+      },
+      "fd_per_request": 0.0,
+      "fd_series": [
+        10,
+        10,
+        10,
+        10,
+        10,
+        10
+      ],
+      "late": {
+        "fd_per_request": 0.0,
+        "rss_kib_per_request": -3.7,
+        "threads_per_request": 0.0
+      },
+      "late_abs": {
+        "fd": 0,
+        "rss_kib": -148,
+        "threads": 0
+      },
+      "ok_count": 2,
+      "reproduced": true,
+      "requests_per_batch": 20,
+      "rss_kib_per_request": 1.5886,
+      "rss_kib_series": [
+        35944,
+        36020,
+        36048,
+        36236,
+        36088,
+        36088
+      ],
+      "run_count": 2,
+      "runs": [
+        {
+          "fd_per_request": 0.0,
+          "fd_series": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "late_abs": {
+            "fd": 0,
+            "rss_kib": -148,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": 1.5886,
+          "status": "ok",
+          "verdict": "flat"
+        },
+        {
+          "fd_per_request": 0.0,
+          "fd_series": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "late_abs": {
+            "fd": 0,
+            "rss_kib": -20,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": 2.72,
+          "status": "ok",
+          "verdict": "flat"
+        }
+      ],
+      "shape": "config-rotation",
+      "status": "ok",
+      "threads_per_request": 0.0,
+      "threads_series": [
+        9,
+        9,
+        9,
+        9,
+        9,
+        9
+      ],
+      "verdict": "flat"
+    },
+    {
+      "batches": 7,
+      "fd_kinds_last": {
+        "anon-inode": 1,
+        "dev": 2,
+        "eventfd": 2,
+        "eventpoll": 2,
+        "file": 2,
+        "socket": 2
+      },
+      "fd_kinds_per_request": {
+        "anon-inode": 0.0,
+        "dev": 0.0,
+        "eventfd": 0.0,
+        "eventpoll": 0.0,
+        "file": 0.0,
+        "socket": 0.0
+      },
+      "fd_per_request": 0.0,
+      "fd_series": [
+        10,
+        10,
+        10,
+        10,
+        10,
+        10
+      ],
+      "late": {
+        "fd_per_request": 0.0,
+        "rss_kib_per_request": 0.7,
+        "threads_per_request": 0.0
+      },
+      "late_abs": {
+        "fd": 0,
+        "rss_kib": 28,
+        "threads": 0
+      },
+      "ok_count": 2,
+      "reproduced": true,
+      "requests_per_batch": 20,
+      "rss_kib_per_request": 2.1257,
+      "rss_kib_series": [
+        35676,
+        35756,
+        35756,
+        35852,
+        35880,
+        35880
+      ],
+      "run_count": 2,
+      "runs": [
+        {
+          "fd_per_request": 0.0,
+          "fd_series": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "late_abs": {
+            "fd": 0,
+            "rss_kib": 28,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": 2.1257,
+          "status": "ok",
+          "verdict": "flat"
+        },
+        {
+          "fd_per_request": -0.001429,
+          "fd_series": [
+            10,
+            10,
+            11,
+            10,
+            10,
+            10
+          ],
+          "late_abs": {
+            "fd": 0,
+            "rss_kib": 80,
+            "threads": 0
+          },
+          "reason": null,
+          "returncode": null,
+          "rss_kib_per_request": 1.9143,
+          "status": "ok",
+          "verdict": "flat"
+        }
+      ],
+      "shape": "discard-cookies",
+      "status": "ok",
+      "threads_per_request": 0.0,
+      "threads_series": [
+        10,
+        10,
+        10,
+        10,
+        10,
+        10
+      ],
+      "verdict": "flat"
+    }
+  ]
+}

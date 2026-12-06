@@ -451,9 +451,14 @@ with open("big.bin", "rb") as handle:
 `max_response_bytes` 超限会取消请求并抛 `ResponseTooLarge`。body 队列是两层：Rust 侧
 1 MiB（`crates/minicronet/src/request.rs` 的 `BODY_BUFFER_LIMIT`），超过时返回
 `MN_READ_PAUSE`（ABI v11）让 Core 停止读 socket，**只有消费者取走数据才会**
-`resume_read`；异步路径另有 1 MiB 的 Python 侧缓冲（`STREAM_BUFFER_LIMIT`），达到后
-停止 `poll_events`。所以停滞的同步流驻留 1 MiB 队列、异步流 2 MiB。实测见
-`docs/PERF_TEST_AND_LEAK.md` §5.6。
+`resume_read`；异步路径另有 1 MiB 的 Python 侧水位（`STREAM_BUFFER_LIMIT`），达到后
+停止 `poll_events`；距离水位不足一个批次时按 `STREAM_POLL_CHUNK_BUDGET`（64 KiB）
+收窄批次。这两个数是**水位，不是可相加的硬上限**：当前 chunk 本身仍可能越界，Rust
+也会在加入当前 chunk 后才检查暂停。8 MiB 慢流、64 KiB chunk 实测 Python 峰值
+1,179,648 B（1.125 MiB）、Rust 峰值 1,114,112 B（1.06 MiB）；停滞的同步流约驻留
+1 MiB 队列，异步流约 1 MiB Rust + 至多约 1.125 MiB Python（该 fixture 下），不能
+当成严格 2 MiB。实测见 `docs/PERF_TEST_AND_LEAK.md` §5.6 与
+`docs/ASYNC_CONCURRENCY.md` §5.8。
 
 **`files=` 与 `data=<文件对象>` 的取舍（为什么前者不能流式）。** 两者的上行框架不同，实测
 （`tools/upload-framing-probe.py`，原始 socket 读的请求头，不是推断）：
@@ -506,6 +511,10 @@ asyncio.run(main())
 `max_clients` 限制**同时被准入的请求数**：`stream=False` 时它覆盖整个响应，
 `stream=True` 时只覆盖到响应头，之后的 body 读取在门外（详见
 [兼容边界](https://github.com/komAAmok/chrome_client/blob/main/docs/COMPATIBILITY_BOUNDARY.md)）。
+如果调用方可能同时留下大量未读完的流式响应，用
+`AsyncSession(max_active_streams=N)` 给 body 阶段单独的活跃流预算；它从请求准入一直
+持有到 EOF、`aclose()` 或取消，不改变 `max_clients` 的既有语义。它只限制活跃 body，
+不会阻止 `asyncio.gather()` 先创建任务；提交侧仍应使用固定 worker 加有界队列。
 进程池请使用 `spawn` 或 `forkserver`：Engine
 存在后进程已是多线程且 Chromium 线程持锁，`fork()` 可能在子进程执行任何 Python
 代码之前就死锁。

@@ -19,10 +19,11 @@ from .sessions import AsyncSession, Session
 #: Constructor-only options; passing one of these builds a private session for
 #: that call rather than reconfiguring the shared one.
 #:
-#: ``max_clients`` is deliberately absent: it is an ``AsyncSession`` option and
-#: ``Session`` does not accept it. Listing it here forwarded it to
-#: ``Session(**constructor)``, so ``chrome_client.get(url, max_clients=2)``
-#: raised TypeError instead of being accepted for curl_cffi parity.
+#: ``max_clients`` and ``max_active_streams`` are deliberately absent: they are
+#: ``AsyncSession`` options and ``Session`` does not accept them. Listing them
+#: here forwarded them to ``Session(**constructor)``, so
+#: ``chrome_client.get(url, max_clients=2)`` raised TypeError instead of being
+#: accepted for curl_cffi parity.
 #:
 #: ``impersonate`` is deliberately absent too. It has a per-call form
 #: (``Session.request(..., impersonate=)``), so routing it through the
@@ -46,7 +47,7 @@ _SESSION_ONLY = ("base_url", "default_headers", "trust_env", "max_engines",
 
 #: Options curl_cffi accepts that the synchronous path has no equivalent for.
 #: Dropped rather than forwarded: ``Session`` would reject the keyword.
-_IGNORED_ON_SYNC_PATH = ("max_clients",)
+_IGNORED_ON_SYNC_PATH = ("max_clients", "max_active_streams")
 
 _lock = threading.Lock()
 _shared = {"session": None, "pid": None}
@@ -81,7 +82,7 @@ def session(**kwargs):
 
 
 def async_session(**kwargs):
-    """Creates an :class:`AsyncSession`; accepts ``max_clients`` as a limit."""
+    """Creates an :class:`AsyncSession`; accepts the async concurrency limits."""
     return AsyncSession(**kwargs)
 
 

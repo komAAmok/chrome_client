@@ -1,0 +1,8 @@
+fd_start 11
+stall-timeout   {'Timeout': 5} fd 11 -> 11 (+0)
+reset           {'ConnectionError': 5} fd 11 -> 11 (+0)
+truncated-body  {'IncompleteRead': 5} fd 11 -> 11 (+0)
+refused-port    {'ConnectionError': 5} fd 11 -> 11 (+0)
+status-503      {'HTTP 503': 5} fd 11 -> 11 (+0)
+redirect-loop   {'TooManyRedirects': 5} fd 11 -> 11 (+0)
+fd_end 11

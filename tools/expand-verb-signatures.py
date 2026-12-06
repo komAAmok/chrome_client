@@ -293,11 +293,15 @@ def main() -> int:
     # "TypeError: unexpected keyword argument 'max_clients'" on the only
     # constructor documented to take it.
     async_init_spec = init_spec + [
-        ("max_clients", "Optional[int]", "None")]
+        ("max_clients", "Optional[int]", "None"),
+        ("max_active_streams", "Optional[int]", "None")]
     async_init_docs = dict(init_docs)
     async_init_docs["max_clients"] = (
         "Maximum concurrently in-flight requests, or None for unbounded. "
         "Only AsyncSession accepts it; Session has no such limit.")
+    async_init_docs["max_active_streams"] = (
+        "Maximum streaming bodies held from admission through EOF/close, or "
+        "None for unbounded. Only AsyncSession accepts it.")
     api_jobs.append((None, "async_session", "def ", "AsyncSession",
                      async_init_spec, async_init_docs,
                      [p[0] for p in async_init_spec], None))

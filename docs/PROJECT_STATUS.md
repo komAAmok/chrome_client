@@ -1,6 +1,6 @@
 # chrome_client 项目状态
 
-记录时间：2026-12-04。本文覆盖已完成、进行中、已知缺陷和后续计划。数字都来自本机
+记录时间：2026-12-06。本文覆盖已完成、进行中、已知缺陷和后续计划。数字都来自本机
 实测，可用 `tools/` 下的脚本复现。
 
 ## 项目定位
@@ -33,7 +33,154 @@
 
 测试：本机 `unittest discover` **706 条通过 / 2 跳过**（172.3 s）。云端记录为 `697 passed, 9 skipped, 192 subtests`，两者差异来自本机跳过的 2 条。
 
-## 已完成
+
+### 审查修复（2026-12-05）：Cookie 与异步流缓冲
+
+三处行为与文档/承诺不一致，均已修复并有回归：
+
+- **`discard_cookies=True` 的 `response.cookies` 为空。** `_absorb_cookies()`
+  在 discard 分支直接返回，响应自己设置的 `Set-Cookie` 也没有进入 per-response
+  jar。现在 discard 仍不碰 session jar/store，但会把 final 和 history 的
+  `Set-Cookie` 吸收进 `response.cookies`；同步和异步各一条测试。
+- **request-scoped 响应的新 Cookie 从 jar 回滚了，却仍留在引擎 store。**
+  `session.cookies` 是 store 的视图，原实现用 `cookielib.CookieJar.clear`
+  只删了 jar；实测无 Cookie 的后续请求仍发出 `scoped_A=1`。同一名字换
+  `Path=/other` 也会泄漏，因为旧逻辑只按 name 判断“新名字”。现在按
+  `(domain, path, name)` 快照，只回滚新 scope，并通过
+  `RequestsCookieJar.clear()` 删除写回 store；同一 scope 的更新仍保留。
+  `test_cookie_isolation.py` 新增两条测试（新名字、同名新路径），另将原有
+  并发测试加强为检查后续请求的 wire Cookie。
+- **异步流 Python 缓冲峰值可达水位 2.00 倍。** 原实现一次
+  `poll_events(ASYNC_POLL_BATCH=64)` 可以把 64 个 chunk 全部塞进 deque；实测
+  1 MiB 水位、64 KiB chunk 时 `python_peak=2,097,152`。现在离水位不足一个
+  batch 时按 `STREAM_POLL_CHUNK_BUDGET=64 KiB` 收窄 poll，并显式重排剩余事件；
+  同一 fixture 实测 `python_peak=1,179,648`（1.125x），`test_stream_buffer_stats`
+  新增上界断言，旧实现会红。
+
+`test_cookie_isolation.py` 由 2 条增至 6 条，均通过。修复后的全量（2026-12-05
+当时）：`737 tests, OK (skipped=1)`，182.371 s（2 vCPU / 3.9 GiB）；
+新增 4 条测试均包含在该数内。12-06 的 WS/WSS 本地 echo 随后把 skip 降为 0，见下节。
+
+### 测试基础设施（2026-12-05）：profile state HTTP/HTTPS harness
+
+`core/source/profile_state_isolation_probe.cc` 需要 `/cache`、`/etag`、`/cookie-redirect`、
+`/connection/*`、`/tls-close/*`、`/alt-svc*` 的固定响应，但仓库里一直没有这个服务器。
+新增 `tools/profile_state_harness.py`：本地自签证书、HTTP + HTTPS 双服务、固定响应体、
+TLS 1.2 session ticket 与 Alt-Svc 头；`--self-test` 在云主机 3.12.11 连续 3 次通过。
+`tools/audit-profile-probes.sh` 未设置 `HTTP_BASE`/`HTTPS_BASE` 时自动启动 harness，
+就绪后把两个 base 传给 probe；外部 fixture 仍可显式指定。
+
+本机 Chromium 树只有 137 MiB 的稀疏源码，缺 `buildtools/linux64/gn` 与
+`third_party/ninja/ninja`，所以本轮只验证 harness 自身，**没有构建或运行
+`profile_state_isolation_probe`**。该 probe 的 cache/cookie/connection/TLS 隔离仍是
+未执行状态，不能记成通过；有完整 Chromium 树的机器运行
+`tools/audit-profile-probes.sh` 即可。
+
+### 测试基础设施（2026-12-06）：本地 WS/WSS echo
+
+`test_stability.test_websocket_sync_and_async` 之前只在设置
+`MINICRONET_WS_URL`/`MINICRONET_WSS_URL` 时运行，因此同步和异步 WebSocket 的
+真实数据帧路径一直没有本地覆盖；仅有握手测试。新增
+`WebSocketEchoServer`（同一测试模块，纯 socket，处理 masking、文本/二进制、
+ping/pong 与 close），未设置环境变量时该用例改用本地 `ws://` echo；另用
+`cryptography` 生成临时 CA/leaf，起本地 `wss://` echo，覆盖同步和异步 TLS 数据帧。
+
+该用例还暴露出被 skip 掩盖的调用错误：`chrome_client.WebSocket(url)` 把 URL 传给了
+第一个位置参数 `socket`，而公开签名要求 `WebSocket(url=...)`；已改为关键字调用并
+保留外部 `MINICRONET_WS_URL`/`MINICRONET_WSS_URL` 覆盖。同一轮把
+`test_session_defects` 的 fd 采样延后 10 ms，避免把服务端 handler 尚未关闭的
+accept socket 误算成泄漏；修复后该模块连续 5 次通过。2026-12-06 云端全量：
+`738 tests, OK`，**0 skipped**，179.272 s；随后复跑 180.083 s 再次通过。
+WSS 用例单独运行 4.504 s 通过。
+
+### 并发修复（2026-12-04）：流式 body 生命周期预算
+
+`max_clients` 对 `stream=True` 只覆盖到响应头，响应头一到就释放；之后每条流仍持有
+Engine lease、Python 缓冲和 Rust 缓冲。128 个慢消费者、每条 640 KiB 的对照里，
+`max_clients=32` 的服务端 body 峰值是 128，客户端峰值 RSS 约 120 MiB。
+
+新增 `AsyncSession(max_active_streams=N)`：许可从准入一直持有到 EOF、`aclose()` 或
+取消，和 Engine lease 同一生命周期；`max_clients` 的既有语义不变。同一对照在
+`max_active_streams=16` 下服务端峰值 16、RSS 约 54–56 MiB。回归
+`test_stream_active_budget.py` 覆盖未读 body、EOF、超时、超限、构造失败、重复 close 和 buffered 不受影响；`test_stream_queue_contract.py` 覆盖固定 worker + 有界队列的 wait/reject、排队取消、下一批可用、许可与 inflight 归零
+（128 请求、16 活跃、queue 32：wait 128/128、排队 p50 0.82 s；reject 32/96、墙钟 0.81 s）；
+云端全量 `727 tests, OK (skipped=1)`。HTTP/2 单连接复用复核：无 gate 峰值 98–101，
+`max_active_streams=16/32` 分别为 16/32，128/128 body 完整；`max_clients` 仍是
+header-only。该选项默认 `None`，不改变现有调用。
+
+### 第一阶段：内部执行层（2026-12-04）
+
+`Session` 与 `AsyncSession` 在请求准备好、租约已经选定之后，共用私有
+`_RequestExecution`（`sessions.py`）。第一刀只收拢不阻塞、不 `await`、不转移
+资源所有权的逻辑：在已选 Engine 上解析 request-scoped Cookie、必要时 rebind
+租约、登记 per-request 证书、构造 Core 请求、映射构造期错误、走同一个
+`_finalize()` 装配响应，并在退出时统一 retire 请求 Cookie 和 one-shot Engine。
+
+没有改公开入口或资源模型：
+
+- `Client = Session`、`AsyncClient = AsyncSession` 和模块级 `requests.*` 的共享
+  Session 语义保持不变；有值的构造器专用参数仍创建临时 `Session`，
+  `close_shared_session()` 仍会关闭并重置单例。
+- 仍复用 `BaseSession._engines = EngineCache(max_engines)` 和
+  `EngineCache.acquire(EngineConfig)`；没有新增 `EnginePool`，也没有用部分字段的
+  binding key 替换 `EngineConfig.key`。
+- 同步路径继续阻塞等待和同步读取 body；异步路径继续使用原生唤醒、
+  `_AsyncState`、取消和异步 reader。`_RequestExecution` 不调用
+  `lease.transfer()`，流式响应仍由 reader 接管租约并在 EOF/关闭时释放。
+- `max_clients` 仍是异步发送路径的 semaphore：`stream=True` 在响应头到达后释放，
+  reader 继续持有 Engine 租约；`max_engines` 仍是 Engine 缓存上限，两者没有合并。
+- 默认 adapter 仍走原生执行路径；自定义 adapter 和 response hooks 仍走原有分支和
+  `_finish_response()`，没有被强制并入 Core 快路径。
+- Cookie 语义未改：普通请求使用会话 store；`cookies=...` 仍走 request-scoped
+  one-shot Engine（会话 Cookie + 本次附加值）；`discard_cookies=True` 仍使用初始
+  为空的一次性 Engine 且不吸收到 Python session。空 Engine 收到
+  `302 + Set-Cookie` 后下一跳仍会带该 Cookie 的事实保持不变，因此没有把它写成
+  “整个重定向链逐跳无 Cookie”。
+
+新增 `bindings/python/tests/test_request_execution.py` 6 条边界测试：模块级共享
+Session、构造器专用参数、`close_shared_session()`、同步/异步都经过
+`_RequestExecution` 的 prepare/finalize、one-shot Engine 不留在缓存、discard
+重定向链的逐跳 Cookie 事实。全量 `733 tests, OK (skipped=1)`；11 项静态门禁与
+`audit-python36-artifact.py` 通过。
+
+本轮大规模回归（2026-12-04，2 vCPU/3.9 GiB）继续验证该边界：5 种请求形态 ×
+c=1/8/32/64 × 同步/异步共 40 格，另有 c=128 的 6 格，全部无错误；13/13 个
+`leak-hunt` shape 为 `flat`；6 类故障各 5 次均按 deadline 终止，独立 client
+进程的 fd 保持 `11 -> 11`；8 MiB 响应在 c=4/8/16 的流式 RSS 中位增长为
+43.8/68.8/95.6 MiB；16 线程混合 Cookie 压测保持隔离。完整数字、原始 JSON 和
+复现命令见 `docs/PERF_TEST_AND_LEAK.md` 的 §5.11。
+
+### PR1 补测（2026-12-04）：代理轮转、Cookie 并发、总内存与两层缓冲
+
+- **代理轮转**（`test_proxy_rotation.py`）：固定代理 `builds=1/hits=3/live=1`；
+  4 代理 + `max_engines=1` 为 `builds=4/evictions=3/hits=0`，每个代理各 1 条连接；
+  4 代理 + `max_engines=4` 两轮为 `builds=4/hits=4/evictions=0/live=4`，每个代理
+  `seen=2`。目标用非 loopback 名，避免 localhost bypass 把代理测试变成直连。
+- **Cookie 并发**（`test_cookie_isolation.py`）：`Barrier(2)` 重叠请求下，
+  request-scoped `k=A/B` 不互串、session `keep=K` 两边都在、结束后 jar 不含 `k`；
+  request-scoped 响应的 `scoped_A/B` 和 discard 响应的 `discarded=1` 都只留在
+  `response.cookies`，不进入 session jar。single-use 响应现在只更新/删除 session
+  已有名字，新名字回滚；`test_compat` 的服务器覆盖既有名字用例仍通过。
+- **非流式总内存基线**（`tools/memory-baseline.py`）：8 MiB×4/8 并发、单响应上限
+  9 MiB 全部成功；非流式 RSS 增长中位数约 66/122 MiB，流式约 44/69 MiB。证明
+  `max_response_bytes` 不是总并发内存上限。
+- **两层缓冲**（`test_stream_buffer_stats.py` + `buffer_stats()`）：2026-12-05
+  动态批次修复后，8 MiB 慢流（64 KiB chunk）Python 峰值 1,179,648 B、暂停
+  46/44 次（`take_body_buffers=False/True`）；Rust 峰值 1,114,112 B、暂停 24 次。
+  修复前同一 fixture 是 Python 2,031,616 B、Rust 1,048,576 B。1 MiB 仍是水位而非
+  硬上限，两层不能相加成严格 2 MiB。
+- **唤醒批量 A/B**：2048 请求、256 并发下 batch=1 的 QPS 中位数 1,386 vs 1,101，
+  请求 p99 1,197 vs 1,589 ms，但 loop lag p99 44.4 vs 14.5 ms；4096 请求时
+  QPS/p99 不再改善，loop lag 仍更高。批量是吞吐/唤醒折中，不是低延迟默认。
+- **`take_body_buffers` A/B**：同矩阵 5 次中位数无稳定收益，非流式 4 并发略低，
+  8 并发与流式互有胜负；它只减少 Core 侧复制，不能替代总内存预算。
+- **验收**：新增 6 条测试后全量 `727 tests, OK (skipped=1)`；11 项门禁全绿，
+  `audit-python36-artifact.py` 也用重建的 legacy 扩展通过；`cargo fmt --all -- --check`、
+  `cargo check --workspace --all-targets`、`cargo clippy --workspace --all-targets -- -D warnings`
+  与 python36 clippy 通过。
+  文档新增/更新在 `docs/PERF_TEST_AND_LEAK.md` 的 5.9/5.10 和
+  `docs/ASYNC_CONCURRENCY.md` 的 5.7/5.8。
+
 ### 审查修复（2026-12-03）：per-call 空 profile 与 profile 策略
 
 `Session(impersonate="chrome_155", header_policy="profile").get(url, impersonate="")`
@@ -734,9 +881,10 @@ MINICRONET_PKGCONF_DIR=$PWD/root tools/build-core-linux-arm64.sh
 
 WebSocket 已经是消费者驱动的 pause/resume：`pending_data_` 计数配合
 `HasPendingDataFrames()` 让 channel 在还有未消费帧时暂停读取，`ResumeReading()`
-在消费完后恢复，同一时刻最多一条消息在飞行，不存在「超限断连」。剩余缺口是端到端
-验证——`test_websocket_sync_and_async` 目前因缺少 `MINICRONET_WS_URL`（本地
-WS/WSS 服务器）而 skip。
+在消费完后恢复，同一时刻最多一条消息在飞行，不存在「超限断连」。端到端验证已补上
+本地 `ws://` echo：`test_websocket_sync_and_async` 现在同步和异步各发一帧并收到
+回显，不再依赖外部 `MINICRONET_WS_URL`。本地 `wss://` echo 也覆盖同步/异步
+TLS 数据帧；外部 `MINICRONET_WSS_URL` 仍可作为另一端点复核。
 
 ### 发布
 
@@ -1056,11 +1204,11 @@ pinned profile」改为**抛 `ImpersonateError`**，必须给出精确的 `chrom
 18/18），且从不在消费者停泊时发生。直接合入那个「防御性重排」补丁会引入每 1 ms 的
 忙轮询并掩盖真实观察。**插桩的价值在这里：先证明可达性再决定合入。**
 
-同时量出一个**尚未处理**的精度问题：`STREAM_BUFFER_LIMIT` 是 1 MiB，但控制只在批次
-边界生效，实测 `buffered` 可达 **2,162,160 字节（2.06 倍）**，批次上限
-`ASYNC_POLL_BATCH = 64` 个 chunk。行为有界且正确（`resume()` 会收敛），属于水位精度
-而非泄漏；是否收紧留给后续，因为它触及 ABI v8 的 pause/resume 时序——那是历史上出过
-线上故障的地方。
+同时量出一个当时**尚未处理**的精度问题：`STREAM_BUFFER_LIMIT` 是 1 MiB，但控制只在
+批次边界生效，实测 `buffered` 可达 **2,162,160 字节（2.06 倍）**，批次上限
+`ASYNC_POLL_BATCH = 64` 个 chunk。2026-12-05 已按 `STREAM_POLL_CHUNK_BUDGET`
+收窄批次尾部（见本节顶部的审查修复），同一类 fixture 的 Python 峰值为
+**1,179,648 字节（1.125 倍）**，不再把整批 64 个 chunk 一次塞入。
 
 **新门禁都做了变异测试**（AGENTS.md §6）：破坏版本区间 → exit 1；删光全部区间 →
 触发空转守卫 exit 1；注入裸的 `ChromeFamilyAlias` 引用 → exit 1；删光全部裸引用 →
@@ -1207,11 +1355,11 @@ Core 的 `Request::OnAuthRequired` 一次都不执行。逐层证据与调用点
 | `tools/audit-core-binaries.sh` | 9 个平台通过；比对 manifest 的 `chromium_revision` 与 `CHROMIUM_REVISION`，并**从产物字节里断言含 `chrome_86` 与 `chrome_158`**，所以「只重建了一个平台」不再通过 | 是 |
 | `tools/audit-core-payloads.py` | 27 个 artifact/载荷对、9 个平台产物逐字节嵌入生成头里的 profile 载荷（572 字节逐字节相同） | 是 |
 | `tools/audit-core-size-ceilings.py` | 三档 `MAX_BYTES` 必须等于「该平台最大产物 × 1.02，向上取整到 1 万」。实测 Linux 8,850,000 / Windows 9,830,000 / macOS 8,310,000 全部满足；**新增 profile 使产物变大时，上限必须同批重算**，否则这里失败 | 是 |
-| `tools/audit-net-error-names.py` | `_NET_ERRORS` 的 69 行逐条与 `net_error_list.h` 比对：0 处错标、0 处陈旧、**0 个未映射的代理类错误**。注释掉的 `// NET_ERROR(...)` 不算定义（17 个已移除码因此不会被误认为当前码） | 否，需 Chromium 树 |
+| `tools/audit-net-error-names.py` | `_NET_ERRORS` 的 69 行逐条与 `net_error_list.h` 比对：0 处错标、0 处陈旧、**0 个未映射的代理类错误**。注释掉的 `// NET_ERROR(...)` 不算定义（17 个已移除码因此不会被误认为当前码） | 是，CI 只拉 pinned `net_error_list.h` |
 | `tools/audit-readme.sh` | 通过 | 是 |
 | `cargo fmt` / `clippy -D warnings` | 通过 | 是 |
 | `cargo test --workspace` | 25 个单元测试通过（`request.rs` 15、`websocket.rs` 6、`minicronet-sys/lib.rs` 4）；含 panic 不穿越 FFI 边界、丢弃 body stream 不搁死请求、`Some(Duration::ZERO)` 仍是真实 deadline 三项 | 是 |
-| Python 套件 | 642 个用例通过，1 个 skip（未设 `MINICRONET_WS_URL`/`MINICRONET_WSS_URL`，无真实 WS/WSS 端点） | 是 |
+| Python 套件 | 738 个用例通过，0 skip；WebSocket 同步/异步数据帧（含本地 WSS）使用本地 echo，不再依赖外部 WS/WSS 端点 | 是 |
 | `tools/audit-client-hints.py` | 73 个 profile 的请求头表从 `profiles/chrome_<major>/h1/captures.json` 重新推导；另断言每条抓包的 UA 版本串等于 Core 的 `kFullVersions`、`sec-ch-ua-platform` 只出现在抓包有的版本上。变异测试四条（改值/换序/删 profile/凭空加 hint）全部非零退出 | 是 |
 | `tools/audit-python-stubs.py` | 19 个 stub 模块，0 错；含 prose 版本区间与裸交叉引用两项扫描（都有空转守卫） | 是 |
 | `tools/audit-python-typing.py` | mypy 检查存根与消费者，两者都干净；**缺 mypy 时非零退出**（`--optional` 是显式逃生门，CI 与门禁清单都不传），不再静默跳过 | 是 |
@@ -1226,7 +1374,7 @@ Core 的 `Request::OnAuthRequired` 一次都不执行。逐层证据与调用点
 | `tools/audit-tls-version-range.py` | 73 个 profile：86–97 下限 TLS1、98+ TLS1_2，读生成表而非 JSON 输入 | 是 |
 | `tools/audit-h1-alps-absence.py` | 73 个 profile：h1 从不发 ALPS、h2 从 91 起发；参考抓包集存在时额外做 wire 对比，缺失时打印 SKIP | 是 |
 | `tools/audit-h3-profile-support.py` | 73 个 profile，86–92 标为不支持 H3，其余支持 | 是 |
-| `tools/audit-profile-probes.sh` | `profile_feature_probe`（含 chrome_92/93 的 H3 边界）与 `profile_isolation_probe`（86–157 全区间）真实运行通过；`profile_state_isolation_probe` 因缺 HTTP/HTTPS harness 显式 SKIP | 否，需 Chromium 树 |
+| `tools/audit-profile-probes.sh` | `profile_feature_probe`（含 chrome_92/93 的 H3 边界）与 `profile_isolation_probe`（86–157 全区间）真实运行通过；`profile_state_isolation_probe` 的 HTTP/HTTPS harness 已补在 `tools/profile_state_harness.py` 并自测通过，但本机缺完整 Chromium 树，probe 本身仍未构建/运行 | 否，需 Chromium 树 |
 | `tools/verify-wire-capture.py` | chrome_152 `wire_verified: true` | 否，需抓包 |
 | `tools/inspect-client-hello.py` | 11 个 profile 改动前后指纹一致 | 否，需已构建扩展 |
 

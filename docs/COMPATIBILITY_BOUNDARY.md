@@ -104,6 +104,24 @@ Where an option cannot be honoured faithfully it raises `UnsupportedFeature`
 rather than being ignored, because silently dropping a fingerprint or transport
 setting reports a fidelity this build does not have.
 
+### One execution policy, two drivers
+
+`Session` and `AsyncSession` share the private post-lease execution path
+(`_RequestExecution`): resolving request-scoped cookies on the selected slot,
+rebinding the lease when that resolution picked a replacement Engine,
+registering a per-request certificate, constructing the native request, and
+assembling the response through `_finalize()`. Retirement of request-scoped
+cookies and one-shot Engines is also shared, on success and failure alike.
+
+The drivers stay separate on purpose. `Session` blocks for headers and reads
+the body synchronously; `AsyncSession` waits on native wakeups, owns
+cancellation through `_AsyncState`, and reads through `_AsyncBodyReader`. A
+streamed response transfers the lease (and the async stream permit) to its
+reader, which releases it at EOF or close. `max_clients` remains the async
+header gate, released when a streamed response's headers arrive; `max_engines`
+remains the per-session Engine-cache ceiling. They are not the same limit and
+are not interchangeable.
+
 ### Engine-level settings become an Engine choice
 
 `impersonate`, `proxy`, `verify`, `http_version`, `user_agent`,
@@ -155,6 +173,13 @@ are part of the contract rather than implementation detail:
 - **Every redirect hop carries the value.** Chromium follows the chain inside one
   `URLRequest`, so the retire runs when the whole request is finished, never
   mid-chain.
+- **A response can update a session cookie, but cannot add a new scope.** A
+  request-scoped request runs on a single-use engine. A `Set-Cookie` for a
+  `(domain, path, name)` the session already holds updates/deletes that entry
+  (the server has the last word over the restore); a new name or a same-name
+  cookie at a new path/domain is kept in `response.cookies` only and rolled back
+  from both the session jar and its engine store. Without that split, one
+  request-scoped response changed every later request in the session.
 
 `headers={"Cookie": None}` is now refused, like the other Core-owned fields:
 `CookieMonster` attaches the header itself and outranks a caller value, so the
@@ -1100,6 +1125,21 @@ phase reports 1 in every mode and would prove nothing.
 
 The six-connection ceiling above is what actually limits per-host concurrency;
 `max_clients` is backpressure for the far end, not a connection count.
+
+`AsyncSession(max_active_streams=N)` is the opt-in body-lifetime budget. Unlike
+`max_clients`, its permit is held from admission through EOF, `aclose()` or
+cancellation, so the server sees at most N streaming bodies at once even when the
+response heads have already arrived. It does not change `max_clients`; the
+existing header-only behavior and its test remain valid. The body budget is per
+session, not process-wide: sessions that share an engine pool need a shared
+limiter if the cap must be global. The regression gate is
+`bindings/python/tests/test_stream_active_budget.py`; the measured 128-request
+slow-consumer case peaks at 16 bodies with `max_active_streams=16` versus 128
+bodies with only `max_clients=32`. On one multiplexed HTTP/2 TLS connection the
+same 128 requests peak at 98-101 bodies with no body budget (Chromium's
+per-connection concurrent-stream limit), and at 16 or 32 with
+`max_active_streams=16` or `32`; `max_clients` still only covers the header
+phase in both protocols.
 
 An engine is torn down with its `Session`: `close()` is the intended path and
 `__del__` is only a safety net. A session that is never closed leaves one

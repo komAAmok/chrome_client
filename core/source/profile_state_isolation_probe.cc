@@ -5,6 +5,7 @@
 #endif
 
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <string>
 
@@ -57,12 +58,12 @@ bool MakeProfile(const char* id, minicronet::ProfileContext* out) {
 }
 
 scoped_refptr<minicronet::Engine> MakeEngine(
-    const minicronet::ProfileContext& profile) {
+    const minicronet::ProfileContext& profile,
+    mn_tls_verify_mode_t tls_verify_mode) {
   net::ProxyConfig proxy;
   return minicronet::Engine::Create("minicronet/probe", "", proxy, "", "",
-                                    true, MN_PROTOCOL_NATIVE,
-                                    MN_TLS_VERIFY_CHROMIUM_DEFAULT, "", profile,
-                                    minicronet::EngineOptions());
+                                    true, MN_PROTOCOL_NATIVE, tls_verify_mode,
+                                    "", profile, minicronet::EngineOptions());
 }
 
 class Request final : public net::URLRequest::Delegate {
@@ -152,10 +153,19 @@ std::string Join(const std::string& base, const char* path) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 3) {
-    std::fprintf(stderr, "usage: %s HTTP_BASE HTTPS_BASE\n", argv[0]);
+  bool insecure_tls = argc == 4 && std::strcmp(argv[3], "--insecure-tls") == 0;
+  if (argc != 3 && !insecure_tls) {
+    std::fprintf(stderr, "usage: %s HTTP_BASE HTTPS_BASE [--insecure-tls]\n",
+                 argv[0]);
     return 1;
   }
+
+  // The self-signed certificate from tools/profile_state_harness.py cannot be
+  // in the Chrome Root Store.  --insecure-tls is used only for that local
+  // harness; the default remains Chromium's normal verification.  Certificate
+  // verification itself is covered by the dedicated certificate-error tests.
+  const mn_tls_verify_mode_t tls_verify_mode =
+      insecure_tls ? MN_TLS_VERIFY_INSECURE : MN_TLS_VERIFY_CHROMIUM_DEFAULT;
 
   minicronet::ProfileContext p122;
   minicronet::ProfileContext p123;
@@ -163,8 +173,8 @@ int main(int argc, char** argv) {
       !MakeProfile("chrome_123", &p123)) {
     return 2;
   }
-  auto e122 = MakeEngine(p122);
-  auto e123 = MakeEngine(p123);
+  auto e122 = MakeEngine(p122, tls_verify_mode);
+  auto e123 = MakeEngine(p123, tls_verify_mode);
   if (!e122 || !e123) {
     return 3;
   }

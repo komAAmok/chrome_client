@@ -2130,6 +2130,8 @@ class AsyncSession(BaseSession):
 
     Attributes:
         max_clients: In-flight request ceiling, or ``None`` for unbounded.
+        max_active_streams: Body-lifetime stream ceiling, or ``None`` for
+            unbounded.
 
     Example:
         >>> async def main():
@@ -2141,6 +2143,7 @@ class AsyncSession(BaseSession):
     """
 
     max_clients: Optional[int]
+    max_active_streams: Optional[int]
 
     @property  # type: ignore[override]  # the same int flag at runtime; here it is narrowed so `async with` types
     def stream(self) -> _AsyncStreamFlag:
@@ -2208,6 +2211,7 @@ class AsyncSession(BaseSession):
         max_sockets_per_group: int = 0,
         header_policy: Optional[str] = None,
         header_allow: Optional[Sequence[str]] = None,
+        max_active_streams: Optional[int] = None,
     ) -> None:
         """Configures the asyncio session.
 
@@ -2265,6 +2269,8 @@ class AsyncSession(BaseSession):
                 Chromium's own limit.
             max_clients: Maximum concurrently in-flight requests; ``None``
                 leaves the gate open.
+            max_active_streams: Maximum streaming bodies held from admission
+                through EOF/close; ``None`` leaves the body phase unbounded.
 
         Raises:
             UnsupportedFeature: Any rejected option was supplied.

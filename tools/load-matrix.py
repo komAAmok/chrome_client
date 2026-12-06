@@ -16,11 +16,15 @@ Shapes and what each one is for:
   small-1k      per-request overhead: engine lookup, header parse, response wrap
   body-64k      one socket read per request; isolates body copy cost
   chunked-4m    chunk reassembly across the Rust body queue
-  stream-4m     iter_content with a 64 KiB consumer; queue backpressure
   delay-10ms    latency-dominated cell: at low concurrency it measures the
                 fixture timer, at high concurrency it measures the client
                 ability to keep N transactions in flight
   status-500    error construction on a 4xx/5xx path (no body)
+
+Streaming is deliberately not a matrix shape: `stream-4m` measures consumer
+backpressure, not the request-side concurrency matrix. Use
+`tools/async-diag.py slow-consumer` and
+`tools/memory-baseline.py --mode stream` for that path.
 
 Fault cells are separate because they answer a different question: not "how
 fast" but "does the failure terminate and free its resources". Each one is
@@ -116,7 +120,10 @@ def run_fault(chrome_client, base, kind, timeout, repeats):
         "stall-timeout": (base + "/stall?ms=30000", timeout or 1.0),
         "reset": (base + "/reset", timeout or 5.0),
         "truncated-body": (base + "/truncate?size=1024", timeout or 5.0),
-        "refused-port": ("http://127.0.0.1:1/", timeout or 1.0),
+        # Port 65000 is not a Chromium-blocked port (unlike 1), so this cell
+        # reaches the TCP connect and fails with ERR_CONNECTION_REFUSED rather
+        # than failing URL validation with ERR_UNSAFE_PORT.
+        "refused-port": ("http://127.0.0.1:65000/", timeout or 1.0),
         "status-503": (base + "/status?code=503", timeout or 5.0),
         "redirect-loop": (base + "/redirect?n=50", timeout or 5.0),
     }

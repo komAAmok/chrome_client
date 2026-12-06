@@ -257,8 +257,9 @@ UAF 与永久挂死」。
 **规则**：常量表的值必须能从权威来源重新推导，且推导过程要能进 CI。凭记忆或凭
 「看起来对」抄写，错的是名字，而名字正是用户唯一能据以行动的信息。
 
-**门禁**：`tools/audit-net-error-names.py` 用 `net_error_list.h` 逐行核对（需 Chromium
-检出），并强制要求代理相关码存在；`NetErrorTableShapeTests` 在没有检出时校验表结构。
+**门禁**：`tools/audit-net-error-names.py` 用 `net_error_list.h` 逐行核对；CI 只按
+`CHROMIUM_REVISION` 拉取该头文件，不要求完整 Chromium 检出。它强制要求代理相关码
+存在；`NetErrorTableShapeTests` 在没有网络时校验表结构。
 已用变异测试确认改名会失败。
 
 ## 16. 同一个错误可能属于两个不同的所有者

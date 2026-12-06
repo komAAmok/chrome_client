@@ -1,0 +1,8 @@
+consumed 16777216 bytes in 256 chunks, consumer delay 5.0 ms/chunk
+RSS growth over the transfer: +6848 KiB
+RSS samples every 16 chunks (KiB over start): [14376, 15528, 15528, 16424, 16428, 16428, 16428, 16428, 16428, 16428, 16428, 16428]
+
+reading this: the Rust body queue is capped at STREAM_BUFFER_LIMIT
+(1 MiB), so a slow consumer must flatten the curve, not grow it. A
+slope that keeps climbing means the cap is not being applied and the
+whole body is being buffered in memory.

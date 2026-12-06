@@ -24,6 +24,22 @@ use crate::{
 // thread; consumers resume it after taking a chunk.
 const BODY_BUFFER_LIMIT: usize = 1024 * 1024;
 
+/// Read-side queue measurements for one request.
+///
+/// ``queued_bytes`` is what is still in the Rust queue right now.  ``peak_bytes``
+/// and ``pause_count`` are monotonic for the request's lifetime, so a binding can
+/// sample them after the consumer has drained the queue and still report what
+/// happened.  ``pause_count`` counts transitions into the paused state, not the
+/// number of paused callbacks: a Core callback that arrives while the queue is
+/// already paused is the same pause continuing.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct BufferStats {
+    pub queued_bytes: usize,
+    pub peak_bytes: usize,
+    pub pause_count: u64,
+    pub paused: bool,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Header {
     pub name: String,
@@ -298,6 +314,10 @@ struct RequestState {
     /// request exists, which is why the take path also requires it non-null.
     public_handle: *mut sys::mn_request_t,
     body_bytes: usize,
+    /// High-water mark of `body_bytes`, retained after the queue drains.
+    body_peak: usize,
+    /// Number of times this request entered the paused state.
+    body_pauses: u64,
     // Set when on_body answered MN_READ_PAUSE. The consumer clears it and calls
     // `Request::resume_read` once the queue drops back under the ceiling.
     read_paused: bool,
@@ -599,6 +619,21 @@ impl Request {
         let mut value = sys::mn_http_version_t::MN_HTTP_VERSION_UNKNOWN;
         let result = unsafe { sys::mn_request_negotiated_protocol(self.raw(), &mut value) };
         (result == sys::mn_result_t::MN_OK).then(|| HttpVersion::from(value))
+    }
+
+    /// Read-side queue measurements, retained after the queue drains.
+    ///
+    /// This is deliberately a snapshot of the binding's own queue, not a Core
+    /// counter: the Core's IOBuffer lifetime and the queue ceiling are what the
+    /// caller needs to reason about, and they are both held here.
+    pub fn buffer_stats(&self) -> BufferStats {
+        let state = lock(&self.0.shared.state);
+        BufferStats {
+            queued_bytes: state.body_bytes,
+            peak_bytes: state.body_peak,
+            pause_count: state.body_pauses,
+            paused: state.read_paused,
+        }
     }
 
     pub(crate) fn new(engine: &Engine, config: RequestConfig) -> Result<Self, Error> {
@@ -1112,6 +1147,7 @@ unsafe extern "C" fn on_body(
     let shared = unsafe { shared(user_data) };
     match catch_unwind(AssertUnwindSafe(|| {
         let mut state = lock(&shared.state);
+        let was_paused = state.read_paused;
         // An abandoned queue has no consumer, so storing the chunk would only
         // grow memory that nothing drains. Keep reading and let the Core finish.
         // A taken buffer costs the Core one fresh allocation for the next read,
@@ -1142,11 +1178,15 @@ unsafe extern "C" fn on_body(
             };
             state.body.push_back(chunk);
             state.body_bytes = state.body_bytes.saturating_add(data_length);
+            state.body_peak = state.body_peak.max(state.body_bytes);
         }
         // Never pause after a terminal result: nothing would resume the request.
         // An abandoned queue needs no separate check here: it never accumulates
         // bytes, so `body_bytes` stays 0 and this cannot fire for it.
         let pause = state.body_bytes >= BODY_BUFFER_LIMIT && state.terminal.is_none();
+        if pause && !was_paused {
+            state.body_pauses = state.body_pauses.saturating_add(1);
+        }
         state.read_paused |= pause;
         let wakeups = shared.notify(&mut state);
         drop(state);
@@ -1317,7 +1357,12 @@ mod tests {
         let second =
             unsafe { on_body(user_data, std::ptr::null_mut(), chunk.as_ptr(), chunk.len()) };
         assert_eq!(second, sys::mn_read_disposition_t::MN_READ_PAUSE);
-        assert!(lock(&shared.state).read_paused);
+        {
+            let state = lock(&shared.state);
+            assert!(state.read_paused);
+            assert_eq!(state.body_pauses, 1);
+            assert_eq!(state.body_peak, BODY_BUFFER_LIMIT);
+        }
 
         // Draining one chunk drops below the ceiling and asks for a resume once.
         let mut state = lock(&shared.state);
@@ -1325,6 +1370,9 @@ mod tests {
         assert!(clear_pause(&mut state));
         assert!(!clear_pause(&mut state));
         assert!(!state.read_paused);
+        // The high-water mark and the pause count survive the drain.
+        assert_eq!(state.body_peak, BODY_BUFFER_LIMIT);
+        assert_eq!(state.body_pauses, 1);
         drop(state);
 
         release_callback_ref(user_data.cast());
@@ -1356,7 +1404,11 @@ mod tests {
         let disposition =
             unsafe { on_body(user_data, std::ptr::null_mut(), chunk.as_ptr(), chunk.len()) };
         assert_eq!(disposition, sys::mn_read_disposition_t::MN_READ_CONTINUE);
-        assert!(!lock(&shared.state).read_paused);
+        {
+            let state = lock(&shared.state);
+            assert!(!state.read_paused);
+            assert_eq!(state.body_pauses, 0);
+        }
         assert!(!shared.callback_ref_live.load(Ordering::Acquire));
     }
 

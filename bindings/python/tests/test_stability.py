@@ -6,8 +6,16 @@ python -m unittest bindings/python/tests/test_stability.py
 """
 
 import asyncio
+import base64
+import datetime
+import hashlib
 import inspect
 import os
+import shutil
+import socket
+import ssl
+import struct
+import tempfile
 import threading
 import time
 import unittest
@@ -19,6 +27,12 @@ try:
 except ImportError:  # Python 3.6
     class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
         daemon_threads = True
+
+try:
+    import cryptography  # noqa: F401
+    _HAS_CRYPTOGRAPHY = True
+except ImportError:  # the WSS fixture generates its own certificate
+    _HAS_CRYPTOGRAPHY = False
 
 import chrome_client
 from chrome_client._python_impl import _proxy_from_proxies
@@ -81,16 +95,210 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+def _make_wss_context(directory):
+    """Creates a throwaway CA/leaf pair for the local WSS endpoint.
+
+    Reusing ``test_compat``'s certificate factory keeps one trust policy for
+    test certificates instead of introducing a second, weaker one here.
+    """
+    from cryptography.hazmat.primitives import serialization
+
+    from test_compat import _issue_certificate, _tls_authority, _utc_now
+
+    authority = _tls_authority(directory)
+    now = _utc_now()
+    key, certificate = _issue_certificate(
+        authority, "127.0.0.1",
+        now - datetime.timedelta(days=1),
+        now + datetime.timedelta(days=365))
+    key_path = os.path.join(directory, "wss-key.pem")
+    cert_path = os.path.join(directory, "wss-cert.pem")
+    with open(key_path, "wb") as handle:
+        handle.write(key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.TraditionalOpenSSL,
+            serialization.NoEncryption()))
+    with open(cert_path, "wb") as handle:
+        handle.write(certificate.public_bytes(serialization.Encoding.PEM))
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert_path, key_path)
+    return context, authority["path"]
+
+
+class WebSocketEchoServer(object):
+    """Local WebSocket endpoint that echoes text/binary frames.
+
+    ``test_compat.WebSocketServer`` only asserts the handshake and sends a fixed
+    greeting.  This fixture stays open, decodes client frames and echoes them,
+    so the sync and async WebSocket data paths run without an external
+    ``MINICRONET_WS_URL``; ``tls=True`` wraps the same endpoint for ``wss://``.
+    """
+
+    GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+    def __init__(self, tls=False):
+        self._tls_context = None
+        self._tls_directory = None
+        self.verify_path = None
+        if tls:
+            self._tls_directory = tempfile.mkdtemp(prefix="chrome-client-wss-")
+            try:
+                self._tls_context, self.verify_path = _make_wss_context(
+                    self._tls_directory)
+            except BaseException:
+                shutil.rmtree(self._tls_directory, ignore_errors=True)
+                raise
+        self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._socket.bind(("127.0.0.1", 0))
+        self._socket.listen(8)
+        self.port = self._socket.getsockname()[1]
+        self._stop = False
+        self._thread = threading.Thread(target=self._serve)
+        self._thread.daemon = True
+        self._thread.start()
+
+    @property
+    def url(self):
+        scheme = "wss" if self._tls_context is not None else "ws"
+        return "%s://127.0.0.1:%d/" % (scheme, self.port)
+
+    def _serve(self):
+        while not self._stop:
+            try:
+                client, _address = self._socket.accept()
+            except OSError:
+                return
+            worker = threading.Thread(target=self._session, args=(client,))
+            worker.daemon = True
+            worker.start()
+
+    def _session(self, client):
+        try:
+            if self._tls_context is not None:
+                client = self._tls_context.wrap_socket(client, server_side=True)
+            client.settimeout(5.0)
+            raw = b""
+            while b"\r\n\r\n" not in raw:
+                chunk = client.recv(4096)
+                if not chunk:
+                    return
+                raw += chunk
+            headers = {}
+            for line in raw.split(b"\r\n\r\n", 1)[0].split(b"\r\n")[1:]:
+                if b":" in line:
+                    name, value = line.split(b":", 1)
+                    headers[name.strip().lower()] = value.strip()
+            key = headers.get(b"sec-websocket-key", b"")
+            accept = base64.b64encode(
+                hashlib.sha1(key + self.GUID.encode()).digest()).decode()
+            client.sendall(("HTTP/1.1 101 Switching Protocols\r\n"
+                            "Upgrade: websocket\r\n"
+                            "Connection: Upgrade\r\n"
+                            "Sec-WebSocket-Accept: %s\r\n\r\n" % accept).encode())
+            while True:
+                frame = self._read_frame(client)
+                if frame is None:
+                    return
+                opcode, payload = frame
+                if opcode == 0x8:
+                    self._send_frame(client, 0x8, payload)
+                    return
+                if opcode == 0x9:
+                    self._send_frame(client, 0xA, payload)
+                    continue
+                if opcode in (0x1, 0x2):
+                    self._send_frame(client, opcode, payload)
+        except (OSError, ValueError):
+            return
+        finally:
+            try:
+                client.close()
+            except OSError:
+                pass
+
+    @staticmethod
+    def _read_exact(client, size):
+        chunks = []
+        remaining = size
+        while remaining:
+            chunk = client.recv(remaining)
+            if not chunk:
+                return None
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+
+    def _read_frame(self, client):
+        header = self._read_exact(client, 2)
+        if header is None:
+            return None
+        first, second = header[0], header[1]
+        opcode = first & 0x0F
+        masked = bool(second & 0x80)
+        length = second & 0x7F
+        if length == 126:
+            extra = self._read_exact(client, 2)
+            if extra is None:
+                return None
+            length = struct.unpack("!H", extra)[0]
+        elif length == 127:
+            extra = self._read_exact(client, 8)
+            if extra is None:
+                return None
+            length = struct.unpack("!Q", extra)[0]
+        mask = self._read_exact(client, 4) if masked else None
+        if masked and mask is None:
+            return None
+        payload = self._read_exact(client, length)
+        if payload is None:
+            return None
+        if mask is not None:
+            payload = bytes(value ^ mask[index % 4]
+                            for index, value in enumerate(payload))
+        return opcode, payload
+
+    @staticmethod
+    def _send_frame(client, opcode, payload):
+        header = bytearray([0x80 | opcode])
+        length = len(payload)
+        if length < 126:
+            header.append(length)
+        elif length < 65536:
+            header.append(126)
+            header += struct.pack("!H", length)
+        else:
+            header.append(127)
+            header += struct.pack("!Q", length)
+        client.sendall(bytes(header) + payload)
+
+    def close(self):
+        self._stop = True
+        try:
+            self._socket.close()
+        except OSError:
+            pass
+        self._thread.join(timeout=2.0)
+        if self._tls_directory:
+            shutil.rmtree(self._tls_directory, ignore_errors=True)
+
+
 class StabilityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.url = "http://127.0.0.1:%d/" % cls.server.server_port
+        cls.ws_server = WebSocketEchoServer()
+        cls.wss_server = WebSocketEchoServer(tls=True) if _HAS_CRYPTOGRAPHY else None
 
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        cls.ws_server.close()
+        if cls.wss_server is not None:
+            cls.wss_server.close()
 
     @staticmethod
     def run_async(coro):
@@ -398,26 +606,37 @@ class StabilityTests(unittest.TestCase):
         loop.run_until_complete(asyncio.gather(task, return_exceptions=True))
         loop.close()
 
-    @unittest.skipUnless(
-        os.environ.get("MINICRONET_WS_URL") or os.environ.get("MINICRONET_WSS_URL"),
-        "set MINICRONET_WS_URL or MINICRONET_WSS_URL for a real WS/WSS endpoint; "
-        "test_compat.WebSocketTests covers the handshake against a local server",
-    )
-    def test_websocket_sync_and_async(self):
-        urls = [value for value in (os.environ.get("MINICRONET_WS_URL"), os.environ.get("MINICRONET_WSS_URL")) if value]
-        for url in urls:
-            with chrome_client.WebSocket(url) as socket:
-                socket.send("ping")
-                self.assertEqual(socket.recv(), "ping")
+    def _assert_websocket_echo(self, url, verify=None):
+        kwargs = {"url": url}
+        if verify is not None:
+            kwargs["verify"] = verify
+        with chrome_client.WebSocket(**kwargs) as socket_:
+            socket_.send("ping")
+            self.assertEqual(socket_.recv(), "ping")
 
         async def run():
-            for url in urls:
-                async with chrome_client.AsyncClient() as client:
-                    async with await client.websocket(url) as socket:
-                        await socket.send("ping")
-                        self.assertEqual(await socket.recv(), "ping")
+            client_kwargs = {}
+            if verify is not None:
+                client_kwargs["verify"] = verify
+            async with chrome_client.AsyncClient(**client_kwargs) as client:
+                async with await client.websocket(url) as socket_:
+                    await socket_.send("ping")
+                    self.assertEqual(await socket_.recv(), "ping")
 
         self.run_async(run())
+
+    def test_websocket_sync_and_async(self):
+        urls = [value for value in (os.environ.get("MINICRONET_WS_URL"),
+                                    os.environ.get("MINICRONET_WSS_URL")) if value]
+        if not urls:
+            urls = [self.ws_server.url]
+        for url in urls:
+            self._assert_websocket_echo(url)
+
+    @unittest.skipUnless(_HAS_CRYPTOGRAPHY, "needs the cryptography package")
+    def test_websocket_over_tls_echo(self):
+        self.assertIsNotNone(self.wss_server)
+        self._assert_websocket_echo(self.wss_server.url, self.wss_server.verify_path)
 
 
 if __name__ == "__main__":

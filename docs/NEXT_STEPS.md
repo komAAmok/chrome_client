@@ -716,17 +716,26 @@ python3 tools/audit-profile-addition.py --all --levels 1
 `debian_bullseye_armhf-sysroot/usr/lib/arm-linux-gnueabihf/` 加进 `LD_LIBRARY_PATH`）。
 做完之前 README 与 `docs/PLATFORM_SUPPORT.md` 都只能写「已构建、已审计」。
 
-## 待办：profile_state_isolation_probe 缺测试服务器
+## 待办：profile_state_isolation_probe 缺测试服务器（2026-12-05：harness 已补齐）
 
 `core/source/profile_state_isolation_probe.cc` 断言两个 Engine 之间的 cache、cookie、
-连接池与 TLS session cache 完全隔离，但它驱动 `/cache`、`/etag`、`/cookie-redirect`、
-`/connection/*`、`/tls-close/*` 这些路径，需要一个专门的 HTTP + HTTPS 服务器。那个
-服务器不在本仓库里，所以 `tools/audit-profile-probes.sh` 把它记为**显式跳过**
-（打印 `SKIP ... needs HTTP_BASE and HTTPS_BASE`），不是静默跳过。
+连接池、TLS session cache 与 Alt-Svc 状态完全隔离，但它驱动 `/cache`、`/etag`、
+`/cookie-redirect`、`/connection/*`、`/tls-close/*`、`/alt-svc*` 这些路径，需要一个
+专门的 HTTP + HTTPS 服务器。
 
-补法：把那个 harness 加进 `tools/`（一个自签 CA 加固定响应体的小服务即可），然后让
-`audit-profile-probes.sh` 自己起它并把两个 base 传进去。在补上之前，这一格行为验证是
-**未执行**状态，不要在任何文档里把它记成通过。
+2026-12-05 已补上 `tools/profile_state_harness.py`：
+- 自动生成仅用于本地 fixture 的自签证书；`--self-test` 独立验证 cache、ETag/304、
+  cookie redirect、TLS 1.2 session resume 和 Alt-Svc 头，当前在云主机 3.12.11 上通过。
+- `tools/audit-profile-probes.sh` 在未设置 `HTTP_BASE`/`HTTPS_BASE` 时自动启动它，
+  等 `ready.json` 出现后把两个 base 传给 probe；外部 fixture 仍可用两个环境变量指定。
+- 自签证书不在 Chrome Root Store 中，所以自动启动时给 probe 追加 `--insecure-tls`；
+  这是 probe 的测试专用参数，默认仍是 `MN_TLS_VERIFY_CHROMIUM_DEFAULT`。证书链验证
+  本身由 `test_compat.CertificateErrorTests` 覆盖，不由这个隔离 probe 负责。
+
+**仍缺的一步**：本机 Chromium 树是 137 MiB 的稀疏检出，没有 `buildtools/linux64/gn`
+和 `third_party/ninja/ninja`，所以本轮只验证了 harness 自身，**没有构建或运行
+`profile_state_isolation_probe`**。这一格行为验证仍是**未执行**状态，不要在任何文档里
+把它记成通过；有完整 Chromium 树的机器运行 `tools/audit-profile-probes.sh` 即可。
 
 Python 资源生命周期、流式响应、WebSocket 有界队列、Core 回调隔离以及 ABI v8
 pause/resume 的详细设计和验收门槛见
@@ -1400,21 +1409,19 @@ live_connections: 5 / 1 / 4   （凑不满 6 条，无法比对）
 发布平台没有执行证明。需要在 CI 加一次
 `cargo test -p minicronet-sys --target i686-unknown-linux-gnu`（或等价目标机运行）。
 
-## 待办：net error 名称审计没有 CI 入口
+## 已完成（2026-12-06）：net error 名称审计进入 CI
 
 `tools/audit-net-error-names.py` 逐行核对 `exceptions.py` 的 `_NET_ERRORS` 与 Chromium
-的 `net/base/net_error_list.h`，但它需要一份 Chromium 检出，而两个 workflow 里都没有
-带检出或缓存的 job。`ci.yml` 曾经写着「它由 Chromium-tree job 调用」，但那个 job 从来
-不存在（`jobs:` 只有 `check` 和 `python-regression`，两者都不设 `CHROMIUM_SRC`）——
-这正是 LESSONS 第 23 条「本地跑不到的门禁等于没有门禁」的同一形态：一条注释声称有远程
-入口，实际只有开发机能跑。
+的 `net/base/net_error_list.h`。此前它需要一份完整 Chromium 检出，而两个 workflow
+都没有带检出或缓存的 job；`LESSONS` 第 23 条「本地跑不到的门禁等于没有门禁」正是这种
+形态。
 
-现状：`NetErrorTableShapeTests` 在没有检出时校验表的**结构**（约 60 行、名字以 `ERR_`
-开头、叶子类型正确、传输错误不得报成 TLS 或 chunked），这能在 CI 跑；但**名字与码的
-对应关系**只能在有检出的机器上核对。
-
-要么给 CI 加一个只拉 `net/base/net_error_list.h`（而非整棵 Chromium）的 job，要么把这份
-头文件按 revision 缓存进仓库并加一条「缓存与 CHROMIUM_REVISION 一致」的门禁。
+2026-12-06 在 `.github/workflows/ci.yml` 的 `check` job 增加一步：按
+`CHROMIUM_REVISION` 从 Chromium 的 GitHub 镜像只拉取 `net/base/net_error_list.h`
+（不拉整棵树），再以 `CHROMIUM_SRC` 指向该临时目录运行审计。云端已用同一命令验证
+`net error names audit passed: every row matches net_error_list.h`。
+`NetErrorTableShapeTests` 仍保留为无网络时的结构检查；这条新步骤负责名字与码的
+对应关系。
 
 ## 待办：产物来源证明
 

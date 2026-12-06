@@ -250,6 +250,7 @@ def async_session(
     header_policy: Optional[str] = None,
     header_allow: Optional[Sequence[str]] = None,
     max_clients: Optional[int] = None,
+    max_active_streams: Optional[int] = None,
 ) -> AsyncSession:
     """Creates an :class:`~chrome_client.AsyncSession`.
 
@@ -326,6 +327,9 @@ def async_session(
         header_allow:
         max_clients: Maximum concurrently in-flight requests, or None for unbounded.
             Only AsyncSession accepts it; Session has no such limit.
+        max_active_streams: Maximum streaming bodies held from admission through
+            EOF/close, or None for unbounded. Only AsyncSession accepts
+            it.
 
     Returns:
         The new session; ``await`` its ``aclose()`` or use it as an async

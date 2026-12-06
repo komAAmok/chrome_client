@@ -432,6 +432,11 @@ class UploadFailureCleanupTests(Base):
             for _ in range(self.UPLOAD_ITERATIONS):
                 with self.assertRaises(OSError):
                     session.post(self.base + "status/500", data=body())
+                # The server's handler thread closes its accepted socket just
+                # after replying. Counting immediately sampled that transient
+                # socket as "growth" (3-4 descriptors) even with no leaked
+                # Core request; settle one handler turn before measuring.
+                time.sleep(0.01)
                 counts.append(self._open_fds())
             self.assert_no_descriptor_growth(counts, "sync upload")
 
@@ -456,6 +461,9 @@ class UploadFailureCleanupTests(Base):
                 for _ in range(self.UPLOAD_ITERATIONS):
                     with self.assertRaises(OSError):
                         await session.post(self.base + "status/500", data=body())
+                    # Same reason as the sync loop: let the server close its
+                    # accepted socket before sampling /proc/self/fd.
+                    await asyncio.sleep(0.01)
                     counts.append(self._open_fds())
                 self.assert_no_descriptor_growth(counts, "async upload")
 

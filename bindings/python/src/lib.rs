@@ -596,6 +596,20 @@ impl PyRequest {
         http_version_name(self.inner.negotiated_protocol()?)
     }
 
+    /// Read-side queue measurements: (queued, peak, pauses, paused).
+    ///
+    /// The values are monotonic for peak/pauses, so a binding can read this
+    /// after the body has drained and still report what the queue did.
+    fn buffer_stats(&self) -> (usize, usize, u64, bool) {
+        let stats = self.inner.buffer_stats();
+        (
+            stats.queued_bytes,
+            stats.peak_bytes,
+            stats.pause_count,
+            stats.paused,
+        )
+    }
+
     fn resume_read(&self) -> PyResult<()> {
         self.inner.resume_read().map_err(native_error)
     }

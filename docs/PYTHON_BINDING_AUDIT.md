@@ -274,9 +274,9 @@ readelf -Ws target/release/libchrome_client_native.so | grep PyInit
 readelf -Ws bindings/python36/target/release/libchrome_client_native36.so | grep PyInit
 ```
 
-当前结果：103 个测试通过、1 个跳过（跳过项仅在未设置 `MINICRONET_WS_URL` /
-`MINICRONET_WSS_URL` 时发生）。发布前仍需在真实 Python 3.6、3.13（含 3.13t）以及
-各目标平台 wheel 上重复同一矩阵。
+当前结果（2026-12-06，Linux x86_64 / Python 3.12）：738 个测试通过、0 skip；
+WebSocket 数据帧已由本地 `ws://` 与 `wss://` echo 覆盖，不再依赖外部端点。
+发布前仍需在真实 Python 3.6、3.13（含 3.13t）以及各目标平台 wheel 上重复同一矩阵。
 
 ## 已知的 Core 侧限制（需要 ABI/Core 改动，本轮未修）
 

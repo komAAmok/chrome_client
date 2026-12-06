@@ -302,7 +302,7 @@ macos 8,270,000），注释里的推算过程与产物数字同步改。
 | fail-closed | 非法 source url / 跨域 domain | 都返回 `MN_ERROR_INVALID_ARGUMENT` |
 | Python 绑定 | 七个测试模块 | 349 用例通过 |
 | python36 产物 | `tools/audit-python36-artifact.py` | abi 9，能发一个真实请求 |
-| profile 探针 | `tools/audit-profile-probes.sh` | 特性边界 + 隔离通过（state isolation 需 HTTP_BASE，标为 SKIPPED 并写明原因） |
+| profile 探针 | `tools/audit-profile-probes.sh` | 特性边界 + 隔离通过；state isolation 的本地 HTTP/HTTPS harness 已补并自测，完整 probe 仍需 Chromium 树构建 |
 
 ### 1.13b 第二轮推进：两项关闭、三项如实定位
 
@@ -738,10 +738,11 @@ stream=True -> reason='Custom Reason'   x-dup=['one','two']   body=b'hello'
 | 第 10 项 hop-by-hop 头 | **已在前一版完成** | 六字段整组拒绝 |
 | B4 绑定层删补偿 | **完成** | 镜像 / generation / one-shot 全部删除，见 1.13c |
 
-已知失败（不在本轮范围内）：`test_compat.test_process_pool` 在**未改动的 HEAD 上同样失败**
-——`multiprocessing` 的资源追踪器在 194 个测试同进程运行时 `BrokenPipeError`。用 `git stash`
-在干净树上复现了同一失败，而该模块单独跑、整个 `ConcurrencyTests` 单独跑都通过。
-按 AGENTS §12 记为已知失败，不 skip、不隐藏。
+历史失败记录（2026-12-06 已确认不再复现）：`test_compat.test_process_pool` 曾在 194 个
+测试同进程运行时出现 `multiprocessing` 资源追踪器 `BrokenPipeError`。根因是运行器给
+`spawn` 子进程传了缺 `PATH`/`HOME` 的环境；`docs/NEXT_STEPS.md` 的复现实验已把空环境与
+完整环境对照清楚。2026-12-06 云端全量 `738 tests, OK`（0 skipped）未复现，`test_process_pool`
+单独运行也通过，因此不再作为未修复项。
 
 `mn_engine_cookies_delete` 的 `removed` 是**同步真值**：谓词同步执行
 （`cookie_monster.cc:951-993`），在里面计数即可，不必等那个会自锁的完成回调。

@@ -1,0 +1,103 @@
+{
+  "groups": [
+    {
+      "concurrency": 4,
+      "cpu_ms_per_mib_median": 8.986,
+      "latency_p50_ms_median": 197.155,
+      "latency_p99_ms_median": 200.206,
+      "mode": "nonstream",
+      "ok_all": true,
+      "rss_growth_kib_median": 68412,
+      "rss_growth_mib_median": 66.8,
+      "rss_peak_kib_median": 94376,
+      "samples": [
+        66812,
+        68412,
+        68544
+      ]
+    },
+    {
+      "concurrency": 8,
+      "cpu_ms_per_mib_median": 8.478,
+      "latency_p50_ms_median": 577.004,
+      "latency_p99_ms_median": 600.2,
+      "mode": "nonstream",
+      "ok_all": true,
+      "rss_growth_kib_median": 125712,
+      "rss_growth_mib_median": 122.8,
+      "rss_peak_kib_median": 151760,
+      "samples": [
+        99768,
+        125712,
+        129472
+      ]
+    },
+    {
+      "concurrency": 16,
+      "cpu_ms_per_mib_median": 6.068,
+      "latency_p50_ms_median": 578.793,
+      "latency_p99_ms_median": 789.43,
+      "mode": "nonstream",
+      "ok_all": true,
+      "rss_growth_kib_median": 163468,
+      "rss_growth_mib_median": 159.6,
+      "rss_peak_kib_median": 189432,
+      "samples": [
+        150680,
+        163468,
+        189140
+      ]
+    },
+    {
+      "concurrency": 4,
+      "cpu_ms_per_mib_median": 7.134,
+      "latency_p50_ms_median": 156.526,
+      "latency_p99_ms_median": 167.921,
+      "mode": "stream",
+      "ok_all": true,
+      "rss_growth_kib_median": 44884,
+      "rss_growth_mib_median": 43.8,
+      "rss_peak_kib_median": 70840,
+      "samples": [
+        44016,
+        44884,
+        46248
+      ]
+    },
+    {
+      "concurrency": 8,
+      "cpu_ms_per_mib_median": 6.701,
+      "latency_p50_ms_median": 530.193,
+      "latency_p99_ms_median": 543.912,
+      "mode": "stream",
+      "ok_all": true,
+      "rss_growth_kib_median": 70440,
+      "rss_growth_mib_median": 68.8,
+      "rss_peak_kib_median": 96536,
+      "samples": [
+        65612,
+        70440,
+        71792
+      ]
+    },
+    {
+      "concurrency": 16,
+      "cpu_ms_per_mib_median": 5.64,
+      "latency_p50_ms_median": 765.513,
+      "latency_p99_ms_median": 805.678,
+      "mode": "stream",
+      "ok_all": true,
+      "rss_growth_kib_median": 97912,
+      "rss_growth_mib_median": 95.6,
+      "rss_peak_kib_median": 123768,
+      "samples": [
+        87836,
+        97912,
+        103164
+      ]
+    }
+  ],
+  "runs_per_cell": 3,
+  "size": 8388608,
+  "source": "tools/memory-baseline.py"
+}

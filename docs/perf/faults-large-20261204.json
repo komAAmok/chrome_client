@@ -1,0 +1,157 @@
+{
+  "cells": [],
+  "cpu_count": 2,
+  "faults": [
+    {
+      "deadline_s": 1.0,
+      "fd_after": 18,
+      "fd_before": 7,
+      "fd_growth": 11,
+      "hangs": 5,
+      "kind": "stall-timeout",
+      "latency": {
+        "count": 5,
+        "max_ms": 1014.425,
+        "mean_ms": 1005.841,
+        "min_ms": 1003.175,
+        "p50_ms": 1004.051,
+        "p90_ms": 1014.425,
+        "p999_ms": 1014.425,
+        "p99_ms": 1014.425,
+        "stdev_ms": 4.311
+      },
+      "outcomes": {
+        "Timeout": 5
+      },
+      "repeats": 5,
+      "url": "http://127.0.0.1:45675/stall?ms=30000"
+    },
+    {
+      "deadline_s": 1.0,
+      "fd_after": 18,
+      "fd_before": 18,
+      "fd_growth": 0,
+      "hangs": 0,
+      "kind": "reset",
+      "latency": {
+        "count": 5,
+        "max_ms": 7.749,
+        "mean_ms": 2.483,
+        "min_ms": 0.86,
+        "p50_ms": 1.046,
+        "p90_ms": 7.749,
+        "p999_ms": 7.749,
+        "p99_ms": 7.749,
+        "stdev_ms": 2.65
+      },
+      "outcomes": {
+        "ConnectionError": 5
+      },
+      "repeats": 5,
+      "url": "http://127.0.0.1:45675/reset"
+    },
+    {
+      "deadline_s": 1.0,
+      "fd_after": 18,
+      "fd_before": 18,
+      "fd_growth": 0,
+      "hangs": 0,
+      "kind": "truncated-body",
+      "latency": {
+        "count": 5,
+        "max_ms": 5.627,
+        "mean_ms": 2.077,
+        "min_ms": 1.07,
+        "p50_ms": 1.198,
+        "p90_ms": 5.627,
+        "p999_ms": 5.627,
+        "p99_ms": 5.627,
+        "stdev_ms": 1.777
+      },
+      "outcomes": {
+        "IncompleteRead": 5
+      },
+      "repeats": 5,
+      "url": "http://127.0.0.1:45675/truncate?size=1024"
+    },
+    {
+      "deadline_s": 1.0,
+      "fd_after": 18,
+      "fd_before": 18,
+      "fd_growth": 0,
+      "hangs": 0,
+      "kind": "refused-port",
+      "latency": {
+        "count": 5,
+        "max_ms": 4.859,
+        "mean_ms": 1.4,
+        "min_ms": 0.459,
+        "p50_ms": 0.517,
+        "p90_ms": 4.859,
+        "p999_ms": 4.859,
+        "p99_ms": 4.859,
+        "stdev_ms": 1.731
+      },
+      "outcomes": {
+        "ConnectionError": 5
+      },
+      "repeats": 5,
+      "url": "http://127.0.0.1:65000/"
+    },
+    {
+      "deadline_s": 1.0,
+      "fd_after": 19,
+      "fd_before": 18,
+      "fd_growth": 1,
+      "hangs": 0,
+      "kind": "status-503",
+      "latency": {
+        "count": 5,
+        "max_ms": 5.243,
+        "mean_ms": 1.642,
+        "min_ms": 0.624,
+        "p50_ms": 0.738,
+        "p90_ms": 5.243,
+        "p999_ms": 5.243,
+        "p99_ms": 5.243,
+        "stdev_ms": 1.803
+      },
+      "outcomes": {
+        "HTTP 503": 5
+      },
+      "repeats": 5,
+      "url": "http://127.0.0.1:45675/status?code=503"
+    },
+    {
+      "deadline_s": 1.0,
+      "fd_after": 20,
+      "fd_before": 19,
+      "fd_growth": 1,
+      "hangs": 0,
+      "kind": "redirect-loop",
+      "latency": {
+        "count": 5,
+        "max_ms": 11.863,
+        "mean_ms": 7.604,
+        "min_ms": 6.246,
+        "p50_ms": 6.72,
+        "p90_ms": 11.863,
+        "p999_ms": 11.863,
+        "p99_ms": 11.863,
+        "stdev_ms": 2.146
+      },
+      "outcomes": {
+        "TooManyRedirects": 5
+      },
+      "repeats": 5,
+      "url": "http://127.0.0.1:45675/redirect?n=50"
+    }
+  ],
+  "fixture": "http://127.0.0.1:45675",
+  "ladder": [
+    1
+  ],
+  "native_module": "chrome_client",
+  "python": "3.12.11",
+  "single_url": false
+}

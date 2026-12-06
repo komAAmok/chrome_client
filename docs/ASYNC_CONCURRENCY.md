@@ -4,6 +4,11 @@
 两者共用同一条 Chromium 网络线程（`MiniCronetNet`），但等待方式完全不同：同步是
 调用线程阻塞在 Rust `Condvar` 上，异步是把回调排进 asyncio 的事件循环。
 
+2026-12-04 起，两者在租约选定之后共用私有 `_RequestExecution`：Cookie 解析、
+租约 rebind、per-request 证书、Core 请求构造、错误映射、`_finalize()` 和
+one-shot retire 走同一段代码；等待、取消、`_AsyncState`、body reader 和
+`max_clients` 闸门仍各自保留。这个边界不改变本文的唤醒与背压结论。
+
 2026-11-27 的 facade 层审计（头块构造、环境扫描、profile 头记忆化、异步响应字段）见
 [PERF_AUDIT_0.2.20.md](PERF_AUDIT_0.2.20.md)；那份记录同时给出独立进程 fixture 的对照数据，
 说明本文的历史绝对数为何偏低。
@@ -30,8 +35,11 @@ Core 网络线程 MiniCronetNet
 | 项 | 值 | 含义 |
 | --- | --- | --- |
 | `ASYNC_POLL_BATCH` | 64 | 每次唤醒最多取 64 个事件，打满则立刻重新排队 |
-| `STREAM_BUFFER_LIMIT` | 1 MiB | 异步流式 body 的 Python 侧缓冲上限，超过即停止 `poll_events`；Rust 侧另有一层 1 MiB 的 `BODY_BUFFER_LIMIT`，两层合计每条停滞流 2 MiB |
-| `max_clients` | 可选 | `asyncio.Semaphore`。**配额覆盖到哪一步取决于 `stream`**：`stream=True` 在响应头放行，`stream=False` 一直占到 body 收完（`sessions.py:4939-4950` 的 `gate.release()` 在 `_perform` 返回之后）。见 `test_max_clients_gate.py` |
+| `STREAM_BUFFER_LIMIT` | 1 MiB | 异步流式 body 的 Python 侧**水位**，不是硬上限：`notify()` 达到水位就停止 `poll_events`；距离水位不足一个批次时按 `STREAM_POLL_CHUNK_BUDGET` 收窄批次，但仍可能因当前 chunk 越界。2026-12-05 修复后 64 KiB 块实测 Python 峰值 1,179,648 B（1.125 MiB），Rust 侧 `BODY_BUFFER_LIMIT` 峰值 1,114,112 B；不能把两层相加当成每条流的严格上界 |
+| `BODY_BUFFER_LIMIT` | 1 MiB | Rust 队列的暂停水位；暂停判定在 Rust 层，队列已经加入当前 chunk 后才检查，因此允许一个 chunk 的超出 |
+| `max_clients` | 可选 | `asyncio.Semaphore`。**配额覆盖到哪一步取决于 `stream`**：`stream=True` 在响应头放行，`stream=False` 一直占到 body 收完（`sessions.py` 的 `gate.release()` 在 `_perform` 返回之后）。见 `test_max_clients_gate.py` |
+| `max_active_streams` | 可选 | 独立于 `max_clients` 的流式 body 预算，从准入持有到 EOF/`aclose()`/取消；只影响 `stream=True`。见 `test_stream_active_budget.py` |
+| 固定 worker + 有界 `Queue` | 调用方 | 不是库参数；把 Task 创建也纳入背压。16 workers + queue 32 的 wait/reject、排队取消、下一批可用、许可与 inflight 归零见 `test_stream_queue_contract.py` |
 
 **没有自带事件循环，也没有内部线程池**：协程跑在调用方给的 loop 上，网络 IO 在
 Chromium 的网络线程上。所以「线程池调度饥饿」在这个库里同样没有对应结构。
@@ -89,6 +97,12 @@ N 个协程的前缀会串行叠加成一次长时间的「循环停摆」。
 
 - 结论：**不成立**。`STREAM_BUFFER_LIMIT = 1 MiB` 生效：超过上限时 `notify()` 直接
   返回并置 `throttled`，Core 停止读取；消费者追上后恢复。
+
+  这条结论只针对**单流**。每流上限会相加：128 条停滞流仍可各占一份，所以还需要
+  `max_active_streams` 控制体相同时的流数量；实测把 128 个慢消费者从 128 条压到 16
+  条（HTTP/2 单连接复用下无 gate 峰值 98–101，gate16/32 分别为 16/32，128/128 body
+  完整；`max_clients` 仍然只覆盖到响应头）
+  条，峰值 RSS 从约 120 MiB 降到约 54 MiB（`test_stream_active_budget.py` 锁行为）。
 
 ### H4 协程/线程池调度饥饿、任务队列无界 —— **部分成立**
 
@@ -210,11 +224,22 @@ N 个协程的前缀会串行叠加成一次长时间的「循环停摆」。
 | 方向 | 实测依据 | 建议 |
 | --- | --- | --- |
 | **分批提交**（有界提交队列） | 512 请求：一次 gather 停摆 308 ms；每批 64 → 59 ms；每批 16 → 13 ms | 用 `asyncio.Queue(maxsize=N)` 或分批 `gather`，把「创建协程」也纳入背压 |
-| **背压与限流** | `max_clients` 只覆盖到响应头（`test_max_clients_gate.py`）；`STREAM_BUFFER_LIMIT` 1 MiB 生效 | 需要端到端限流时用 `max_clients` + 分批；流式消费者不要停在循环里等 |
+| **背压与限流** | `max_clients` 只覆盖到响应头（`test_max_clients_gate.py`）；`max_active_streams` 覆盖到 body 关闭（`test_stream_active_budget.py`）；`STREAM_BUFFER_LIMIT` 1 MiB 生效 | 流式 body 用 `max_active_streams`；提交侧仍需固定 worker/有界队列，库的 `max_clients` 管不了 `gather()` 的 Task 创建 |
 | **超时与取消传播** | task 不泄漏；socket 由 TCP 半关闭持有 | 一定要设 `timeout`；取消后若对端迟迟不应答，fd 会滞留，需在调用方限流 |
 | **回调拆分到独立调度器** | 前缀 73% 在 `prepare_request` | 目前无「把前缀挪到线程池」的接口；可行的做法是调用方用 `asyncio.to_thread` 包整个 `session.get`（会牺牲连接复用收益，需实测权衡） |
 | **批处理与去重** | 本库无批量 API | 批量应在服务端做，或上 HTTP/2 多路复用 |
 | **连接复用与多路复用** | 每 host 6 条 HTTP/1.1 是硬顶（同步侧实测） | 需要更高单 host 并发：HTTP/2；多目标：多 host 天然并行 |
+
+`max_pending` 有意没有做成库参数：在 `asyncio.Semaphore` 上再加一层等待门，只是让
+调用已经创建的 Task 多排一次队，`asyncio.gather()` 仍然能先把 128 个 Task 全部创建
+出来；它既不能像拒绝策略那样省掉 Task，也不能替代调用方的队列。严格有界提交应由
+调用方用固定数量 worker + `asyncio.Queue(maxsize=N)` 完成；应用层原型已验证
+16 个活跃流 + 32 个等待可以共存（`queue_wait` 128 提交、0 拒绝、128 完成；`queue_reject`
+32 提交、96 拒绝、32 完成）。同一形状现在有回归测试：`test_stream_queue_contract.py`
+用 16 workers + queue 32 跑 128 个慢流，分别验证 wait 全完成、reject 与网络错误分离、
+排队中取消不占槽，以及两批之后仍能继续。实测 wait 为 128/128 完成、排队 p50/p95
+约 0.82/0.84 s、网络阶段约 0.41 s、墙钟 3.28 s；reject 为 32 接受/96 显式拒绝、墙钟
+0.81 s；两组服务端活跃峰值均为 16。
 
 ### 关于「同步→异步」的边界
 
@@ -406,6 +431,56 @@ stdev 143/160），因为 cookie 解析本身仍是 `cookielib` 的成本。
 `mirror=True`，`response.cookies` 输出不变——说明这一侧的跳过是行为中性的。
 
 ---
+
+## 5.7 唤醒批量 A/B（2026-12-04）
+
+同一二进制、两个独立进程，只切 `CHROME_CLIENT_WAKEUP_BATCH=0/1`；服务端为
+`tools/perf_harness.py` 的 fast fixture（1 KiB），256 并发。2048 请求各跑 5 次，
+取中位数：
+
+| 指标 | batch=0（逐请求） | batch=1（批量） |
+| --- | ---: | ---: |
+| QPS | 1,101（1,035–1,166） | 1,386（1,374–1,439） |
+| 请求 p99 | 1,589 ms（1,483–1,686） | 1,197 ms（1,156–1,205） |
+| loop lag p99 | 14.49 ms（6.76–21.53） | 44.39 ms（31.48–50.02） |
+| loop lag max | 约 294 ms | 约 332 ms |
+| 跨线程唤醒/请求 | 2.915（即 notify 次数） | 0.53（batch 次数） |
+| 每批 token | — | 4.95 |
+| CPU/请求 | 0.732 ms | 0.684 ms |
+
+4096 请求的单次对照更能看出饱和后的边界：batch=0 为 2,274 QPS、请求 p99
+1,301 ms、loop p99 18.76 ms；batch=1 为 2,263 QPS、p99 1,353 ms、loop p99
+42.96 ms。批处理把跨线程唤醒从 2.95/请求降到 0.46/请求（每批 6.0 token），
+但 4096 并发下没有再换来吞吐或尾延迟，反而把 loop 的 p99 拉高。
+
+结论：批量唤醒在 2048 及以下减少约 5.5 倍跨线程唤醒，并改善请求 p99；代价是
+一次投递处理更多请求，loop lag 的 p99 从约 14 ms 升到约 44 ms。它是吞吐/唤醒
+的折中，不是严格低延迟的默认；需要低 loop lag 时用
+`CHROME_CLIENT_WAKEUP_BATCH=0`。流式响应仍保留逐请求唤醒，批处理不进入
+streaming body 的暂停路径（代码里 `start_async(..., not stream)` 的选择）。
+
+## 5.8 Python/Rust 两层缓冲的实测（2026-12-04）
+
+`_AsyncState.buffer_stats` 和 `PyRequest.buffer_stats()` 现在分别记录 Python
+deque 与 Rust 队列的峰值、暂停次数；这些是私有诊断字段，不是公开 API。
+8 MiB 慢流（128×64 KiB，消费者每块睡 2 ms）实测：
+
+| 指标 | `take_body_buffers=False` | `take_body_buffers=True` |
+| --- | ---: | ---: |
+| Python 峰值 | 1,179,648 B（1.125 MiB） | 1,179,648 B（1.125 MiB） |
+| Python 暂停次数 | 46 | 44 |
+| Rust 峰值 | 1,114,112 B（1.06 MiB） | 1,114,112 B（1.06 MiB） |
+| Rust 暂停次数 | 24 | 24 |
+| 结束后 `native_paused` | False | False |
+
+2026-12-05 的动态批次修复后，Python 侧不再在一个 poll batch 内整批越过 1 MiB：
+距离水位不足一个批次时 `notify()` 按 `STREAM_POLL_CHUNK_BUDGET` 缩小批次，必要时
+逐事件重排。它仍是**水位**而不是硬上限（当前 chunk 本身可以越界），所以旧文档里
+「两层合计 2 MiB」的说法仍不成立，只是 Python 峰值从约 2.0 MiB 降到了 1.125 MiB。
+`python_pauses` 是 Python 水位第一次进入 throttled 的次数，`native_pauses` 是
+Rust `read_paused` 的 false→true 次数，计数口径不同，不能相加或互相校准。回归
+`test_stream_buffer_stats.py` 固定峰值不低于 1 MiB、Python 峰值不超过
+1 MiB + 4 个 64 KiB chunk、两边暂停至少一次、Rust 峰值不超过 1 MiB+一个 64 KiB chunk。
 
 ## 6. 结论
 

@@ -23,6 +23,21 @@ jobs:
       - run: python3 tools/audit-abi-layout.py
       - run: tools/audit-readme.sh
       - run: tools/audit-pypi-metadata.sh
+      # The ERR_* names in exceptions.py tell a caller what a proxy or TLS
+      # failure actually was. The table used to drift because this audit
+      # required a full Chromium checkout and no workflow had one. Fetch only
+      # the pinned header from Chromium's GitHub mirror; a mismatch between the
+      # table and CHROMIUM_REVISION now fails here, not only on a developer box.
+      - name: Verify net error names against the pinned Chromium header
+        run: |
+          set -Eeuo pipefail
+          rev=$(tr -d '[:space:]' < CHROMIUM_REVISION)
+          mkdir -p /tmp/chromium-header/net/base
+          curl -fsSL --retry 3 --max-time 60 \
+            "https://raw.githubusercontent.com/chromium/chromium/${rev}/net/base/net_error_list.h" \
+            -o /tmp/chromium-header/net/base/net_error_list.h
+          CHROMIUM_SRC=/tmp/chromium-header python3 tools/audit-net-error-names.py
+
       # The .pyi stubs are hand-written, so this asserts every runtime
       # signature, default, docstring and facade re-export still matches
       # them. Pure stdlib, no Core needed.
@@ -113,15 +128,6 @@ jobs:
       # captures) needs a live fingerprint endpoint, so it runs where the
       # Core can actually connect.
       - run: python3 tools/audit-profile-addition.py --levels 1,2 --profile chrome_157
-      # The ERR_* names in exceptions.py tell a caller what a proxy or TLS
-      # failure actually was. They had drifted badly (eight codes carried a
-      # different error's name and the codes a proxy failure produces were
-      # missing), so this needs a Chromium checkout and therefore cannot run
-      # here. There is no Chromium-tree job in this workflow, so today it only
-      # runs on a developer machine that has CHROMIUM_SRC -- see
-      # docs/NEXT_STEPS.md, "待办：net error 名称审计没有 CI 入口". The
-      # checkout-free half lives in test_compat.NetErrorTableShapeTests, which
-      # the python-regression job does run.
       # The manifests are the provenance record the loader reads, so a manifest
       # that pins a different Chromium revision than CHROMIUM_REVISION would
       # describe a Core this repository never built.

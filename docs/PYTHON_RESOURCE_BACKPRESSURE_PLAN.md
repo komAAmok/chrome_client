@@ -133,7 +133,8 @@ resume_requested）吸收「resume 比 pause 先到」的交错，否则那次 r
 WebSocket 已有消费者驱动的背压：`pending_data_` 计数配合 `HasPendingDataFrames()`
 让 channel 在还有未消费帧时暂停读取，`ResumeReading()` 在消费完后恢复，同一时刻
 最多一条消息在飞行。它无需新增 ABI 符号（不像 HTTP 需要显式 `mn_request_resume_read`），
-本轮保持现状；端到端验证需 WS/WSS 环境，留待后续补本地测试服务器。
+本轮保持现状；端到端验证已由 `test_stability.WebSocketEchoServer` 提供本地
+`ws://` 与 `wss://` echo，覆盖同步/异步数据帧，不再需要外部端点。
 
 实施要求：
 

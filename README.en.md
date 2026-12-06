@@ -437,12 +437,19 @@ with open("big.bin", "rb") as handle:
 ```
 
 Exceeding `max_response_bytes` cancels the request and raises
-`ResponseTooLarge`. The body queue has two ceilings: 1 MiB on the Rust side
-(`BODY_BUFFER_LIMIT` in `crates/minicronet/src/request.rs`), where the ceiling answers
+`ResponseTooLarge`. The body queue has two watermarks: 1 MiB on the Rust side
+(`BODY_BUFFER_LIMIT` in `crates/minicronet/src/request.rs`), where the watermark answers
 `MN_READ_PAUSE` (ABI v11) so the Core stops reading the socket and `resume_read` is
-issued **only** when the consumer takes data; the async path adds 1 MiB of Python-side
-buffer (`STREAM_BUFFER_LIMIT`) and stops `poll_events` there. A stalled synchronous
-stream therefore holds 1 MiB of queue and an asynchronous one 2 MiB.
+issued **only** when the consumer takes data; the async path adds a 1 MiB Python-side
+watermark (`STREAM_BUFFER_LIMIT`) and stops `poll_events` there; when the remaining
+headroom is less than one poll batch it narrows the batch to
+`STREAM_POLL_CHUNK_BUDGET` (64 KiB). These are watermarks, not additive hard limits:
+the current chunk can still overshoot, and Rust checks the pause after adding it.
+Measured on an 8 MiB slow stream with 64 KiB chunks, Python peaked at 1,179,648 B
+(1.125 MiB) and Rust at 1,114,112 B (1.06 MiB); a stalled synchronous stream holds
+about 1 MiB, an asynchronous one about 1 MiB of Rust queue plus up to about
+1.125 MiB in Python for this fixture -- not a strict 2 MiB cap. See
+`docs/PERF_TEST_AND_LEAK.md` section 5.6 and `docs/ASYNC_CONCURRENCY.md` section 5.8.
 
 **`files=` and `data=<file object>` are not interchangeable, and here is why the first
 cannot stream.** Their upstream framing differs -- measured with
@@ -503,6 +510,12 @@ asyncio.run(main())
 `max_clients` bounds **admitted requests**. With `stream=False` it covers the whole
 response; with `stream=True` it covers only up to the headers, and the body is
 read outside the gate (see [the compatibility boundary](https://github.com/komAAmok/chrome_client/blob/main/docs/COMPATIBILITY_BOUNDARY.md)).
+If a caller may leave many streaming bodies unread at once, use
+`AsyncSession(max_active_streams=N)` for a separate body-lifetime budget; it is
+held from admission through EOF/`aclose()`/cancellation and does not change the
+existing `max_clients` semantics. It bounds active bodies only; it does not stop
+`asyncio.gather()` from creating the tasks first. Use a fixed worker pool with a
+bounded queue on the submission side.
 Use `spawn` or `forkserver` for process pools: once an Engine exists the process is
 multi-threaded with Chromium threads holding locks, so `fork()` can deadlock the
 child before it runs any Python.

@@ -35,6 +35,26 @@ NINJA=$CHROMIUM_SRC/third_party/ninja/ninja
 
 die() { printf "audit-profile-probes: %s\n" "$*" >&2; exit 1; }
 
+PYTHON=${PYTHON:-python3}
+HARNESS_PID=""
+HARNESS_DIR=""
+HARNESS_LOG=""
+cleanup() {
+  local status=$?
+  if [[ -n $HARNESS_PID ]]; then
+    kill -TERM "$HARNESS_PID" 2>/dev/null || true
+    wait "$HARNESS_PID" 2>/dev/null || true
+  fi
+  if [[ $status -ne 0 && -n $HARNESS_LOG && -f $HARNESS_LOG ]]; then
+    printf "profile state harness log (%s):\n" "$HARNESS_LOG" >&2
+    tail -40 "$HARNESS_LOG" >&2 || true
+  fi
+  if [[ $status -eq 0 && -n $HARNESS_DIR ]]; then
+    rm -rf "$HARNESS_DIR"
+  fi
+}
+trap cleanup EXIT
+
 [[ -d "$CHROMIUM_SRC/net" ]] || die "no Chromium checkout at $CHROMIUM_SRC; set CHROMIUM_SRC"
 [[ -x "$GN" ]] || die "missing $GN"
 [[ -x "$NINJA" ]] || die "missing $NINJA"
@@ -77,22 +97,43 @@ for probe in profile_feature_probe profile_isolation_probe; do
   LD_LIBRARY_PATH="$OUT_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$OUT_DIR/$probe"
 done
 
-# profile_state_isolation_probe is the one probe that cannot run on its own: it
-# drives /cache, /etag, /cookie-redirect, /connection/* and /tls-close/* against a
-# purpose-built HTTP and HTTPS harness, asserting cache, cookie, connection and
-# TLS-session isolation between two engines. That harness is not part of this
-# repository, so the probe is a documented long-term skip rather than a silent
-# one: pass HTTP_BASE and HTTPS_BASE pointing at the harness to run it.
+# profile_state_isolation_probe drives /cache, /etag, /cookie-redirect,
+# /connection/*, /tls-close/* and /alt-svc* against a purpose-built HTTP and
+# HTTPS harness, asserting cache, cookie, connection, TLS-session and Alt-Svc
+# isolation between two engines.  The harness is part of this repository and is
+# started automatically when HTTP_BASE/HTTPS_BASE are not supplied.  An external
+# pair can still be used for a deployment-specific fixture.
+state_args=()
 if [[ -n ${HTTP_BASE:-} && -n ${HTTPS_BASE:-} ]]; then
-  printf "== profile_state_isolation_probe\n"
-  LD_LIBRARY_PATH="$OUT_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-    "$OUT_DIR/profile_state_isolation_probe" "$HTTP_BASE" "$HTTPS_BASE"
-  state_note="state isolation"
+  state_note="state isolation (external harness)"
+elif [[ -z ${HTTP_BASE:-} && -z ${HTTPS_BASE:-} ]]; then
+  command -v "$PYTHON" >/dev/null 2>&1 || die "missing Python interpreter: $PYTHON"
+  HARNESS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/profile-state-harness.XXXXXX")
+  HARNESS_LOG="$HARNESS_DIR/harness.log"
+  READY="$HARNESS_DIR/ready.json"
+  "$PYTHON" "$ROOT_DIR/tools/profile_state_harness.py" \
+    --ready-file "$READY" --log-file "$HARNESS_LOG" &
+  HARNESS_PID=$!
+  for _ in $(seq 1 100); do
+    [[ -s $READY ]] && break
+    if ! kill -0 "$HARNESS_PID" 2>/dev/null; then
+      die "profile state harness exited before it was ready"
+    fi
+    sleep 0.1
+  done
+  [[ -s $READY ]] || die "profile state harness did not become ready"
+  read -r HTTP_BASE HTTPS_BASE < <(
+    "$PYTHON" -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["http_base"], d["https_base"])' "$READY"
+  )
+  state_args+=(--insecure-tls)
+  state_note="state isolation (auto harness)"
 else
-  printf "SKIP profile_state_isolation_probe: needs HTTP_BASE and HTTPS_BASE\n"
-  printf "     the cache/cookie/connection/TLS-session harness is not part of\n"
-  printf "     this repository; see docs/NEXT_STEPS.md\n"
-  state_note="state isolation SKIPPED (no HTTP_BASE/HTTPS_BASE)"
+  die "set both HTTP_BASE and HTTPS_BASE, or neither for the built-in harness"
 fi
+
+printf "== profile_state_isolation_probe\n"
+LD_LIBRARY_PATH="$OUT_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+  "$OUT_DIR/profile_state_isolation_probe" "$HTTP_BASE" "$HTTPS_BASE" \
+  "${state_args[@]}"
 
 printf "profile probes passed: feature boundaries, profile isolation; %s\n" "$state_note"

@@ -114,6 +114,8 @@ SURFACE = {
     "strip_authorization": "REQUEST",
     "take_body_buffers": "REQUEST",
     "max_clients": "REQUEST",
+    # Body-lifetime stream budget, resolved by the asyncio facade; no ABI field.
+    "max_active_streams": "REQUEST",
     # ---- facade only: containers, hooks, auth, environment
     "headers": "FACADE",
     "cookies": "FACADE",

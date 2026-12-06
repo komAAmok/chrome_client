@@ -1,0 +1,12 @@
+cancelled 256 stalled requests
+tasks: 1 -> 1   fds: 10 -> 270
+
+reading this: the TASK count must not grow -- a climbing task count means
+cancel() never reached the native request. The FD count is expected to grow
+by one per cancelled request while the peer is still holding its end open:
+measured with /stall (a peer that never answers) the client socket sits in
+FIN-WAIT-2/CLOSE-WAIT until the peer responds or TCP gives up. With a peer
+that answers at 400 ms and a 50 ms deadline, the count returned to baseline
+after the peer replied. So the fd growth here is TCP half-close, not a leak;
+it becomes a real limit only if cancels outpace the peer. See
+docs/ASYNC_CONCURRENCY.md section 4.
