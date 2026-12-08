@@ -69,7 +69,7 @@ from .impersonate import (
 )
 from .models import AsyncResponse, PreparedRequest, Request, Response
 from .structures import Headers
-from .websockets import AsyncWebSocket, WebSocket
+from .websockets import AsyncWebSocket, AsyncWebSocketConnector, WebSocket
 
 #: Events drained from the Core per event-loop wakeup.
 ASYNC_POLL_BATCH: int
@@ -3181,7 +3181,7 @@ class AsyncSession(BaseSession):
         """
         ...
 
-    async def websocket(
+    def websocket(
         self,
         url: str,
         origin: str = "",
@@ -3192,8 +3192,15 @@ class AsyncSession(BaseSession):
         impersonate: Optional[Impersonate] = None,
         protocols: Optional[Sequence[str]] = None,
         verify: Optional[Verify] = None,
-    ) -> AsyncWebSocket:
-        """Opens a WebSocket and awaits the handshake.
+        max_queue_events: Optional[int] = None,
+        max_queue_bytes: Optional[int] = None,
+    ) -> AsyncWebSocketConnector:
+        """Returns a lazy connector that awaits the handshake on first use.
+
+        Both spellings work::
+
+            socket = await session.websocket("wss://echo.example.com")
+            async with session.websocket("wss://echo.example.com") as socket:
 
         Args:
             url: ``ws://`` or ``wss://`` URL.
@@ -3207,9 +3214,14 @@ class AsyncSession(BaseSession):
             impersonate: Profile override for the handshake.
             protocols: Subprotocols to offer.
             verify: Verification setting for ``wss://``.
+            max_queue_events: Maximum queued events before the socket errors.
+            max_queue_bytes: Maximum queued payload bytes before the socket
+                errors.
 
         Returns:
-            A connected :class:`~chrome_client.AsyncWebSocket`.
+            An :class:`~chrome_client.AsyncWebSocketConnector`. Awaiting it, or
+            entering it, returns the connected
+            :class:`~chrome_client.AsyncWebSocket`.
 
         Raises:
             UnsupportedFeature: A forbidden handshake header was supplied.
@@ -3218,14 +3230,13 @@ class AsyncSession(BaseSession):
 
         Example:
             >>> async with AsyncSession() as session:
-            ...     socket = await session.websocket("wss://echo.example.com")
-            ...     async with socket:
+            ...     async with session.websocket("wss://echo.example.com") as socket:
             ...         await socket.send_json({"op": "ping"})
             ...         print(await socket.recv_json())
         """
         ...
 
-    async def ws_connect(
+    def ws_connect(
         self,
         url: str,
         origin: str = "",
@@ -3236,7 +3247,9 @@ class AsyncSession(BaseSession):
         impersonate: Optional[Impersonate] = None,
         protocols: Optional[Sequence[str]] = None,
         verify: Optional[Verify] = None,
-    ) -> AsyncWebSocket:
+        max_queue_events: Optional[int] = None,
+        max_queue_bytes: Optional[int] = None,
+    ) -> AsyncWebSocketConnector:
         """Alias of :meth:`websocket`, matching curl_cffi's spelling.
 
         Args:
@@ -3249,9 +3262,13 @@ class AsyncSession(BaseSession):
             impersonate: Profile override.
             protocols: Subprotocols to offer.
             verify: Verification setting.
+            max_queue_events: Maximum queued events before the socket errors.
+            max_queue_bytes: Maximum queued payload bytes before the socket
+                errors.
 
         Returns:
-            A connected :class:`~chrome_client.AsyncWebSocket`.
+            An :class:`~chrome_client.AsyncWebSocketConnector`; await it or use
+            it in ``async with`` to obtain the connected socket.
         """
         ...
 

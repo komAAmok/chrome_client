@@ -147,7 +147,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         type(self).seen.append(self.path)
-        body = ("proxied:" + self.path).encode()
+        if self.path.endswith("/echo-cookie"):
+            body = repr(self.headers.get_all("Cookie") or []).encode()
+        else:
+            body = ("proxied:" + self.path).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
         self.send_header("Content-Length", str(len(body)))
@@ -527,6 +530,21 @@ class ProxyTests(Base):
             session.get(self.target, proxy=self.proxy_url, timeout=10)
             self.assertEqual(session.cookies.get_dict(), {"sid": "KEEP"})
             self.assertTrue(any("hello" in path for path in ProxyHandler.seen))
+
+    def test_cookie_edit_after_seeding_reaches_proxies_mapped_engine(self):
+        """A cookie set after the proxy store is seeded must reach its wire.
+
+        The first request builds and seeds the ``proxies=`` engine from the
+        empty jar. The clearance-style cookie is then set by the caller. If the
+        jar write resolves the store from ``self.proxy`` only, it lands on the
+        direct engine and the already-seeded proxy engine never sees it.
+        """
+        with chrome_client.Session(proxies={"http": self.proxy_url}) as session:
+            self.assertEqual(session.get(self.target, timeout=10).status_code, 200)
+            session.cookies.set("sid", "KEEP", domain="proxy-target.test", path="/")
+            echoed = session.get("http://proxy-target.test/echo-cookie",
+                                 timeout=10).text
+        self.assertIn("sid=KEEP", echoed)
 
 
 class RequestsSurfaceTests(Base):
@@ -1539,10 +1557,16 @@ class WebSocketServer(object):
 
     GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
-    def __init__(self, reject=False):
+    def __init__(self, reject=False, close_code=None, close_reason=b"",
+                 select_protocol=None, messages=None, message_delay=0.0):
         self.handshakes = []
         self.received = []
         self._reject = reject
+        self._close_code = close_code
+        self._close_reason = close_reason
+        self._select_protocol = select_protocol
+        self._messages = messages or (b"hello",)
+        self._message_delay = message_delay
         self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._socket.bind(("127.0.0.1", 0))
@@ -1592,11 +1616,24 @@ class WebSocketServer(object):
             key = headers.get("sec-websocket-key", "")
             accept = base64.b64encode(
                 hashlib.sha1((key + self.GUID).encode()).digest()).decode()
-            client.sendall(("HTTP/1.1 101 Switching Protocols\r\n"
-                            "Upgrade: websocket\r\n"
-                            "Connection: Upgrade\r\n"
-                            "Sec-WebSocket-Accept: %s\r\n\r\n" % accept).encode())
-            client.sendall(self._text_frame(b"hello"))
+            response = ("HTTP/1.1 101 Switching Protocols\r\n"
+                        "Upgrade: websocket\r\n"
+                        "Connection: Upgrade\r\n"
+                        "Sec-WebSocket-Accept: %s\r\n" % accept)
+            offered = [name.strip() for name in
+                       headers.get("sec-websocket-protocol", "").split(",")
+                       if name.strip()]
+            if self._select_protocol and self._select_protocol in offered:
+                response += ("Sec-WebSocket-Protocol: %s\r\n"
+                             % self._select_protocol)
+            client.sendall((response + "\r\n").encode())
+            for index, payload in enumerate(self._messages):
+                if index and self._message_delay:
+                    time.sleep(self._message_delay)
+                client.sendall(self._text_frame(payload))
+            if self._close_code is not None:
+                client.sendall(self._close_frame(self._close_code,
+                                                 self._close_reason))
             client.settimeout(3.0)
             try:
                 self.received.append(client.recv(4096))
@@ -1611,6 +1648,20 @@ class WebSocketServer(object):
     @staticmethod
     def _text_frame(payload):
         header = bytearray([0x81])
+        length = len(payload)
+        if length < 126:
+            header.append(length)
+        else:
+            header.append(126)
+            header += struct.pack("!H", length)
+        return bytes(header) + payload
+
+    @staticmethod
+    def _close_frame(code, reason):
+        if isinstance(reason, str):
+            reason = reason.encode("utf-8")
+        payload = struct.pack("!H", code) + reason
+        header = bytearray([0x88])
         length = len(payload)
         if length < 126:
             header.append(length)
@@ -1803,6 +1854,123 @@ class WebSocketTests(unittest.TestCase):
                 with self.assertRaises(chrome_client.WebSocketError) as caught:
                     await session.websocket("ws://127.0.0.1:1/")
                 self.assertIn("ERR_UNSAFE_PORT", str(caught.exception))
+
+        self.run_async(run())
+
+    def test_two_phase_connect(self):
+        """``WebSocket()`` followed by ``connect(url)`` must really connect."""
+        socket_ = chrome_client.WebSocket()
+        self.assertTrue(socket_.closed)
+        self.assertIs(socket_.connect(self.server.url), socket_)
+        self.assertFalse(socket_.closed)
+        try:
+            self.assertEqual(socket_.recv_str(), "hello")
+        finally:
+            socket_.close()
+
+    def test_async_session_websocket_is_async_context_manager(self):
+        """``async with session.websocket(url)`` is the websockets spelling."""
+        async def run():
+            async with chrome_client.AsyncSession(impersonate="chrome_151") as session:
+                async with session.websocket(self.server.url) as socket_:
+                    self.assertEqual(await socket_.recv_str(), "hello")
+
+        self.run_async(run())
+
+    def test_async_websocket_connect_classmethod(self):
+        """``await AsyncWebSocket.connect(url)`` owns and releases its session."""
+        async def run():
+            socket_ = await chrome_client.AsyncWebSocket.connect(self.server.url)
+            try:
+                async with socket_:
+                    self.assertEqual(await socket_.recv_str(), "hello")
+                self.assertIsNone(socket_._owned_session)
+            finally:
+                await socket_.close()
+
+        self.run_async(run())
+
+    def test_async_websocket_connect_classmethod_context(self):
+        """``async with AsyncWebSocket.connect(url)`` connects and closes."""
+        async def run():
+            async with chrome_client.AsyncWebSocket.connect(self.server.url) as socket_:
+                self.assertEqual(await socket_.recv_str(), "hello")
+
+        self.run_async(run())
+
+    def test_sync_recv_timeout_is_non_destructive(self):
+        """A read timeout must not close or consume the connection."""
+        socket_ = chrome_client.WebSocket(url=self.server.url)
+        try:
+            self.assertEqual(socket_.recv_str(), "hello")
+            with self.assertRaises(chrome_client.WebSocketTimeout):
+                socket_.recv(timeout=0.1)
+            self.assertFalse(socket_.closed)
+        finally:
+            socket_.close()
+
+    def test_async_queue_limits_are_configurable(self):
+        async def run():
+            async with chrome_client.AsyncSession(impersonate="chrome_151") as session:
+                socket_ = await session.websocket(
+                    self.server.url, max_queue_events=7, max_queue_bytes=1234)
+                try:
+                    self.assertEqual(socket_._max_queue_events, 7)
+                    self.assertEqual(socket_._max_queue_bytes, 1234)
+                    self.assertEqual(await socket_.recv_str(), "hello")
+                finally:
+                    await socket_.close()
+
+        self.run_async(run())
+
+    def test_sync_recv_timeout_preserves_the_next_message(self):
+        server = WebSocketServer(messages=(b"one", b"two"), message_delay=0.5)
+        self.addCleanup(server.close)
+        socket_ = chrome_client.WebSocket(url=server.url)
+        try:
+            self.assertEqual(socket_.recv_str(), "one")
+            with self.assertRaises(chrome_client.WebSocketTimeout):
+                socket_.recv(timeout=0.1)
+            self.assertEqual(socket_.recv_str(timeout=2), "two")
+        finally:
+            socket_.close()
+
+    def test_close_metadata_and_subprotocol(self):
+        server = WebSocketServer(close_code=1000, close_reason=b"bye",
+                                 select_protocol="chat")
+        self.addCleanup(server.close)
+        socket_ = chrome_client.WebSocket(url=server.url, protocols=["chat"])
+        try:
+            self.assertEqual(socket_.subprotocol, "chat")
+            self.assertEqual(socket_.recv_str(), "hello")
+            with self.assertRaises(chrome_client.WebSocketClosed) as caught:
+                socket_.recv()
+            self.assertEqual(caught.exception.code, 1000)
+            self.assertEqual(caught.exception.reason, "bye")
+            self.assertEqual(socket_.close_code, 1000)
+            self.assertEqual(socket_.close_reason, "bye")
+        finally:
+            socket_.close()
+
+    def test_async_close_metadata_and_subprotocol(self):
+        server = WebSocketServer(close_code=1001, close_reason=b"away",
+                                 select_protocol="chat")
+        self.addCleanup(server.close)
+
+        async def run():
+            async with chrome_client.AsyncSession(impersonate="chrome_151") as session:
+                socket_ = await session.websocket(server.url, protocols=["chat"])
+                try:
+                    self.assertEqual(socket_.subprotocol, "chat")
+                    self.assertEqual(await socket_.recv_str(), "hello")
+                    with self.assertRaises(chrome_client.WebSocketClosed) as caught:
+                        await socket_.recv()
+                    self.assertEqual(caught.exception.code, 1001)
+                    self.assertEqual(caught.exception.reason, "away")
+                    self.assertEqual(socket_.close_code, 1001)
+                    self.assertEqual(socket_.close_reason, "away")
+                finally:
+                    await socket_.close()
 
         self.run_async(run())
 

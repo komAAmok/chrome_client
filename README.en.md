@@ -530,26 +530,67 @@ use HTTP/2 or HTTP/3 endpoints when you need more per-host concurrency.
 ```python
 from chrome_client import WebSocket
 
+# The constructor connects.
 with WebSocket(url="wss://echo.example.com", impersonate="chrome_155") as socket:
     socket.send_str("ping")
     print(socket.recv_str())
+
+# Two-step: connect() returns the same, now-open object.
+socket = WebSocket()
+try:
+    socket.connect("wss://echo.example.com", impersonate="chrome_155")
+    print(socket.recv_str(timeout=10))   # raises WebSocketTimeout; socket stays usable
+finally:
+    socket.close()
 ```
 
 ```python
+from chrome_client import AsyncSession, AsyncWebSocket
+
 async def main():
     async with AsyncSession() as session:
-        socket = await session.websocket("wss://echo.example.com")
-        async with socket:
+        # Both `async with` and `await` work; the engine is created on first use.
+        async with session.websocket("wss://echo.example.com") as socket:
             await socket.send_json({"op": "ping"})
             print(await socket.recv_json())
+
+        socket = await session.websocket("wss://echo.example.com")
+        try:
+            print(await socket.recv_str())
+        finally:
+            await socket.close()
+
+        socket = await AsyncWebSocket.connect("wss://echo.example.com")
+        await socket.close()
 ```
 
 Sync and async both provide `send`/`send_str`/`send_bytes`/`send_json`/`ping`,
 `recv`/`recv_str`/`recv_bytes`/`recv_json`/`recv_fragment`, `close` and
 `terminate`; the synchronous socket also has
 `run_forever(on_message=..., on_error=..., on_open=..., on_close=...)`. The
-constructor returns an already-open socket, because the Core rejects `send()` and
-`close()` before the handshake completes.
+constructor, `connect()`, `await` and `async with` all return after the handshake
+completed, because the Core rejects `send()` and `close()` before that point.
+
+Connection metadata and timeouts:
+
+- `close_code` / `close_reason`: the peer's close code/reason, or the values this
+  side sent when it closed. A peer close raises `WebSocketClosed`, which also
+  carries `.code` and `.reason`.
+- `subprotocol`: the subprotocol selected by the server, or `None`.
+- Synchronous `recv(timeout=...)` (and `recv_str` / `recv_bytes` / `recv_json` /
+  `recv_fragment`): a timeout raises `WebSocketTimeout` without consuming an
+  event or closing the socket.
+- `ping()` with no payload sends an application-level empty text frame; a
+  non-empty payload follows `send()`'s normal rule (text for `str`, binary for
+  bytes). It is not a protocol-level control ping and cannot replace keepalive;
+  the Core answers protocol pings itself.
+- Async queue limits default to `MAX_QUEUED_EVENTS=1024` and
+  `MAX_QUEUED_BYTES=4 MiB`. Configure them through
+  `AsyncSession.websocket(..., max_queue_events=..., max_queue_bytes=...)`,
+  `AsyncWebSocket.connect(..., ...)` or
+  `AsyncWebSocket.open(socket, timeout=..., ...)`; exceeding
+  them closes the socket with an error. The Core exposes no per-message
+  `max_size`, so that option is not offered.
 
 Two Chromium rules govern the handshake headers:
 

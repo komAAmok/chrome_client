@@ -41,7 +41,8 @@ from .sessions import (AsyncClient, AsyncSession, Client, RetryStrategy, Session
                        set_default_header_policy)
 from .status_codes import codes
 from .structures import CaseInsensitiveDict, Headers, LookupDict
-from .websockets import AsyncWebSocket, CurlWsFrame, WebSocket, WsCloseCode
+from .websockets import (AsyncWebSocket, AsyncWebSocketConnector, CurlWsFrame,
+                         WebSocket, WsCloseCode)
 
 
 def core_version():
@@ -68,7 +69,7 @@ __all__ = [
     # models
     "Request", "PreparedRequest", "Response", "AsyncResponse",
     # websockets
-    "WebSocket", "AsyncWebSocket", "WsCloseCode", "CurlWsFrame",
+    "WebSocket", "AsyncWebSocket", "AsyncWebSocketConnector", "WsCloseCode", "CurlWsFrame",
     # containers
     "CaseInsensitiveDict", "Headers", "LookupDict", "CookieJar", "Cookies",
     "RequestsCookieJar", "Cookie", "ExtraFingerprints", "CurlHttpVersion",

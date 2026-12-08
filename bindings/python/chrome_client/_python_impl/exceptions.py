@@ -164,7 +164,17 @@ class WebSocketError(RequestException):
 
 
 class WebSocketClosed(WebSocketError):
-    pass
+    """The peer closed the socket, or it closed during the handshake.
+
+    ``code`` and ``reason`` mirror ``websockets.ConnectionClosed``; they are
+    copied onto the live socket as well, so a caller that catches this can keep
+    using :attr:`WebSocket.close_code` / ``close_reason``.
+    """
+
+    def __init__(self, message="", code=None, reason=None):
+        super(WebSocketClosed, self).__init__(message)
+        self.code = code
+        self.reason = reason
 
 
 class WebSocketTimeout(WebSocketError, Timeout):

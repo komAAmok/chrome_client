@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Records a throughput/concurrency baseline for the Core plus Python binding.
 
-Everything runs against a local HTTP server, so results describe the client
-stack rather than a network path. Point the loader at the Core under test:
+Everything runs against a local HTTP server in a separate process, so the
+fixture does not compete for the client's GIL. Point the loader at the Core under test:
 
     LD_LIBRARY_PATH=core/binaries/linux-x86_64 \
     PYTHONPATH=bindings/python \
@@ -23,12 +23,13 @@ contention deliberately.
 
 import argparse
 import asyncio
-import itertools
 import json
+import multiprocessing
 import statistics
 import sys
-import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -43,6 +44,13 @@ class Handler(BaseHTTPRequestHandler):
     # write so the benchmark measures the client stack.
     disable_nagle_algorithm = True
 
+    def handle(self):
+        try:
+            super().handle()
+        except ConnectionError:
+            # A streaming probe can cancel while the server is reading again.
+            pass
+
     def do_GET(self):
         parts = urlsplit(self.path)
         query = parse_qs(parts.query)
@@ -55,7 +63,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 for _ in range(count):
                     self.wfile.write(chunk)
-            except (BrokenPipeError, ConnectionResetError):
+            except ConnectionError:
                 pass
             return
         payload = b"x" * int(query.get("size", ["1024"])[0])
@@ -67,11 +75,43 @@ class Handler(BaseHTTPRequestHandler):
         ).encode("ascii")
         try:
             self.wfile.write(head + payload)
-        except (BrokenPipeError, ConnectionResetError):
+        except ConnectionError:
             pass
 
     def log_message(self, *_args):
         pass
+
+
+def serve_fixture(ready):
+    class Server(ThreadingHTTPServer):
+        request_queue_size = 128
+
+    with Server(("127.0.0.1", 0), Handler) as server:
+        with ready:
+            ready.send(server.server_port)
+        server.serve_forever()
+
+
+@contextmanager
+def fixture():
+    # Spawn even on Linux: the server must not share a GIL or inherit a Core.
+    ctx = multiprocessing.get_context("spawn")
+    receive, send = ctx.Pipe(duplex=False)
+    process = ctx.Process(target=serve_fixture, args=(send,))
+    with receive, send:
+        process.start()
+        send.close()
+        try:
+            if not receive.poll(10):
+                raise RuntimeError("benchmark fixture failed to start")
+            yield "http://127.0.0.1:%d" % receive.recv()
+        finally:
+            process.terminate()
+            process.join(5)
+            if process.is_alive():
+                process.kill()
+                process.join()
+            process.close()
 
 
 def percentile(values, fraction):
@@ -102,32 +142,57 @@ def sync_sequential(url, count):
     }
 
 
-def async_concurrent(url, count, concurrency, share_cache_key=False):
-    counter = itertools.count()
+def concurrent_requests(url, count, concurrency, share_cache_key=False, *,
+                        asynchronous):
+    latencies = [0.0] * count
+    workers = min(concurrency, count)
 
-    async def run():
-        async with chrome_client.AsyncClient() as client:
+    def target(index):
+        return url if share_cache_key else "%s&n=%d" % (url, index)
+
+    def record(index, started, response):
+        if response.status_code != 200 or len(response.content) != 1024:
+            raise RuntimeError("unexpected benchmark response: %s, %d bytes"
+                               % (response.status_code, len(response.content)))
+        latencies[index] = (time.perf_counter() - started) * 1000
+
+    async def run_async():
+        async with chrome_client.AsyncSession(trust_env=False) as client:
             await client.get(url)
-            semaphore = asyncio.Semaphore(concurrency)
 
-            async def one():
-                async with semaphore:
-                    target = url if share_cache_key \
-                        else "%s&n=%d" % (url, next(counter))
-                    response = await client.get(target)
-                    assert response.status_code == 200, response.status_code
+            async def worker(worker_index):
+                for index in range(worker_index, count, workers):
+                    started = time.perf_counter()
+                    record(index, started, await client.get(target(index)))
 
-            start = time.perf_counter()
-            await asyncio.gather(*[one() for _ in range(count)])
-            return time.perf_counter() - start
+            started, cpu = time.perf_counter(), time.process_time()
+            await asyncio.gather(*(worker(i) for i in range(workers)))
+            return time.perf_counter() - started, time.process_time() - cpu
 
-    elapsed = asyncio.run(run())
+    def run_sync():
+        with chrome_client.Session(trust_env=False) as client, \
+                ThreadPoolExecutor(max_workers=workers) as pool:
+            client.get(url)
+
+            def worker(worker_index):
+                for index in range(worker_index, count, workers):
+                    started = time.perf_counter()
+                    record(index, started, client.get(target(index)))
+
+            started, cpu = time.perf_counter(), time.process_time()
+            list(pool.map(worker, range(workers)))
+            return time.perf_counter() - started, time.process_time() - cpu
+
+    elapsed, cpu = asyncio.run(run_async()) if asynchronous else run_sync()
     return {
         "requests": count,
-        "concurrency": concurrency,
+        "concurrency": workers,
         "distinct_cache_keys": 1 if share_cache_key else count,
         "seconds": round(elapsed, 3),
         "requests_per_second": round(count / elapsed, 1),
+        "cpu_ms_per_request": round(cpu * 1000 / count, 3),
+        "latency_ms_p50": round(statistics.median(latencies), 2),
+        "latency_ms_p99": round(percentile(latencies, 0.99), 2),
     }
 
 
@@ -198,6 +263,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", help="write the JSON report to this path")
     parser.add_argument("--requests", type=int, default=200)
+    parser.add_argument("--sync-levels", type=int, default=[8, 32], nargs="+")
+    parser.add_argument("--async-levels", type=int, default=[32, 128], nargs="+")
     parser.add_argument("--stream-chunks", type=int, default=1024)
     parser.add_argument("--probes", type=int, default=20)
     parser.add_argument("--probe-timeout", type=float, default=5.0)
@@ -206,34 +273,34 @@ def main():
                         help="point every concurrent request at one URL to "
                              "measure HttpCache same-key serialization")
     args = parser.parse_args()
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    server.daemon_threads = True
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    base_url = "http://127.0.0.1:%d" % server.server_port
+    if min(args.requests, *args.sync_levels, *args.async_levels) <= 0:
+        parser.error("request counts and concurrency levels must be positive")
 
     report = {
         "native_module": chrome_client._python_impl._native.__name__,
         "python": sys.version.split()[0],
-        "server": base_url,
+        "native_path": chrome_client._python_impl._native.__file__,
+        "facade_path": chrome_client.__file__,
+        "core_version": chrome_client.core_version(),
+        "abi_version": chrome_client.abi_version(),
+        "fixture_process": True,
     }
-    try:
+    with fixture() as base_url:
+        report["server"] = base_url
+        small = base_url + "/small?size=1024"
         report["sync_sequential_1kib"] = sync_sequential(
-            base_url + "/small?size=1024", args.requests)
-        report["async_concurrency_32"] = async_concurrent(
-            base_url + "/small?size=1024", args.requests, 32,
-            args.single_url_concurrency)
-        report["async_concurrency_128"] = async_concurrent(
-            base_url + "/small?size=1024", args.requests, 128,
-            args.single_url_concurrency)
+            small, args.requests)
+        for mode, levels in (("sync", args.sync_levels), ("async", args.async_levels)):
+            for level in levels:
+                report["%s_concurrency_%d" % (mode, level)] = concurrent_requests(
+                    small, args.requests, level, args.single_url_concurrency,
+                    asynchronous=mode == "async")
         report["stream_throughput_64mib"] = stream_throughput(
             base_url + "/stream?chunks=%d&size=65536" % args.stream_chunks,
             64 * 1024)
         if not args.skip_isolation:
             report["stalled_consumer_isolation"] = stalled_consumer_isolation(
                 base_url, args.probes, args.probe_timeout)
-    finally:
-        server.shutdown()
 
     text = json.dumps(report, indent=2, sort_keys=True)
     print(text)

@@ -204,7 +204,7 @@ Python 包重写为多个模块，公开导入仍只有 `chrome_client`，另加
 | `impersonate` | profile 归一化、`ExtraFingerprints`、`CurlHttpVersion` |
 | `engine` | `EngineConfig`、`EngineCache` |
 | `sessions` | `Session`、`AsyncSession`、`RetryStrategy` |
-| `websockets` | `WebSocket`、`AsyncWebSocket`、`WsCloseCode` |
+| `websockets` | `WebSocket`、`AsyncWebSocket`、`AsyncWebSocketConnector`、`WsCloseCode` |
 | `api` | 模块级 `get`/`post`/… 与共享 session |
 
 关键行为决定：

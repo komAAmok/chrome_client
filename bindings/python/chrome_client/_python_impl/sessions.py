@@ -36,7 +36,7 @@ from .browser_headers import (browser_headers,
 from .header_plan import build_plan as build_header_plan, infer_context
 from .auth import build_auth
 from .cookies import RequestsCookieJar, cookiejar_from_dict, merge_cookies
-from .engine import (BINDING_FIELDS, CAPABILITY_QUIC_PROXY, DEFAULT_MAX_ENGINES,
+from .engine import (CAPABILITY_QUIC_PROXY, DEFAULT_MAX_ENGINES,
                      EngineCache, EngineConfig, EngineSlot, SessionBinding,
                      capabilities)
 from .exceptions import (InvalidProxyURL, InvalidURL, ProxyError,
@@ -2563,7 +2563,7 @@ class _SessionJarSink(object):
         """
         session = self._owner()
         with session._cookie_lock:
-            session._store_slot().write_cookie(cookie, source_url)
+            session._store_slot(source_url).write_cookie(cookie, source_url)
 
     def remove_cookie(self, domain, path, name):
         """Deletes one cookie from the store.
@@ -3341,7 +3341,8 @@ class BaseSession(object):
         return self._binding(None, proxy, None, None, url, None, None)
 
     def _binding(self, impersonate, proxy, verify, http_version, url=None,
-                 request_proxy=None, request_proxies=None):
+                 request_proxy=None, request_proxies=None, *,
+                 result_type=SessionBinding):
         """Resolves one request into the transport context it will use.
 
         This is the only place that decides what a binding contains, so the
@@ -3356,9 +3357,11 @@ class BaseSession(object):
             url: The request URL, for ``proxy_auth`` scoping.
             request_proxy: The caller's per-request ``proxy=`` argument.
             request_proxies: The caller's per-request ``proxies=`` mapping.
+            result_type: ``SessionBinding`` for callers, ``EngineConfig`` for
+                the cache. Both take the same resolved fields by keyword.
 
         Returns:
-            A :class:`SessionBinding`.
+            The requested representation of the resolved transport settings.
         """
         # Credentials embedded in the proxy URL have to be moved into the
         # Engine's separate fields: Chromium's proxy rule parser rejects
@@ -3392,7 +3395,7 @@ class BaseSession(object):
                 and self._proxy_auth_applies(proxy, url, request_proxy,
                                             request_proxies):
             username, password = self.proxy_auth
-        return SessionBinding(
+        return result_type(
             # Normalise here, not only in __init__: a per-call ``impersonate=``
             # reaches the Core through this one function, and without it
             # ``"CHROME_155"``/``"chrome-155"`` were accepted at construction but
@@ -3449,10 +3452,11 @@ class BaseSession(object):
         Returns:
             An :class:`EngineConfig` for these settings.
         """
-        binding = self._binding(impersonate, proxy, verify, http_version, url,
-                                request_proxy, request_proxies)
-        return EngineConfig(**{name: getattr(binding, name)
-                               for name in BINDING_FIELDS})
+        # Build only the object the cache needs, not a second keyed object
+        # plus an intermediate dict on every request (including cache hits).
+        return self._binding(impersonate, proxy, verify, http_version, url,
+                             request_proxy, request_proxies,
+                             result_type=EngineConfig)
 
     def _proxy_auth_applies(self, rule, url=None, request_proxy=None,
                             request_proxies=None):
@@ -3757,20 +3761,40 @@ class BaseSession(object):
 
     # -- cookie store (ABI v9) ---------------------------------------------
 
-    def _store_slot(self):
+    def _store_slot(self, url=None):
         """Returns the slot whose store these helpers read and write.
 
         The store is per engine, and a session may own several (one per
-        profile/proxy/verify combination). The one every ordinary request in
-        this session would use is the default configuration's, which is what
-        ``session.cookies`` describes; a per-request override gets its own
-        store and is not reachable from here by design.
+        profile/proxy/verify combination). The one an ordinary request to
+        *url* would use is the session's default route for that URL: the
+        ``proxy=`` rule, the scheme's entry in ``proxies=``, or the
+        environment's, in the same precedence the request path uses. A
+        per-request override gets its own store and is not reachable from
+        here by design.
+
+        Resolving the route matters. A jar edit used to be written to the
+        direct engine whenever the session selected its proxy through
+        ``proxies=``, because only ``self.proxy`` was consulted; the request
+        then ran on the proxy engine, whose store never saw the cookie.
+        Measured as a WAF clearance cookie that ``session.cookies`` reported
+        but the wire did not carry.
+
+        Args:
+            url: The URL whose route should be used, or ``None`` to use the
+                last URL this session prepared.
 
         Returns:
-            The :class:`EngineSlot` for the session defaults.
+            The :class:`EngineSlot` for the session's route to *url*.
         """
-        return self._engines.get(self._engine_config(None, self.proxy,
-                                                    self.verify, self.http_version))
+        url = url or self.cookies.default_source or None
+        if url:
+            proxy = self._effective_proxy(url, None, None)
+        else:
+            # Without a URL a per-scheme mapping cannot be resolved; the
+            # session-level ``proxy=`` is the only route that is URL-free.
+            proxy = self.proxy
+        return self._engines.get(self._engine_config(
+            None, proxy, self.verify, self.http_version, url))
 
     def _engine_cookies(self, url=None):
         """Returns the Core's own cookie store.
@@ -3787,7 +3811,7 @@ class BaseSession(object):
             secure, http_only, same_site)`` tuples.
         """
         self._ensure_open()
-        return self._store_slot().cookies(url)
+        return self._store_slot(url).cookies(url)
 
     def _engine_cookies_set(self, name, value, domain, path, source_url,
                             secure=False, http_only=False, same_site="",
@@ -3810,7 +3834,7 @@ class BaseSession(object):
             expires: Unix seconds, or ``None`` for a session cookie.
         """
         self._ensure_open()
-        self._store_slot().set_cookie(
+        self._store_slot(source_url).set_cookie(
             (name, value, domain, path, expires, secure, http_only, same_site),
             source_url)
 
@@ -5697,18 +5721,34 @@ class AsyncSession(BaseSession):
         kwargs["stream"] = True
         return _AsyncStreamContext(self.request(method, url, **kwargs))
 
-    async def websocket(self, url, origin="", headers=None, timeout=None, proxy=None,
-                        proxies=None, impersonate=None, protocols=None, verify=None):
-        from .websockets import AsyncWebSocket
-        try:
-            socket = self._open_websocket(url, origin, headers, timeout, proxy,
-                                          proxies, impersonate, protocols, verify)
-            return await AsyncWebSocket.open(
-                socket, timeout=timeout if timeout is not None else self.timeout)
-        except RequestException:
-            raise
-        except RuntimeError as error:
-            raise map_native_error(error)
+    def websocket(self, url, origin="", headers=None, timeout=None, proxy=None,
+                  proxies=None, impersonate=None, protocols=None, verify=None,
+                  max_queue_events=None, max_queue_bytes=None):
+        """Returns a lazy connector that is both awaitable and async-with-able.
+
+        Both spellings connect on first use::
+
+            socket = await session.websocket(url)
+            async with session.websocket(url) as socket:
+
+        The engine is not created until that first await / ``__aenter__``.
+        """
+        from .websockets import (AsyncWebSocket, AsyncWebSocketConnector,
+                                 MAX_QUEUED_EVENTS, MAX_QUEUED_BYTES)
+        events = MAX_QUEUED_EVENTS if max_queue_events is None else max_queue_events
+        bytes_ = MAX_QUEUED_BYTES if max_queue_bytes is None else max_queue_bytes
+
+        async def _open():
+            try:
+                return await AsyncWebSocket._from_session(
+                    self, url, origin, headers, timeout, proxy, proxies,
+                    impersonate, protocols, verify, events, bytes_)
+            except RequestException:
+                raise
+            except RuntimeError as error:
+                raise map_native_error(error)
+
+        return AsyncWebSocketConnector(_open)
 
     ws_connect = websocket
 

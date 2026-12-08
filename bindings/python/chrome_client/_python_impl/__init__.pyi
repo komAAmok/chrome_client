@@ -163,6 +163,7 @@ from .websockets import (
     MAX_QUEUED_EVENTS as MAX_QUEUED_EVENTS,
     OK as OK,
     AsyncWebSocket as AsyncWebSocket,
+    AsyncWebSocketConnector as AsyncWebSocketConnector,
     CurlWsFrame as CurlWsFrame,
     WebSocket as WebSocket,
     WsCloseCode as WsCloseCode,

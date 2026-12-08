@@ -223,7 +223,22 @@ class WebSocketError(RequestException):
 
 
 class WebSocketClosed(WebSocketError):
-    """The WebSocket closed, either locally or by the peer."""
+    """The WebSocket closed, either locally or by the peer.
+
+    Attributes:
+        code: The close code, when one was exchanged.
+        reason: The close reason, decoded as UTF-8.
+    """
+
+    code: Optional[int]
+    reason: Optional[str]
+
+    def __init__(
+        self,
+        message: str = ...,
+        code: Optional[int] = ...,
+        reason: Optional[str] = ...,
+    ) -> None: ...
 
 
 class WebSocketTimeout(WebSocketError, Timeout):

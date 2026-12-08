@@ -24,6 +24,7 @@ from typing import Any
 
 from chrome_client import (
     AsyncSession,
+    AsyncWebSocket,
     ExtraFingerprints,
     Headers,
     HttpVersion,
@@ -81,8 +82,16 @@ def sync_use() -> None:
         reveal_type(socket)  # WebSocket
         socket.send_str("ping")
         reveal_type(socket.recv_str())  # str
+        reveal_type(socket.recv(timeout=10))  # str | bytes | None
+        reveal_type(socket.close_code)  # int | None
+        reveal_type(socket.close_reason)  # str | None
+        reveal_type(socket.subprotocol)  # str | None
         for message in socket:
             reveal_type(message)  # str | bytes
+
+        connecting = WebSocket()
+        connecting.connect("wss://echo.example.com")
+        connecting.close()
 
         # ``session.stream`` is both a flag and a curl_cffi-style helper.
         with session.stream("GET", "https://example.com") as streamed:
@@ -118,8 +127,20 @@ async def async_use() -> None:
         reveal_type(socket)  # AsyncWebSocket
         await socket.send_json({"op": "ping"})
         reveal_type(await socket.recv_json())  # Any
+        reveal_type(socket.close_code)  # int | None
+        reveal_type(socket.close_reason)  # str | None
+        reveal_type(socket.subprotocol)  # str | None
         async with socket:
             await socket.ping()
+
+        async with session.websocket("wss://echo.example.com") as contextual:
+            reveal_type(contextual)  # AsyncWebSocket
+            await contextual.send_str("ping")
+
+        standalone = await AsyncWebSocket.connect(
+            "wss://echo.example.com", max_queue_events=32,
+            max_queue_bytes=65536)
+        await standalone.close()
         await session.upkeep()
         await session.aclose()
 

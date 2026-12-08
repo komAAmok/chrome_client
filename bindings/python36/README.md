@@ -528,24 +528,61 @@ Chromium 对同一 host 组默认最多 6 条 HTTP/1.1 连接（实测同一 hos
 ```python
 from chrome_client import WebSocket
 
+# 构造即连接
 with WebSocket(url="wss://echo.example.com", impersonate="chrome_155") as socket:
     socket.send_str("ping")
     print(socket.recv_str())
+
+# 两段式：connect() 返回同一个已连接对象
+socket = WebSocket()
+try:
+    socket.connect("wss://echo.example.com", impersonate="chrome_155")
+    print(socket.recv_str(timeout=10))   # 超时抛 WebSocketTimeout，连接仍可用
+finally:
+    socket.close()
 ```
 
 ```python
+from chrome_client import AsyncSession, AsyncWebSocket
+
 async def main():
     async with AsyncSession() as session:
-        socket = await session.websocket("wss://echo.example.com")
-        async with socket:
+        # `async with` 与 `await` 都成立；连接在首次 await / 进入时建立
+        async with session.websocket("wss://echo.example.com") as socket:
             await socket.send_json({"op": "ping"})
             print(await socket.recv_json())
+
+        socket = await session.websocket("wss://echo.example.com")
+        try:
+            print(await socket.recv_str())
+        finally:
+            await socket.close()
+
+        socket = await AsyncWebSocket.connect("wss://echo.example.com")
+        await socket.close()
 ```
 
 同步与异步都提供 `send`/`send_str`/`send_bytes`/`send_json`/`ping`、
 `recv`/`recv_str`/`recv_bytes`/`recv_json`/`recv_fragment`、`close`、`terminate`，
 同步侧还有 `run_forever(on_message=..., on_error=..., on_open=..., on_close=...)`。
-构造函数返回时握手已完成——Core 在 open 之前会拒绝 `send()` 和 `close()`。
+构造函数返回、或 `connect()` / `await` 返回时握手已完成——Core 在 open 之前会拒绝
+`send()` 和 `close()`。
+
+连接元数据与超时：
+
+- `close_code`、`close_reason`：对端发来的关闭码/原因（本端主动关闭时记录本端发送值）；
+  被对端关闭时 `recv()` 抛 `WebSocketClosed`，异常上也带 `.code` / `.reason`。
+- `subprotocol`：服务端在握手中选中的子协议，未选中为 `None`。
+- 同步 `recv(timeout=...)`（以及 `recv_str`/`recv_bytes`/`recv_json`/`recv_fragment`）：
+  超时抛 `WebSocketTimeout`，不消费事件、不关闭连接，之后还能继续接收。
+- `ping()` 默认发送**应用层空文本帧**；非空 payload 按 `send()` 的规则发送
+  （`str` 为文本帧，bytes 为二进制帧）。它不是协议级 control ping，不能替代
+  keepalive；协议级 ping 由 Core 自己回应。
+- 异步队列上限默认 `MAX_QUEUED_EVENTS=1024`、`MAX_QUEUED_BYTES=4 MiB`，可在
+  `AsyncSession.websocket(..., max_queue_events=..., max_queue_bytes=...)`、
+  `AsyncWebSocket.connect(..., max_queue_events=..., max_queue_bytes=...)` 或
+  `AsyncWebSocket.open(..., ...)` 上调整；超出后连接以错误关闭。Core 没有暴露
+  per-message `max_size`，因此不提供该参数。
 
 握手头有两条 Chromium 规则：
 

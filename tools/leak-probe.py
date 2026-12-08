@@ -20,7 +20,7 @@ finalizer cannot be mistaken for a clean run:
                   pays mn_engine_create and ~Engine, so the only one that can
                   leak a URLRequestContext
 
-Each shape reports RSS and open descriptors at three points: after a warmup
+Each shape reports RSS and open descriptors (process handles on Windows) at three points: after a warmup
 batch, after batch 1, after batch 2. A leak is linear in request count, so the
 second batch must cost no more than the first plus a fixed tolerance -- the same
 argument the in-suite test uses, applied to the paths it does not cover.
@@ -56,15 +56,37 @@ CHILD = textwrap.dedent("""
 
     shape, url, count = sys.argv[1], sys.argv[2], int(sys.argv[3])
 
-    def rss_kib():
-        with open("/proc/self/status") as handle:
-            for line in handle:
-                if line.startswith("VmRSS:"):
-                    return int(line.split()[1])
-        return 0
+    if sys.platform == "win32":
+        import ctypes as C
+        from ctypes import wintypes as W
 
-    def fds():
-        return len(os.listdir("/proc/self/fd"))
+        class ProcessMemoryCounters(C.Structure):
+            _fields_ = [("cb", W.DWORD), ("page_faults", W.DWORD)] + [
+                (name, C.c_size_t) for name in ("peak_working_set", "working_set",
+                    "peak_paged_pool", "paged_pool", "peak_nonpaged_pool",
+                    "nonpaged_pool", "pagefile", "peak_pagefile")]
+
+        kernel = C.WinDLL("kernel32", use_last_error=True)
+        kernel.GetCurrentProcess.restype = W.HANDLE
+        kernel.GetProcessHandleCount.argtypes = [W.HANDLE, C.POINTER(W.DWORD)]
+        get_memory = C.WinDLL("psapi", use_last_error=True).GetProcessMemoryInfo
+        get_memory.argtypes = [W.HANDLE, C.POINTER(ProcessMemoryCounters), W.DWORD]
+        process = kernel.GetCurrentProcess()
+
+        def sample():
+            memory, handles = ProcessMemoryCounters(), W.DWORD()
+            memory.cb = C.sizeof(memory)
+            if not get_memory(process, C.byref(memory), memory.cb):
+                raise C.WinError(C.get_last_error())
+            if not kernel.GetProcessHandleCount(process, C.byref(handles)):
+                raise C.WinError(C.get_last_error())
+            return handles.value, memory.working_set // 1024
+    else:
+        def sample():
+            with open("/proc/self/status") as handle:
+                rss = next(int(line.split()[1]) for line in handle
+                           if line.startswith("VmRSS:"))
+            return len(os.listdir("/proc/self/fd")), rss
 
     def batch():
         if shape == "sync-get":
@@ -105,11 +127,11 @@ CHILD = textwrap.dedent("""
                         pass
 
     batch()
-    warm_fd, warm_rss = fds(), rss_kib()
+    warm_fd, warm_rss = sample()
     batch()
-    first_fd, first_rss = fds(), rss_kib()
+    first_fd, first_rss = sample()
     batch()
-    second_fd, second_rss = fds(), rss_kib()
+    second_fd, second_rss = sample()
     print(json.dumps({"fd": [warm_fd, first_fd, second_fd],
                       "rss_kib": [warm_rss, first_rss, second_rss]}), flush=True)
     # Flushed explicitly because this process has been observed to die during
@@ -150,13 +172,14 @@ def measure(shape, url, count, python, timeout):
         return {"shape": shape, "status": "error",
                 "reason": tail[-1] if tail else "child exited %d" % done.returncode}
     samples = json.loads(done.stdout.strip().splitlines()[-1])
+    counter = "handles" if sys.platform == "win32" else "fd"
     fd_growth = samples["fd"][2] - samples["fd"][1]
     rss_growth = samples["rss_kib"][2] - samples["rss_kib"][1]
     ok = fd_growth <= MAX_FD_GROWTH and rss_growth <= MAX_RSS_GROWTH_KIB
     return {"shape": shape, "status": "pass" if ok else "fail",
-            "fd": samples["fd"], "rss_kib": samples["rss_kib"],
-            "fd_growth": fd_growth, "rss_growth_kib": rss_growth,
-            "limits": {"fd": MAX_FD_GROWTH, "rss_kib": MAX_RSS_GROWTH_KIB}}
+            counter: samples["fd"], "rss_kib": samples["rss_kib"],
+            counter + "_growth": fd_growth, "rss_growth_kib": rss_growth,
+            "limits": {counter: MAX_FD_GROWTH, "rss_kib": MAX_RSS_GROWTH_KIB}}
 
 
 def start_server():
@@ -205,8 +228,9 @@ def main():
             results.append(record)
             if record["status"] != "pass":
                 failures += 1
-            detail = record.get("reason") or "fd %+d, rss %+d KiB" % (
-                record["fd_growth"], record["rss_growth_kib"])
+            counter = "handles" if sys.platform == "win32" else "fd"
+            detail = record.get("reason") or "%s %+d, rss %+d KiB" % (
+                counter, record[counter + "_growth"], record["rss_growth_kib"])
             print("%-6s %-14s %s" % (record["status"].upper(), shape, detail),
                   flush=True)
     finally:

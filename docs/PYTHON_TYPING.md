@@ -42,7 +42,7 @@
 | `_python_impl/impersonate.pyi` | `impersonate` / `http_version` 的 `Literal`、`CurlHttpVersion`、`ExtraFingerprints` |
 | `_python_impl/sessions.pyi` | `BaseSession`、`Session`、`AsyncSession`、`Client`、`AsyncClient`、`RetryStrategy` |
 | `_python_impl/models.pyi` | `Request`、`PreparedRequest`、`Response`、`AsyncResponse`、`RawStream` |
-| `_python_impl/websockets.pyi` | `WebSocket`、`AsyncWebSocket`、`WsCloseCode`、`CurlWsFrame` |
+| `_python_impl/websockets.pyi` | `WebSocket`、`AsyncWebSocket`、`AsyncWebSocketConnector`、`WsCloseCode`、`CurlWsFrame` |
 | `_python_impl/api.pyi` | 模块级 `get`/`post`/… 与 `session()` / `async_session()` |
 | `_python_impl/cookies.pyi` | `RequestsCookieJar`、`CookieJar`/`Cookies`、cookie 辅助函数 |
 | `_python_impl/structures.pyi` | `CaseInsensitiveDict`、`Headers`、`LookupDict` |

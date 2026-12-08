@@ -137,6 +137,21 @@ class BindingTests(unittest.TestCase):
         self.assertEqual(config.binding,
                          SessionBinding(impersonate="chrome_151", proxy="http://h:1"))
 
+    def test_session_cache_key_uses_the_same_resolved_binding(self):
+        target = "https://origin.test/"
+        proxy = "http://proxy.test:8080"
+        with chrome_client.Session(impersonate="chrome_151", proxy=proxy,
+                                   proxy_auth=("test-user", "test-secret"),
+                                   verify=False, trust_env=False) as session:
+            for options in ((None, proxy, None, None),
+                            ("CHROME-131", "http://other.test:8080", True, "h2")):
+                with self.subTest(options=options):
+                    binding = session._binding(*options, url=target)
+                    config = session._engine_config(*options, url=target)
+                    self.assertIsInstance(binding, SessionBinding)
+                    self.assertIsInstance(config, EngineConfig)
+                    self.assertEqual(config.key, binding.key)
+
     def test_the_engine_key_is_the_binding_and_nothing_else(self):
         # ABI v9 removed the cookie-store generation: the store can be read,
         # written and cleared in place, so a cookie edit no longer asks for a

@@ -14,6 +14,7 @@ import asyncio
 from typing import (
     Any,
     Callable,
+    Generator,
     Iterator,
     Optional,
     Sequence,
@@ -29,7 +30,7 @@ from ._types import HeadersLike, Proxies, Timeout, Verify
 from .impersonate import Impersonate
 
 if TYPE_CHECKING:  # cyclic: sessions imports this module at runtime
-    from .sessions import Session
+    from .sessions import AsyncSession, Session
 
 #: Close code ``close()`` sends by default, matching :attr:`WsCloseCode.OK`.
 OK: int
@@ -99,12 +100,17 @@ class CurlWsFrame:
 class WebSocket:
     """Blocking WebSocket.
 
-    Construct it directly, or let :meth:`Session.websocket` build it.  Either way
-    the handshake has completed when the constructor returns.
+    ``WebSocket(url=...)`` connects in the constructor. ``WebSocket()`` followed
+    by :meth:`connect` is the two-step spelling; both return only after the
+    handshake completed.
 
     Attributes:
         closed: ``True`` once the socket has been closed, terminated, or finished
             by the peer.
+        close_code: The close code reported by the peer, or the one this side
+            sent.
+        close_reason: The close reason, decoded as UTF-8.
+        subprotocol: The subprotocol selected by the server, or ``None``.
 
     Example:
         >>> with WebSocket(url="wss://echo.example.com",
@@ -121,7 +127,7 @@ class WebSocket:
         impersonate: Optional[Impersonate] = None,
         proxy: Optional[str] = None,
         proxies: Optional[Proxies] = None,
-        verify: Verify = True,
+        verify: Optional[Verify] = None,
         origin: str = "",
         headers: Optional[HeadersLike] = None,
         timeout: Timeout = None,
@@ -133,8 +139,8 @@ class WebSocket:
         Args:
             socket: An existing native socket. When given, every other argument
                 is ignored except ``timeout``.
-            url: ``ws://`` or ``wss://`` URL to connect to. Required when
-                ``socket`` is not given.
+            url: ``ws://`` or ``wss://`` URL to connect to. Omit it to create an
+                unconnected socket and call :meth:`connect` later.
             session: An existing session to borrow. When ``None``, a private
                 session is created for this socket and closed with it, so
                 ``WebSocket(url=...)`` does not leak a Chromium engine.
@@ -154,7 +160,6 @@ class WebSocket:
                 always awaited here; passing ``True`` simply states the intent.
 
         Raises:
-            ValueError: Neither ``socket`` nor ``url`` was given.
             UnsupportedFeature: A forbidden handshake header was supplied.
             WebSocketTimeout: The handshake did not complete in time.
             WebSocketError: The handshake failed at the network or TLS layer.
@@ -162,15 +167,46 @@ class WebSocket:
         """
         ...
 
-    def connect(self, url: str = "", **_kwargs: Any) -> "WebSocket":
-        """Present for curl_cffi parity; construction already connects.
+    def connect(
+        self,
+        url: str = "",
+        session: Optional[Session] = None,
+        impersonate: Optional[Impersonate] = None,
+        proxy: Optional[str] = None,
+        proxies: Optional[Proxies] = None,
+        verify: Optional[Verify] = None,
+        origin: str = ...,
+        headers: Optional[HeadersLike] = ...,
+        timeout: Timeout = ...,
+        protocols: Optional[Sequence[str]] = ...,
+    ) -> "WebSocket":
+        """Connects an unconnected socket, or returns this socket.
+
+        ``WebSocket(url=...)`` already connected; calling ``connect()`` again is
+        a no-op. ``WebSocket()`` followed by ``connect(url, ...)`` performs the
+        handshake and returns this socket. Options passed here override the
+        defaults recorded by the constructor.
 
         Args:
-            url: Ignored.
-            **_kwargs: Ignored.
+            url: ``ws://`` or ``wss://`` URL. Required when not connected.
+            session: An existing session to borrow.
+            impersonate: Profile for the handshake.
+            proxy: Proxy URL for the handshake.
+            proxies: Proxy mapping for the handshake.
+            verify: Verification setting for ``wss://``.
+            origin: Handshake ``Origin``.
+            headers: Extra handshake headers.
+            timeout: Handshake deadline.
+            protocols: Subprotocols to offer.
 
         Returns:
-            The socket itself, so ``WebSocket(...).connect()`` chains.
+            The connected socket.
+
+        Raises:
+            ValueError: No URL was given and the socket is not connected.
+            UnsupportedFeature: A forbidden handshake header was supplied.
+            WebSocketTimeout: The handshake did not complete in time.
+            WebSocketError: The handshake failed.
         """
         ...
 
@@ -238,11 +274,12 @@ class WebSocket:
         ...
 
     def ping(self, payload: Any = b"") -> None:
-        """Sends an application-level keepalive.
+        """Sends an application-level empty text frame, not a control ping.
 
-        The Core answers protocol-level pings itself, so there is no ping frame
-        to send here; an application ping is a zero-length text frame, which is
-        the closest honest equivalent.
+        The Core answers protocol-level ping frames itself; ``ping()`` with no
+        payload sends an empty text frame, and a non-empty payload follows
+        ``send()``'s normal text/binary rule. Do not use it as a keepalive
+        unless the server's protocol treats that message that way.
 
         Args:
             payload: Optional text or bytes to send.
@@ -250,14 +287,19 @@ class WebSocket:
         ...
 
     # -- receiving ----------------------------------------------------------
-    def recv_fragment(self) -> Tuple[bytes, str]:
+    def recv_fragment(self, timeout: Optional[float] = None) -> Tuple[bytes, str]:
         """Receives one raw frame without decoding it.
+
+        Args:
+            timeout: Seconds to wait for one event; ``None`` blocks forever.
+                A timeout does not consume the event or close the socket.
 
         Returns:
             ``(data, kind)`` where ``kind`` is a :class:`CurlWsFrame` value.
             ``(b"", "closed")`` when the peer closed the socket.
 
         Raises:
+            WebSocketTimeout: No event arrived within ``timeout``.
             WebSocketError: The socket failed.
             WebSocketClosed: The peer closed the connection.
 
@@ -266,58 +308,74 @@ class WebSocket:
         """
         ...
 
-    def recv(self) -> Optional[Message]:
+    def recv(self, timeout: Optional[float] = None) -> Optional[Message]:
         """Receives one message, decoded when it is text.
+
+        Args:
+            timeout: Seconds to wait for one event; ``None`` blocks forever.
+                A timeout does not consume the event or close the socket.
 
         Returns:
             ``str`` for a text frame, ``bytes`` for a binary frame, and ``None``
             when the socket ended cleanly.
 
         Raises:
+            WebSocketTimeout: No event arrived within ``timeout``.
             WebSocketClosed: The peer closed the connection.
             WebSocketError: The socket failed.
 
         Example:
-            >>> message = socket.recv()
+            >>> message = socket.recv(timeout=10)
         """
         ...
 
-    def recv_str(self) -> str:
+    def recv_str(self, timeout: Optional[float] = None) -> str:
         """Receives one message and decodes it to text.
+
+        Args:
+            timeout: Seconds to wait for one event; ``None`` blocks forever.
 
         Returns:
             The message as ``str``; binary payloads are decoded as UTF-8 with
             invalid sequences replaced.
 
         Raises:
+            WebSocketTimeout: No event arrived within ``timeout``.
             WebSocketClosed: The peer closed the connection.
             WebSocketError: The socket failed.
         """
         ...
 
-    def recv_bytes(self) -> bytes:
+    def recv_bytes(self, timeout: Optional[float] = None) -> bytes:
         """Receives one message and returns it as bytes.
+
+        Args:
+            timeout: Seconds to wait for one event; ``None`` blocks forever.
 
         Returns:
             The message as ``bytes``; text payloads are UTF-8 encoded.
 
         Raises:
+            WebSocketTimeout: No event arrived within ``timeout``.
             WebSocketClosed: The peer closed the connection.
             WebSocketError: The socket failed.
         """
         ...
 
-    def recv_json(self, loads: Callable[[Union[str, bytes]], Any] = ...) -> Any:
+    def recv_json(self, loads: Callable[[Union[str, bytes]], Any] = ...,
+                  timeout: Optional[float] = None) -> Any:
         """Receives one message and parses it as JSON.
 
         Args:
             loads: Deserialiser, ``json.loads`` by default.
+            timeout: Seconds to wait for one event; ``None`` blocks forever.
 
         Returns:
             The decoded value.
 
         Raises:
             ValueError: The payload is not valid JSON.
+            WebSocketTimeout: No event arrived within ``timeout``.
             WebSocketClosed: The peer closed the connection.
 
         Example:
@@ -396,6 +454,25 @@ class WebSocket:
             ``True`` once closed, terminated or finished by the peer."""
         ...
 
+    @property
+    def close_code(self) -> Optional[int]:
+        """The close code reported by the peer, or the one this side sent.
+
+        ``None`` while the socket is open or when the transport ended without a
+        close frame.
+        """
+        ...
+
+    @property
+    def close_reason(self) -> Optional[str]:
+        """The close reason, decoded as UTF-8; ``None`` when none was sent."""
+        ...
+
+    @property
+    def subprotocol(self) -> Optional[str]:
+        """The subprotocol selected by the server during the handshake."""
+        ...
+
     def __iter__(self) -> Iterator[Message]:
         """Iterates incoming messages until the socket closes.
 
@@ -424,18 +501,43 @@ class WebSocket:
         ...
 
 
+class AsyncWebSocketConnector:
+    """Lazy async WebSocket connection.
+
+    The connection is opened by the first ``await`` or ``__aenter__``, so the
+    same object supports ``socket = await session.websocket(url)`` and
+    ``async with session.websocket(url) as socket``.  The connector is
+    single-use: after one successful open it returns that same socket.
+    """
+
+    def __await__(self) -> Generator[Any, None, "AsyncWebSocket"]:
+        """Connects and returns the open socket."""
+        ...
+
+    async def __aenter__(self) -> "AsyncWebSocket":
+        """Connects and returns the open socket."""
+        ...
+
+    async def __aexit__(self, *_exc: Any) -> None:
+        """Closes the socket."""
+        ...
+
+
 class AsyncWebSocket:
     """Asyncio WebSocket.
 
     The Core wakes the loop and this drains a batch of frames per wakeup, so a
     chatty socket does not cost one loop round trip per frame.  A socket that
     produces frames faster than they are consumed is capped at
-    :data:`MAX_QUEUED_EVENTS` frames or :data:`MAX_QUEUED_BYTES` bytes, after
-    which the connection is closed with an error rather than growing without
-    bound.
+    ``max_queue_events`` frames or ``max_queue_bytes`` bytes, after which the
+    connection is closed with an error rather than growing without bound.
 
     Attributes:
         closed: ``True`` once the socket has been closed or terminated.
+        close_code: The close code reported by the peer, or the one this side
+            sent.
+        close_reason: The close reason, decoded as UTF-8.
+        subprotocol: The subprotocol selected by the server.
 
     Example:
         >>> socket = await session.websocket("wss://echo.example.com")
@@ -444,26 +546,44 @@ class AsyncWebSocket:
         ...     print(await socket.recv_json())
     """
 
-    def __init__(self, socket: Any, loop: asyncio.AbstractEventLoop) -> None:
+    def __init__(
+        self,
+        socket: Any,
+        loop: asyncio.AbstractEventLoop,
+        max_queue_events: int = ...,
+        max_queue_bytes: int = ...,
+    ) -> None:
         """Wraps a native socket.
 
-        Prefer :meth:`open` (or :meth:`AsyncSession.websocket`), which starts the
-        socket and waits for the handshake.
+        Prefer :meth:`open`, :meth:`connect` or :meth:`AsyncSession.websocket`,
+        which start the socket and wait for the handshake.
 
         Args:
             socket: The native socket to wrap.
             loop: The running event loop the Core will wake.
+            max_queue_events: Maximum queued events before the socket errors.
+            max_queue_bytes: Maximum queued payload bytes before the socket
+                errors.
         """
         ...
 
     @classmethod
-    async def open(cls, socket: Any, timeout: Timeout = None) -> "AsyncWebSocket":
+    async def open(
+        cls,
+        socket: Any,
+        timeout: Timeout = None,
+        max_queue_events: int = ...,
+        max_queue_bytes: int = ...,
+    ) -> "AsyncWebSocket":
         """Starts the socket and waits for the handshake to open.
 
         Args:
             socket: The native socket to drive.
             timeout: Handshake deadline. On failure the native socket is
                 cancelled before the exception propagates.
+            max_queue_events: Maximum queued events before the socket errors.
+            max_queue_bytes: Maximum queued payload bytes before the socket
+                errors.
 
         Returns:
             The open :class:`AsyncWebSocket`.
@@ -472,6 +592,50 @@ class AsyncWebSocket:
             WebSocketTimeout: The handshake did not complete in time.
             WebSocketError: The handshake failed.
             WebSocketClosed: The peer closed before the handshake completed.
+        """
+        ...
+
+    @classmethod
+    def connect(
+        cls,
+        url: str,
+        session: Optional[AsyncSession] = None,
+        impersonate: Optional[Impersonate] = None,
+        proxy: Optional[str] = None,
+        proxies: Optional[Proxies] = None,
+        verify: Optional[Verify] = None,
+        origin: str = ...,
+        headers: Optional[HeadersLike] = ...,
+        timeout: Timeout = ...,
+        protocols: Optional[Sequence[str]] = ...,
+        max_queue_events: int = ...,
+        max_queue_bytes: int = ...,
+    ) -> "AsyncWebSocketConnector":
+        """Creates a lazy connector for ``url``.
+
+        Both spellings are supported::
+
+            socket = await AsyncWebSocket.connect(url)
+            async with AsyncWebSocket.connect(url) as socket:
+
+        Args:
+            url: ``ws://`` or ``wss://`` URL.
+            session: An existing session to borrow. When ``None``, a private
+                session is created and released with the socket.
+            impersonate: Profile for the handshake.
+            proxy: Proxy URL for the handshake.
+            proxies: Proxy mapping for the handshake.
+            verify: Verification setting for ``wss://``.
+            origin: Handshake ``Origin``.
+            headers: Extra handshake headers.
+            timeout: Handshake deadline.
+            protocols: Subprotocols to offer.
+            max_queue_events: Maximum queued events before the socket errors.
+            max_queue_bytes: Maximum queued payload bytes before the socket
+                errors.
+
+        Returns:
+            A connector that is both awaitable and an async context manager.
         """
         ...
 
@@ -590,7 +754,10 @@ class AsyncWebSocket:
         ...
 
     async def ping(self, payload: Any = b"") -> None:
-        """Sends an application-level keepalive.
+        """Sends an application-level empty text frame, not a control ping.
+
+        With no payload this is an empty text frame; a non-empty payload follows
+        ``send()``'s normal text/binary rule. See :meth:`WebSocket.ping`.
 
         Args:
             payload: Optional text or bytes to send.
@@ -633,6 +800,21 @@ class AsyncWebSocket:
 
         Returns:
             ``True`` once closed or terminated."""
+        ...
+
+    @property
+    def close_code(self) -> Optional[int]:
+        """The close code reported by the peer, or the one this side sent."""
+        ...
+
+    @property
+    def close_reason(self) -> Optional[str]:
+        """The close reason, decoded as UTF-8; ``None`` when none was sent."""
+        ...
+
+    @property
+    def subprotocol(self) -> Optional[str]:
+        """The subprotocol selected by the server during the handshake."""
         ...
 
     def __aiter__(self) -> "AsyncWebSocket":

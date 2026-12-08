@@ -7,6 +7,7 @@ Both classes expose the curl_cffi method names (``send_str``, ``recv_str``,
 
 import asyncio
 import json as _json
+import threading
 import time
 from collections import deque
 
@@ -19,6 +20,120 @@ OK = 1000
 #: Bounds on the queue an async socket buffers before it refuses more frames.
 MAX_QUEUED_EVENTS = 1024
 MAX_QUEUED_BYTES = 4 * 1024 * 1024
+
+
+def _decode_text(value):
+    """Decodes one Core string field, which may already be text or absent."""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    if value is None:
+        return ""
+    return str(value)
+
+
+class _SyncEventBuffer(object):
+    """Bounded hand-off between the native reader and ``recv()``.
+
+    The native socket exposes a blocking ``recv`` and nothing else, so a
+    non-destructive receive timeout needs one thread that keeps reading while
+    the caller waits on a condition with a deadline. The buffer applies the same
+    event/byte ceilings as the async path, which keeps a slow consumer from
+    turning the native queue's bound into unbounded Python memory.
+    """
+
+    def __init__(self, max_events, max_bytes):
+        self._events = deque()
+        self._bytes = 0
+        self._max_events = max(1, int(max_events))
+        self._max_bytes = max(1, int(max_bytes))
+        self._closed = False
+        self._condition = threading.Condition()
+
+    @staticmethod
+    def _size(event):
+        return len(event[1]) if event is not None else 0
+
+    def put(self, event):
+        """Queues one event, waiting while the consumer is behind."""
+        size = self._size(event)
+        with self._condition:
+            while not self._closed and self._events and (
+                    len(self._events) >= self._max_events or
+                    self._bytes + size > self._max_bytes):
+                self._condition.wait()
+            if self._closed:
+                return False
+            self._events.append(event)
+            self._bytes += size
+            self._condition.notify_all()
+            return True
+
+    def get(self, timeout=None):
+        """Pops one event, or ``None`` once the reader has finished."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        with self._condition:
+            while not self._events:
+                if self._closed:
+                    return None
+                if deadline is None:
+                    self._condition.wait()
+                    continue
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise WebSocketTimeout("WebSocket receive timed out")
+                self._condition.wait(remaining)
+            event = self._events.popleft()
+            self._bytes = max(0, self._bytes - self._size(event))
+            self._condition.notify_all()
+            return event
+
+    def close(self):
+        """Wakes both sides; queued events remain readable."""
+        with self._condition:
+            self._closed = True
+            self._condition.notify_all()
+
+
+class _AsyncWebSocketConnector(object):
+    """The object ``AsyncSession.websocket()`` returns.
+
+    It is both awaitable and an async context manager, so both spellings work::
+
+        socket = await session.websocket(url)
+        async with session.websocket(url) as socket:
+
+    Connection is lazy: constructing the connector only records the call, so a
+    coroutine that is never awaited does not create an engine.
+    """
+
+    def __init__(self, opener):
+        self._opener = opener
+        self._socket = None
+        self._lock = None
+
+    def __await__(self):
+        return self._open().__await__()
+
+    async def _open(self):
+        if self._socket is not None:
+            return self._socket
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        async with self._lock:
+            if self._socket is None:
+                self._socket = await self._opener()
+        return self._socket
+
+    async def __aenter__(self):
+        return await self._open()
+
+    async def __aexit__(self, *_exc):
+        if self._socket is not None:
+            await self._socket.close()
+
+
+#: Public name of the lazy connector returned by ``AsyncSession.websocket``.
+AsyncWebSocketConnector = _AsyncWebSocketConnector
 
 
 def _native(method, *args):
@@ -63,31 +178,102 @@ class CurlWsFrame(object):
 
 
 class WebSocket(object):
-    """Blocking WebSocket."""
+    """Blocking WebSocket.
+
+    ``WebSocket(url=...)`` connects in the constructor. ``WebSocket()`` followed
+    by :meth:`connect` is the two-step spelling; both return only after the
+    handshake has completed.
+    """
 
     def __init__(self, socket=None, url=None, session=None, impersonate=None,
-                 proxy=None, proxies=None, verify=True, origin="", headers=None,
+                 proxy=None, proxies=None, verify=None, origin="", headers=None,
                  timeout=None, protocols=None, await_open=False):
+        self._socket = None
         self._owned_session = None
         self._opened = False
         self._pending = deque()
-        if socket is None:
-            if url is None:
-                raise ValueError("WebSocket needs either a native socket or a url")
-            from .sessions import Session
-            owned = session is None
-            session = session or Session(impersonate=impersonate, proxy=proxy,
-                                        proxies=proxies, verify=verify)
-            inner = session.websocket(url, origin, headers, timeout, proxy, proxies,
-                                      impersonate, protocols, None)
-            socket = inner._socket
-            self._opened = inner._opened
-            self._pending = inner._pending
-            self._owned_session = session if owned else None
-        self._socket = socket
+        self._closed = True
+        self._close_code = None
+        self._close_reason = None
+        self._subprotocol = None
+        self._reader = None
+        self._buffer = None
+        self._recv_lock = threading.Lock()
+        self._defaults = {
+            "session": session,
+            "impersonate": impersonate,
+            "proxy": proxy,
+            "proxies": proxies,
+            "verify": verify,
+            "origin": origin,
+            "headers": headers,
+            "timeout": timeout,
+            "protocols": protocols,
+        }
+        if socket is not None:
+            self._socket = socket
+            self._closed = False
+            if await_open:
+                self._await_open(timeout)
+        elif url is not None:
+            self.connect(url)
+
+    def connect(self, url="", **kwargs):
+        """Connects this socket, or returns it when already connected.
+
+        The constructor form ``WebSocket(url=...)`` and the two-step form
+        ``WebSocket().connect(url, ...)`` are both supported. Options passed to
+        the constructor are used as defaults; ``connect`` overrides them.
+        """
+        if self._socket is not None:
+            return self
+        if not url:
+            raise ValueError("WebSocket.connect() needs a url")
+        options = dict(self._defaults)
+        options.update(kwargs)
+        options.pop("await_open", None)
+        session = options.pop("session", None)
+        impersonate = options.pop("impersonate", None)
+        proxy = options.pop("proxy", None)
+        proxies = options.pop("proxies", None)
+        verify = options.pop("verify", None)
+        origin = options.pop("origin", "")
+        headers = options.pop("headers", None)
+        timeout = options.pop("timeout", None)
+        protocols = options.pop("protocols", None)
+        if options:
+            raise TypeError("unexpected WebSocket.connect() options: %s"
+                            % ", ".join(sorted(options)))
+        from .sessions import Session
+        owned = session is None
+        session = session or Session(impersonate=impersonate, proxy=proxy,
+                                    proxies=proxies, verify=verify)
+        try:
+            inner = session.websocket(url, origin, headers, timeout, proxy,
+                                      proxies, impersonate, protocols, verify)
+        except BaseException:
+            if owned:
+                session.close()
+            raise
+        self._socket = inner._socket
+        self._opened = inner._opened
+        self._pending = inner._pending
+        self._subprotocol = inner.subprotocol
         self._closed = False
-        if await_open:
-            self._await_open(timeout)
+        self._owned_session = session if owned else None
+        return self
+
+    def _ensure_connected(self):
+        if self._socket is None:
+            raise WebSocketError(
+                "WebSocket is not connected; call connect(url) first")
+
+    def _set_close(self, code, reason):
+        if code is not None:
+            self._close_code = code
+        text = _decode_text(reason)
+        if text:
+            self._close_reason = text
 
     def _await_open(self, timeout):
         """Consumes events until the handshake opens.
@@ -96,6 +282,7 @@ class WebSocket(object):
         open, so a synchronous constructor has to block here. Frames that arrive
         with or before the open event are queued rather than dropped.
         """
+        self._ensure_connected()
         deadline = None if not timeout else time.monotonic() + timeout
         while not self._opened:
             if deadline is not None and time.monotonic() > deadline:
@@ -104,10 +291,12 @@ class WebSocket(object):
             event = _native(self._socket.recv)
             if event is None:
                 self._closed = True
-                raise WebSocketClosed("WebSocket closed before the handshake completed")
+                raise WebSocketClosed(
+                    "WebSocket closed before the handshake completed")
             kind, data, code, error = event
             if kind == "open":
                 self._opened = True
+                self._subprotocol = _decode_text(data) or None
                 return
             if kind == "error":
                 self._closed = True
@@ -115,88 +304,138 @@ class WebSocket(object):
                     name_net_error(error) if error else "WebSocket handshake failed")
             if kind in ("closed", "closing"):
                 self._closed = True
-                raise WebSocketClosed("WebSocket closed before the handshake completed",
-                                      code)
+                if kind == "closed":
+                    self._set_close(code, error)
+                raise WebSocketClosed(
+                    "WebSocket closed before the handshake completed",
+                    code, self._close_reason)
             self._pending.append(event)
 
-    def connect(self, url="", **_kwargs):
-        """Present for curl_cffi parity; construction already connects."""
-        return self
+    def _start_reader(self):
+        """Starts the thread that makes ``recv(timeout=...)`` possible."""
+        if self._reader is not None:
+            return
+        self._buffer = _SyncEventBuffer(MAX_QUEUED_EVENTS, MAX_QUEUED_BYTES)
+        while self._pending:
+            self._buffer.put(self._pending.popleft())
+        thread = threading.Thread(target=self._read_loop,
+                                  name="chrome-client-websocket",
+                                  daemon=True)
+        self._reader = thread
+        thread.start()
+
+    def _read_loop(self):
+        buffer = self._buffer
+        try:
+            while True:
+                event = _native(self._socket.recv)
+                if not buffer.put(event):
+                    return
+                if event is None or event[0] in ("closed", "error"):
+                    return
+        except BaseException as error:
+            buffer.put(("error", b"", None, str(error)))
+        finally:
+            buffer.close()
+
+    def _read_event(self, timeout):
+        if self._reader is None:
+            if timeout is None:
+                return _native(self._socket.recv)
+            self._start_reader()
+        return self._buffer.get(timeout)
 
     # -- sending ------------------------------------------------------------
     def send(self, data):
+        self._ensure_connected()
         if isinstance(data, str):
             return _native(self._socket.send_text, data)
         return _native(self._socket.send_bytes, bytes(data))
 
     def send_str(self, text):
+        self._ensure_connected()
         return _native(self._socket.send_text, text)
 
     def send_bytes(self, data):
+        self._ensure_connected()
         return _native(self._socket.send_bytes, bytes(data))
 
     send_binary = send_bytes
 
     def send_json(self, value, dumps=_json.dumps):
+        self._ensure_connected()
         return _native(self._socket.send_text, dumps(value))
 
     def ping(self, payload=b""):
-        # The Core answers protocol-level pings itself; an application ping is a
-        # zero-length text frame, which is the closest honest equivalent.
-        return self.send(payload)
+        """Sends an application-level empty text frame, not a control ping.
+
+        The Core answers protocol-level ping frames itself, so there is no
+        control-frame ping to expose here. With no payload this sends an empty
+        text frame; a non-empty payload follows ``send()``'s normal rule (text
+        for ``str``, binary for bytes). Do not use it as a keepalive unless the
+        server's protocol treats that message that way; it is not a substitute
+        for ``websockets``' ``ping_interval``/``ping_timeout``.
+        """
+        self._ensure_connected()
+        if payload:
+            return self.send(payload)
+        return self.send_str("")
 
     # -- receiving ----------------------------------------------------------
-    def _next(self):
-        # Every other call that crosses the ABI goes through _native(); recv()
-        # did not, so an unconnected or already-released socket raised a bare
-        # RuntimeError("WebSocket is not connected") past every
-        # ``except RequestException``. Measured on a native socket built by
-        # _open_websocket() but never connected: recv()/recv_str()/
-        # recv_fragment() all leaked it.
-        event = self._pending.popleft() if self._pending \
-            else _native(self._socket.recv)
-        if event is None:
-            self._closed = True
-            return None
-        kind, data, code, error = event
-        if kind == "error":
-            self._closed = True
-            raise WebSocketError(
-                name_net_error(error) if error else "WebSocket failure")
-        if kind in ("closed", "closing"):
-            self._closed = True
+    def _next(self, timeout=None):
+        self._ensure_connected()
+        while True:
+            event = self._pending.popleft() if self._pending \
+                else self._read_event(timeout)
+            if event is None:
+                self._closed = True
+                return None
+            kind, data, code, error = event
+            if kind == "error":
+                self._closed = True
+                raise WebSocketError(
+                    name_net_error(error) if error else "WebSocket failure")
             if kind == "closed":
-                raise WebSocketClosed("WebSocket closed", code)
-            return None
-        return kind, data
+                self._closed = True
+                self._set_close(code, error)
+                raise WebSocketClosed("WebSocket closed", code,
+                                      self._close_reason)
+            if kind == "closing":
+                # The Core reports Closing before Closed. Waiting for the
+                # terminal event is what makes close_code/close_reason reliable.
+                self._closed = True
+                continue
+            return kind, data
 
-    def recv_fragment(self):
-        result = self._next()
+    def recv_fragment(self, timeout=None):
+        with self._recv_lock:
+            result = self._next(timeout)
         if result is None:
             return b"", CurlWsFrame.CLOSE
         kind, data = result
         return data, kind
 
-    def recv(self):
-        while True:
-            result = self._next()
-            if result is None:
-                return None
-            kind, data = result
-            if kind == "open":
-                continue
-            return data.decode("utf-8", "replace") if kind == "text" else data
+    def recv(self, timeout=None):
+        with self._recv_lock:
+            while True:
+                result = self._next(timeout)
+                if result is None:
+                    return None
+                kind, data = result
+                if kind == "open":
+                    continue
+                return data.decode("utf-8", "replace") if kind == "text" else data
 
-    def recv_str(self):
-        value = self.recv()
+    def recv_str(self, timeout=None):
+        value = self.recv(timeout)
         return value if isinstance(value, str) else (value or b"").decode("utf-8", "replace")
 
-    def recv_bytes(self):
-        value = self.recv()
+    def recv_bytes(self, timeout=None):
+        value = self.recv(timeout)
         return value.encode("utf-8") if isinstance(value, str) else value
 
-    def recv_json(self, loads=_json.loads):
-        return loads(self.recv_str())
+    def recv_json(self, loads=_json.loads, timeout=None):
+        return loads(self.recv_str(timeout))
 
     def run_forever(self, url="", on_message=None, on_error=None, on_open=None,
                     on_close=None, **_kwargs):
@@ -223,10 +462,17 @@ class WebSocket(object):
             self.close()
 
     def close(self, code=OK, message=b""):
+        if self._socket is None:
+            self._closed = True
+            self._release_owned_session()
+            return None
         if self._closed:
+            self._release_owned_session()
             return None
         reason = message.decode("utf-8", "replace") if isinstance(message, bytes) \
             else (message or "")
+        if self._buffer is not None:
+            self._buffer.close()
         # Ask the Core first, as terminate() does: setting _closed before a call
         # that can raise left this object reporting a state the native socket
         # never reached, and turned every later close() into a silent no-op, so
@@ -241,14 +487,25 @@ class WebSocket(object):
             # tear down a context the socket still uses.
             self._release_owned_session()
         self._closed = True
+        if self._close_code is None:
+            self._close_code = code
+            self._close_reason = reason or None
         return result
 
     def terminate(self):
+        if self._socket is None:
+            self._closed = True
+            self._release_owned_session()
+            return None
+        if self._buffer is not None:
+            self._buffer.close()
         # The Core is asked first: marking the socket closed before a call that
         # raises left this object claiming a state the native socket never
         # reached.
         result = _native(self._socket.cancel)
         self._closed = True
+        if self._close_code is None:
+            self._close_code = WsCloseCode.ABNORMAL
         # close() released the Session this socket owns; terminate() did not,
         # so `WebSocket(url=...)` followed by terminate() leaked a whole
         # Chromium Engine. Released only after the Core accepted the cancel, so
@@ -270,7 +527,24 @@ class WebSocket(object):
 
     @property
     def closed(self):
+        if self._socket is None:
+            return True
         return self._closed or self._socket.is_finished()
+
+    @property
+    def close_code(self):
+        """The close code reported by the peer, or the one this side sent."""
+        return self._close_code
+
+    @property
+    def close_reason(self):
+        """The close reason, decoded as UTF-8; ``None`` when none was sent."""
+        return self._close_reason
+
+    @property
+    def subprotocol(self):
+        """The subprotocol selected by the server, or ``None``."""
+        return self._subprotocol
 
     def __iter__(self):
         while True:
@@ -293,10 +567,13 @@ class AsyncWebSocket(object):
     """Asyncio WebSocket.
 
     The Core wakes the loop and this drains a batch of frames per wakeup, so a
-    chatty socket does not cost one loop round trip per frame.
+    chatty socket does not cost one loop round trip per frame. ``max_queue_events``
+    and ``max_queue_bytes`` bound the Python-side queue; exceed either and the
+    socket is closed with an error rather than growing without limit.
     """
 
-    def __init__(self, socket, loop):
+    def __init__(self, socket, loop, max_queue_events=MAX_QUEUED_EVENTS,
+                 max_queue_bytes=MAX_QUEUED_BYTES):
         self._socket = socket
         self._loop = loop
         self._events = deque()
@@ -305,9 +582,17 @@ class AsyncWebSocket(object):
         self._recv_active = False
         self._closed = False
         self._opened = False
+        self._owned_session = None
+        self._subprotocol = None
+        self._close_code = None
+        self._close_reason = None
+        self._max_queue_events = max(1, int(max_queue_events))
+        self._max_queue_bytes = max(1, int(max_queue_bytes))
 
     @classmethod
-    async def open(cls, socket, timeout=None):
+    async def open(cls, socket, timeout=None,
+                   max_queue_events=MAX_QUEUED_EVENTS,
+                   max_queue_bytes=MAX_QUEUED_BYTES):
         """Starts the socket and waits for the handshake to open.
 
         Same reason as the synchronous path: the Core rejects `send()` and
@@ -315,7 +600,7 @@ class AsyncWebSocket(object):
         """
         loop = asyncio.get_running_loop() if hasattr(asyncio, "get_running_loop") \
             else asyncio.get_event_loop()
-        instance = cls(socket, loop)
+        instance = cls(socket, loop, max_queue_events, max_queue_bytes)
         socket.start_async(loop, instance._drain)
         try:
             await instance._await_open(timeout)
@@ -327,6 +612,71 @@ class AsyncWebSocket(object):
             raise
         return instance
 
+    @classmethod
+    def connect(cls, url, session=None, impersonate=None, proxy=None,
+                proxies=None, verify=None, origin="", headers=None,
+                timeout=None, protocols=None,
+                max_queue_events=MAX_QUEUED_EVENTS,
+                max_queue_bytes=MAX_QUEUED_BYTES):
+        """Creates a lazy connector for ``url``.
+
+        Both spellings work::
+
+            socket = await AsyncWebSocket.connect(url)
+            async with AsyncWebSocket.connect(url) as socket:
+
+        When ``session`` is omitted the connector owns a private
+        :class:`AsyncSession` and closes it with the socket.
+        """
+        return AsyncWebSocketConnector(
+            lambda: cls._connect(url, session, impersonate, proxy, proxies,
+                                 verify, origin, headers, timeout, protocols,
+                                 max_queue_events, max_queue_bytes))
+
+    @classmethod
+    async def _from_session(cls, session, url, origin="", headers=None,
+                            timeout=None, proxy=None, proxies=None,
+                            impersonate=None, protocols=None, verify=None,
+                            max_queue_events=MAX_QUEUED_EVENTS,
+                            max_queue_bytes=MAX_QUEUED_BYTES):
+        socket = session._open_websocket(url, origin, headers, timeout, proxy,
+                                         proxies, impersonate, protocols,
+                                         verify)
+        return await cls.open(
+            socket,
+            timeout=timeout if timeout is not None else session.timeout,
+            max_queue_events=max_queue_events,
+            max_queue_bytes=max_queue_bytes)
+
+    @classmethod
+    async def _connect(cls, url, session=None, impersonate=None, proxy=None,
+                       proxies=None, verify=None, origin="", headers=None,
+                       timeout=None, protocols=None,
+                       max_queue_events=MAX_QUEUED_EVENTS,
+                       max_queue_bytes=MAX_QUEUED_BYTES):
+        from .sessions import AsyncSession
+        owned = session is None
+        session = session or AsyncSession(impersonate=impersonate, proxy=proxy,
+                                          proxies=proxies, verify=verify)
+        try:
+            instance = await cls._from_session(
+                session, url, origin, headers, timeout, proxy, proxies,
+                impersonate, protocols, verify, max_queue_events,
+                max_queue_bytes)
+        except BaseException:
+            if owned:
+                await session.aclose()
+            raise
+        instance._owned_session = session if owned else None
+        return instance
+
+    def _set_close(self, code, reason):
+        if code is not None:
+            self._close_code = code
+        text = _decode_text(reason)
+        if text:
+            self._close_reason = text
+
     async def _await_open(self, timeout):
         deadline = None if not timeout else self._loop.time() + timeout
         while not self._opened:
@@ -335,6 +685,7 @@ class AsyncWebSocket(object):
                 if kind == "open":
                     self._events.popleft()
                     self._opened = True
+                    self._subprotocol = _decode_text(data) or None
                     return
                 if kind == "error":
                     self._events.popleft()
@@ -344,8 +695,11 @@ class AsyncWebSocket(object):
                 if kind in ("closed", "closing"):
                     self._events.popleft()
                     self._closed = True
+                    if kind == "closed":
+                        self._set_close(code, error)
                     raise WebSocketClosed(
-                        "WebSocket closed before the handshake completed", code)
+                        "WebSocket closed before the handshake completed",
+                        code, self._close_reason)
                 # A data frame that raced ahead of the open event stays queued.
                 self._opened = True
                 return
@@ -385,8 +739,8 @@ class AsyncWebSocket(object):
             return
         _kind, data, _code, _error = event
         size = len(data)
-        if len(self._events) >= MAX_QUEUED_EVENTS or \
-                self._queued_bytes + size > MAX_QUEUED_BYTES:
+        if len(self._events) >= self._max_queue_events or \
+                self._queued_bytes + size > self._max_queue_bytes:
             self._closed = True
             try:
                 self._socket.cancel()
@@ -404,25 +758,29 @@ class AsyncWebSocket(object):
             raise WebSocketError("concurrent recv() is not supported")
         self._recv_active = True
         try:
-            while not self._events:
-                if self._closed:
-                    return None
-                self._wake.clear()
-                await self._wake.wait()
-            kind, data, code, error = self._events.popleft()
-            self._queued_bytes = max(0, self._queued_bytes - len(data))
+            while True:
+                while not self._events:
+                    if self._closed:
+                        return None
+                    self._wake.clear()
+                    await self._wake.wait()
+                kind, data, code, error = self._events.popleft()
+                self._queued_bytes = max(0, self._queued_bytes - len(data))
+                if kind == "error":
+                    self._closed = True
+                    raise WebSocketError(
+                        name_net_error(error) if error else "WebSocket failure")
+                if kind == "closed":
+                    self._closed = True
+                    self._set_close(code, error)
+                    raise WebSocketClosed("WebSocket closed", code,
+                                          self._close_reason)
+                if kind == "closing":
+                    # Wait for the terminal event so close metadata is complete.
+                    continue
+                return kind, data
         finally:
             self._recv_active = False
-        if kind == "error":
-            self._closed = True
-            raise WebSocketError(
-                name_net_error(error) if error else "WebSocket failure")
-        if kind in ("closed", "closing"):
-            self._closed = True
-            if kind == "closed":
-                raise WebSocketClosed("WebSocket closed", code)
-            return None
-        return kind, data
 
     async def recv_fragment(self):
         result = await self._next()
@@ -469,10 +827,19 @@ class AsyncWebSocket(object):
         return _native(self._socket.send_text, dumps(value))
 
     async def ping(self, payload=b""):
-        return await self.send(payload)
+        """Sends an application-level empty text frame, not a control ping.
+
+        See :meth:`WebSocket.ping`; with no payload this is an empty text frame,
+        and a non-empty payload follows ``send()``'s normal text/binary rule.
+        This is not a substitute for protocol-level keepalive.
+        """
+        if payload:
+            return await self.send(payload)
+        return await self.send_str("")
 
     async def close(self, code=OK, message=b""):
         if self._closed:
+            await self._release_owned_session()
             return None
         # Same order as the synchronous path: the Core is asked first, so a
         # failed close leaves _closed reporting the state the socket is really
@@ -484,9 +851,15 @@ class AsyncWebSocket(object):
             pass
         reason = message.decode("utf-8", "replace") if isinstance(message, bytes) \
             else (message or "")
-        result = _native(self._socket.close, code, reason)
+        try:
+            result = _native(self._socket.close, code, reason)
+        finally:
+            await self._release_owned_session()
         self._closed = True
         self._wake.set()
+        if self._close_code is None:
+            self._close_code = code
+            self._close_reason = reason or None
         return result
 
     aclose = close
@@ -497,11 +870,34 @@ class AsyncWebSocket(object):
         result = _native(self._socket.cancel)
         self._closed = True
         self._wake.set()
+        if self._close_code is None:
+            self._close_code = WsCloseCode.ABNORMAL
+        await self._release_owned_session()
         return result
+
+    async def _release_owned_session(self):
+        session, self._owned_session = self._owned_session, None
+        if session is not None:
+            await session.aclose()
 
     @property
     def closed(self):
         return self._closed
+
+    @property
+    def close_code(self):
+        """The close code reported by the peer, or the one this side sent."""
+        return self._close_code
+
+    @property
+    def close_reason(self):
+        """The close reason, decoded as UTF-8; ``None`` when none was sent."""
+        return self._close_reason
+
+    @property
+    def subprotocol(self):
+        """The subprotocol selected by the server, or ``None``."""
+        return self._subprotocol
 
     def __aiter__(self):
         return self
