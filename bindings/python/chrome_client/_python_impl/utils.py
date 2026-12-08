@@ -416,15 +416,25 @@ def environ_proxy_map():
         # Keys-only iteration: os.environ.items() materialises every pair, which
         # measured 2.1 us against 1.1 us for the keys alone. This path runs on a
         # platform without os.environb (Windows), where iteration yields str.
-        lowered = name.lower()
-        if not lowered.endswith("_proxy"):
-            continue
+        if os.name == "nt":
+            # Windows' _Environ normalises every key to upper-case on insert
+            # and lookup. Avoid allocating a lowercase copy for every unrelated
+            # process variable on this per-request path; lowercase only a
+            # matching proxy key when constructing the public result.
+            if not name.endswith("_PROXY"):
+                continue
+            scheme = name[:-6].lower()
+        else:
+            lowered = name.lower()
+            if not lowered.endswith("_proxy"):
+                continue
+            scheme = lowered[:-6]
         value = os.environ.get(name)
         if not value:
             continue
         if found is None:
             found = {}
-        found[lowered[:-6]] = value
+        found[scheme] = value
     return found
 
 
