@@ -6,7 +6,7 @@
   "target": "macos-arm64",
   "triple": "aarch64-apple-darwin",
   "library": "libminicronet.dylib",
-  "sha256": "e62f1812d83ae5060c157ffc9a0e1ffc87b97eedf15a20cfd4a25f7099ba1d0a",
+  "sha256": "a5ae82884ab11c581574f5f3aa55f6adc35f9037954a52309d46d8f2cf06a52e",
   "size_bytes": 7477008,
   "runtime_dependencies": [],
   "core_sources_sha256": "fa8913c076db32c50e2a11f623846eda0dbe00bb6a480847dab025fde56be482"

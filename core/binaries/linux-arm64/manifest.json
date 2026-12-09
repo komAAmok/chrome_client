@@ -6,7 +6,7 @@
   "target": "linux-arm64",
   "triple": "aarch64-unknown-linux-gnu",
   "library": "libminicronet.so",
-  "sha256": "2ddc7c26b6f698a29a54a4bb3651aa42a439815e52d27633ab582447c795a0ec",
+  "sha256": "ae4cfbd480eef66b333b9b31306b3b943f6c8dd78eab4cdd907656341834463d",
   "size_bytes": 8313696,
   "runtime_dependencies": [
     "libc.so.6",

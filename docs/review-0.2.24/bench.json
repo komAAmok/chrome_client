@@ -1,0 +1,79 @@
+{
+  "abi_version": 18,
+  "async_concurrency_128": {
+    "concurrency": 128,
+    "cpu_ms_per_request": 1.769,
+    "distinct_cache_keys": 200,
+    "latency_ms_p50": 72.63,
+    "latency_ms_p99": 88.33,
+    "requests": 200,
+    "requests_per_second": 1292.9,
+    "seconds": 0.155
+  },
+  "async_concurrency_32": {
+    "concurrency": 32,
+    "cpu_ms_per_request": 1.716,
+    "distinct_cache_keys": 200,
+    "latency_ms_p50": 22.77,
+    "latency_ms_p99": 27.74,
+    "requests": 200,
+    "requests_per_second": 1326.7,
+    "seconds": 0.151
+  },
+  "core_version": "0.2.24",
+  "facade_path": "/home/sj/\u684c\u9762/chrome_client/bindings/python/chrome_client/__init__.py",
+  "fixture_process": true,
+  "native_module": "chrome_client_native",
+  "native_path": "/home/sj/\u684c\u9762/chrome_client/target/release/libchrome_client_native.so",
+  "python": "3.12.3",
+  "server": "http://127.0.0.1:43021",
+  "stalled_consumer_isolation": {
+    "other_engine": {
+      "completed": 20,
+      "failed": 0,
+      "latency_ms_max": 6.28,
+      "latency_ms_p50": 1.88
+    },
+    "probes": 20,
+    "same_engine": {
+      "completed": 20,
+      "failed": 0,
+      "latency_ms_max": 4.08,
+      "latency_ms_p50": 1.95
+    },
+    "timeout_seconds": 5.0
+  },
+  "stream_throughput_64mib": {
+    "bytes": 67108864,
+    "mib_per_second": 367.3,
+    "read_chunk_bytes": 65536,
+    "seconds": 0.174
+  },
+  "sync_concurrency_32": {
+    "concurrency": 32,
+    "cpu_ms_per_request": 1.689,
+    "distinct_cache_keys": 200,
+    "latency_ms_p50": 21.11,
+    "latency_ms_p99": 30.73,
+    "requests": 200,
+    "requests_per_second": 1213.7,
+    "seconds": 0.165
+  },
+  "sync_concurrency_8": {
+    "concurrency": 8,
+    "cpu_ms_per_request": 1.592,
+    "distinct_cache_keys": 200,
+    "latency_ms_p50": 5.86,
+    "latency_ms_p99": 9.06,
+    "requests": 200,
+    "requests_per_second": 1258.7,
+    "seconds": 0.159
+  },
+  "sync_sequential_1kib": {
+    "latency_ms_p50": 1.7,
+    "latency_ms_p95": 2.42,
+    "requests": 200,
+    "requests_per_second": 557.2,
+    "seconds": 0.359
+  }
+}

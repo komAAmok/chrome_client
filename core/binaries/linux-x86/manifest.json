@@ -6,7 +6,7 @@
   "target": "linux-x86",
   "triple": "i686-unknown-linux-gnu",
   "library": "libminicronet.so",
-  "sha256": "c9ea72f8a884fc4f512232371377cd58e4d56c0347d08c8b9a8a4555195c30f0",
+  "sha256": "057fba33e9399f307de782eabbf5e9ee79bfd8cc607ef4421c35ebf1112c9b9f",
   "size_bytes": 8269576,
   "runtime_dependencies": [
     "libc.so.6",

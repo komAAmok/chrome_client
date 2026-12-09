@@ -6,7 +6,7 @@
   "target": "linux-armv7",
   "triple": "armv7-unknown-linux-gnueabihf",
   "library": "libminicronet.so",
-  "sha256": "10c96eba2c0485082c1019f8a81aa9ed0b15c78236039eb74aadaa5a65f1381a",
+  "sha256": "66621b46c5c50740841c730f8f16c731b90cad0bc75460aa4b5726a3b88cba37",
   "size_bytes": 6254888,
   "runtime_dependencies": [
     "libc.so.6",
