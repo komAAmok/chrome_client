@@ -222,6 +222,15 @@ class WebSocketError(RequestException):
     """A WebSocket failed: handshake, framing or transport."""
 
 
+
+
+class WebSocketBackpressure(WebSocketError):
+    """The send queue bound was reached; the frame was not queued.
+
+    The socket is still open and healthy: this is a retry, not a failure.
+    """
+
+
 class WebSocketClosed(WebSocketError):
     """The WebSocket closed, either locally or by the peer.
 

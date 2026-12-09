@@ -350,6 +350,10 @@ PY
     || die "$target: no minicronet/<version> marker in the artifact"
   [[ "$artifact_version" == "$workspace_version" ]] \
     || die "$target: artifact reports $artifact_version but the workspace version is $workspace_version; rebuild the Core after a version bump"
+
+
+
+
   printf 'OK %-16s %s (%s bytes, version %s)\n' "$target" "$library" "$actual_size" "$artifact_version"
 done
 

@@ -27,14 +27,18 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "core" / "source"
 BINARIES = ROOT / "core" / "binaries"
 
-GENERATED = "minicronet_version_generated.h"
+# Both headers are written into the checkout by tools/sync-core.sh after the
+# source copy, so the committed placeholders and the built tree differ on
+# purpose. Hashing them would make every artifact look stale.
+GENERATED = ("minicronet_version_generated.h",
+             "minicronet_chromium_version_generated.h")
 
 
 def inputs():
     files = list(SOURCE.glob("*.cc")) + list(SOURCE.glob("*.c"))
     files += list((SOURCE / "minicronet").glob("*.h"))
     files.append(SOURCE / "BUILD.gn")
-    return sorted(path for path in files if path.name != GENERATED)
+    return sorted(path for path in files if path.name not in GENERATED)
 
 
 def fingerprint():

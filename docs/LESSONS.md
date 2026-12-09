@@ -3324,7 +3324,7 @@ profile 在发出任何字节前被拒（服务端计数为 0）；模块级调�
 ## 100. 「不传」不是「不要」：默认值也是一段身份，而且会随构建漂移
 
 **现象**：`Session()` 过去把 `impersonate=None` 原样送到 Core，Core 回退到
-`chromium_current`：User-Agent 是构建所基于的 Chromium（实测 `Chrome/157.0.0.0`），
+`chromium_current`：User-Agent 是构建所基于的 Chromium（当前产物为 `Chrome/156.0.0.0`，由 `chrome/VERSION` 生成），
 线上只有 `Host` / `Connection` / `User-Agent` / `Accept-Encoding` 四个字段。而本构建
 已经能复现到 `chrome_158`。最省事的调用方式拿到的身份，比库里最新的 profile 还旧一代。
 

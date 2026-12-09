@@ -126,7 +126,14 @@ class WebSocket::EventHandler final : public net::WebSocketEventInterface {
     return owner_->pending_data_.load(std::memory_order_acquire) != 0;
   }
 
-  void OnSendDataFrameDone() override {}
+  void OnSendDataFrameDone() override {
+    // Fires once per completed write, NOT when the queue reaches empty: see
+    // OnWriteDone (net/websockets/websocket_channel.cc:583-598), which calls
+    // this only in the branch where data_to_send_next_ was already null. The
+    // frame size is not reported, so the queued depth cannot be maintained
+    // from here alone; the Core accounts for accepted bytes and compares.
+    owner_->OnSendQueueBytesWritten(0);
+  }
   void OnClosingHandshake() override { owner_->OnClosing(); }
 
   void OnDropChannel(bool was_clean,
@@ -181,6 +188,8 @@ WebSocket::WebSocket(
     std::vector<std::pair<std::string, std::string>> headers,
     mn_websocket_callbacks_t callbacks,
     uint64_t timeout_ms,
+    uint32_t max_send_queue_bytes,
+    uint32_t close_timeout_ms,
     mn_websocket_t* public_handle)
     : engine_(std::move(engine)),
       callback_runner_(base::ThreadPool::CreateSequencedTaskRunner({})),
@@ -190,7 +199,9 @@ WebSocket::WebSocket(
       headers_(std::move(headers)),
       callbacks_(callbacks),
       timeout_ms_(timeout_ms),
-      public_handle_(public_handle) {}
+      public_handle_(public_handle),
+      max_send_queue_bytes_(max_send_queue_bytes),
+      close_timeout_ms_(close_timeout_ms) {}
 
 WebSocket::~WebSocket() = default;
 
@@ -215,6 +226,23 @@ mn_result_t WebSocket::Send(mn_websocket_message_type_t type,
       (type != MN_WEBSOCKET_MESSAGE_TEXT &&
        type != MN_WEBSOCKET_MESSAGE_BINARY)) {
     return MN_ERROR_INVALID_STATE;
+  }
+  // ABI 18. Checked here, on the calling thread, so the caller learns before
+  // the frame is copied into a task: a 256 KiB frame rejected after copying
+  // would already have cost the memory this bound exists to cap.
+  if (max_send_queue_bytes_ != 0) {
+    const uint64_t accepted = bytes_sent_to_core_.load(std::memory_order_acquire);
+    const uint64_t written = bytes_written_.load(std::memory_order_acquire);
+    // Depth is what the Core accepted minus what Chromium reported written.
+    // Derived rather than decremented, so a late or coalesced write report
+    // cannot make the two disagree.
+    const uint64_t queued = accepted > written ? accepted - written : 0;
+    if (queued + data.size() > max_send_queue_bytes_) {
+      return MN_ERROR_BACKPRESSURE;
+    }
+    bytes_sent_to_core_.fetch_add(data.size(), std::memory_order_acq_rel);
+  } else {
+    // Unbounded: no accounting, so the v17 path pays nothing.
   }
   engine_->task_runner()->PostTask(
       FROM_HERE, base::BindOnce(&WebSocket::SendOnNetworkThread,
@@ -267,6 +295,15 @@ void WebSocket::StartOnNetworkThread() {
                     engine_->user_agent());
   channel_ = std::make_unique<net::WebSocketChannel>(
       std::make_unique<EventHandler>(this), engine_->context());
+  // ABI 18. SetClosingHandshakeTimeoutForTesting is the only injection point the
+  // current Chromium API offers for this value; it is public despite the name
+  // (net/websockets/websocket_channel.h:156). If a Chromium revision removes it,
+  // this line stops compiling -- which is the behaviour change worth failing on,
+  // rather than a socket that silently keeps waiting 60 seconds.
+  if (close_timeout_ms_ != 0) {
+    channel_->SetClosingHandshakeTimeoutForTesting(
+        base::Milliseconds(close_timeout_ms_));
+  }
   url::Origin origin = url::Origin::Create(origin_url);
   // `target_network` binds the request to a specific Android network. The Core
   // exposes no such concept, so the neutral value is used: it is what Chromium
@@ -320,6 +357,8 @@ void WebSocket::CancelOnNetworkThread() {
   opened_.store(false);
   closing_.store(true);
   pending_data_.store(0, std::memory_order_release);
+  bytes_sent_to_core_.store(0, std::memory_order_release);
+  bytes_written_.store(0, std::memory_order_release);
   channel_.reset();
   auto callback = callbacks_.on_failure;
   void* user_data = callbacks_.user_data;
@@ -419,6 +458,23 @@ void WebSocket::ResumeReading() {
   }
 }
 
+void WebSocket::OnSendQueueBytesWritten(uint64_t bytes) {
+  // Chromium reports "a write completed with nothing left queued behind it",
+  // not a byte count: OnWriteDone passes no size
+  // (net/websockets/websocket_channel.cc:591-597). At that instant everything
+  // the Core has accepted so far has been handed to the OS, so the accepted
+  // total becomes the written total.
+  //
+  // A snapshot, not a reset. Frames accepted after this load stay counted
+  // because the depth is recomputed as (accepted - written) on the next Send;
+  // resetting both to zero would forget them and make the queue look emptier
+  // than it is -- which is exactly how an earlier version of this code let 4.6
+  // MiB through a 1 MiB bound.
+  const uint64_t accepted = bytes_sent_to_core_.load(std::memory_order_acquire);
+  bytes_written_.store(accepted, std::memory_order_release);
+  (void)bytes;
+}
+
 void WebSocket::OnClosing() {
   closing_.store(true);
   if (!callbacks_.on_closing) {
@@ -448,6 +504,8 @@ void WebSocket::OnClosed(bool was_clean,
   opened_.store(false);
   closing_.store(true);
   pending_data_.store(0, std::memory_order_release);
+  bytes_sent_to_core_.store(0, std::memory_order_release);
+  bytes_written_.store(0, std::memory_order_release);
   channel_.reset();
   auto callback = callbacks_.on_closed;
   void* user_data = callbacks_.user_data;
@@ -487,6 +545,8 @@ void WebSocket::CompleteFailure(mn_result_t result,
   opened_.store(false);
   closing_.store(true);
   pending_data_.store(0, std::memory_order_release);
+  bytes_sent_to_core_.store(0, std::memory_order_release);
+  bytes_written_.store(0, std::memory_order_release);
   channel_.reset();
   auto callback = callbacks_.on_failure;
   void* user_data = callbacks_.user_data;

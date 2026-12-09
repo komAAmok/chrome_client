@@ -363,7 +363,7 @@ Three limits on that:
   that explicitly asked for no profile must not start looking like Chrome.
   Omitting `impersonate` is *not* that request: it selects the newest pinned
   major, because the Core's `chromium_current` still sends the UA of whatever
-  revision the binary was built from (measured: Chrome/157.0.0.0) with a
+  revision the binary was built from (Chrome/156.0.0.0) with a
   four-field block -- an identity older than every capture in this tree.
   A caller-supplied `user_agent=` also keeps the implicit profile out, because
   the Core rejects a UA whose version differs from a pinned profile's

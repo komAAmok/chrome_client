@@ -44,6 +44,8 @@ pub enum Error {
     CacheMiss,
     ProfileConflict,
     ProfileUnsupported,
+    /// ABI 18: the send queue bound would be crossed; the frame was not queued.
+    Backpressure,
     CallbackPanic,
     BufferLimit,
     Native(i32),
@@ -67,6 +69,7 @@ impl From<sys::mn_result_t> for Error {
             sys::mn_result_t::MN_ERROR_CACHE_MISS => Self::CacheMiss,
             sys::mn_result_t::MN_ERROR_PROFILE_CONFLICT => Self::ProfileConflict,
             sys::mn_result_t::MN_ERROR_PROFILE_UNSUPPORTED => Self::ProfileUnsupported,
+            sys::mn_result_t::MN_ERROR_BACKPRESSURE => Self::Backpressure,
             sys::mn_result_t::MN_OK => Self::Native(0),
             other => Self::Native(other.0),
         }

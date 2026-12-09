@@ -13,6 +13,7 @@
 name = windows-x86_64
 target_cpu = x64
 target_os = win
+chromium_major = 156
 
 [compile_flags]
 CAN_UNWIND_WITH_FRAME_POINTERS = 0

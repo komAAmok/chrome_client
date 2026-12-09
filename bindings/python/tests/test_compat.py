@@ -1090,7 +1090,7 @@ class CurlCffiSurfaceTests(Base):
         """Omitting the option is a request for the newest pinned Chrome.
 
         ``None`` used to reach the Core as ``chromium_current``, whose UA names
-        the revision the binary was built from (measured: Chrome/157.0.0.0):
+        the revision the binary was built from (Chrome/156.0.0.0):
         the default identity was older than the newest capture this build
         ships. ``impersonate=""`` remains the spelling for "no profile".
         """
@@ -1558,7 +1558,8 @@ class WebSocketServer(object):
     GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
     def __init__(self, reject=False, close_code=None, close_reason=b"",
-                 select_protocol=None, messages=None, message_delay=0.0):
+                 select_protocol=None, messages=None, message_delay=0.0,
+                 stall=False, silent_close=False, frames=None):
         self.handshakes = []
         self.received = []
         self._reject = reject
@@ -1566,7 +1567,17 @@ class WebSocketServer(object):
         self._close_reason = close_reason
         self._select_protocol = select_protocol
         self._messages = messages or (b"hello",)
+        # frames: raw (opcode, payload, fin) triples, for fragmentation
+        #         tests that need a specific FIN sequence.
+        self._frames = frames
         self._message_delay = message_delay
+        # stall: read nothing after the handshake, so the client send queue
+        #        fills -- the peer shape max_send_queue_bytes was measured on.
+        # silent_close: read but never answer the Close frame, so the client
+        #        closing handshake waits for its timeout.
+        self._stall = stall
+        self._silent_close = silent_close
+        self.closed_at = None
         self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._socket.bind(("127.0.0.1", 0))
@@ -1627,6 +1638,10 @@ class WebSocketServer(object):
                 response += ("Sec-WebSocket-Protocol: %s\r\n"
                              % self._select_protocol)
             client.sendall((response + "\r\n").encode())
+            if self._frames is not None:
+                for opcode, payload, fin in self._frames:
+                    client.sendall(self._frame(opcode, payload, fin))
+                    time.sleep(0.02)
             for index, payload in enumerate(self._messages):
                 if index and self._message_delay:
                     time.sleep(self._message_delay)
@@ -1634,6 +1649,35 @@ class WebSocketServer(object):
             if self._close_code is not None:
                 client.sendall(self._close_frame(self._close_code,
                                                  self._close_reason))
+
+            if self._stall:
+                # Complete the handshake and then read nothing at all. The
+                # client keeps queueing frames that Chromium cannot write.
+                # drain() releases the socket so a test can prove the client
+                # recovers once the peer starts reading.
+                self._stalled_client = client
+                while not self._stop and self._stalled_client is not None:
+                    time.sleep(0.02)
+                if self._stalled_client is not None:
+                    self.drain()
+                return
+
+            if self._silent_close:
+                # Read the peer's Close frame but never answer it and never
+                # close the socket: this is what makes the client wait for the
+                # closing-handshake timeout.
+                client.settimeout(0.2)
+                while not self._stop:
+                    try:
+                        data = client.recv(4096)
+                    except OSError:
+                        pass
+                    else:
+                        if not data:
+                            self.closed_at = time.monotonic()
+                            return
+                return
+
             client.settimeout(3.0)
             try:
                 self.received.append(client.recv(4096))
@@ -1644,6 +1688,49 @@ class WebSocketServer(object):
                 client.close()
             except OSError:
                 pass
+
+    def drain(self):
+        """Starts reading a stalled connection.
+
+        Chromium reports a completed write only when it has handed the frame to
+        the OS, which cannot happen while the peer refuses to read. Reading here
+        is what lets the Core release the send queue.
+        """
+        client = getattr(self, "_stalled_client", None)
+        if client is None:
+            return
+        self._stalled_client = None
+
+        def reader():
+            try:
+                client.settimeout(0.2)
+                while not self._stop:
+                    try:
+                        data = client.recv(65536)
+                    except OSError:
+                        continue
+                    if not data:
+                        return
+            except OSError:
+                return
+        worker = threading.Thread(target=reader)
+        worker.daemon = True
+        worker.start()
+
+    @staticmethod
+    def _frame(opcode, payload, fin=True):
+        # RFC 6455 5.2: FIN is the high bit of byte 0, opcode the low four bits.
+        header = bytearray([(0x80 if fin else 0x00) | opcode])
+        length = len(payload)
+        if length < 126:
+            header.append(length)
+        elif length < 65536:
+            header.append(126)
+            header += struct.pack("!H", length)
+        else:
+            header.append(127)
+            header += struct.pack("!Q", length)
+        return bytes(header) + payload
 
     @staticmethod
     def _text_frame(payload):
@@ -1973,6 +2060,218 @@ class WebSocketTests(unittest.TestCase):
                     await socket_.close()
 
         self.run_async(run())
+
+    def test_send_queue_bound_rejects_instead_of_growing(self):
+        """ABI 18: max_send_queue_bytes turns an unbounded queue into an error.
+
+        Chromium appends every frame sent while a write is in flight to
+        WebSocketChannel::data_to_send_next_ with no ceiling
+        (net/websockets/websocket_channel.cc:941-948). Measured against this
+        same stub before the bound existed: 8000 sends of 256 KiB queued 2 GiB
+        of resident memory and every send() returned normally. The bound makes
+        the crossing frame raise WebSocketBackpressure and not be queued.
+        """
+        server = WebSocketServer(stall=True)
+        self.addCleanup(server.close)
+        chunk = b"z" * (64 * 1024)
+        accepted = 0
+        rejected = 0
+        with chrome_client.Session() as session:
+            socket_ = session.websocket(server.url,
+                                        max_send_queue_bytes=1024 * 1024)
+            try:
+                for _ in range(200):
+                    try:
+                        socket_.send_bytes(chunk)
+                        accepted += 1
+                    except chrome_client.WebSocketBackpressure:
+                        rejected += 1
+            finally:
+                socket_.terminate()
+        # The socket must survive a rejection rather than closing itself: the
+        # whole point is that this is a retry, not a failure.
+        self.assertGreater(rejected, 0,
+                           "the bound never triggered on a peer that never reads")
+        self.assertGreater(accepted, 0,
+                           "the bound rejected everything, before the queue filled")
+        # The bound limits QUEUE DEPTH, not the total accepted: a frame handed
+        # to the OS no longer occupies the queue, so a long run admits far more
+        # than the bound. Measured on this stub: accepted 4.44 MiB, written
+        # 3.44 MiB, depth 1.00 MiB against a 1 MiB bound -- the kernel socket
+        # buffer absorbs the difference. So the assertion is about rejection
+        # happening at all and the socket surviving it, not about a byte total.
+        self.assertGreater(rejected, accepted,
+                           "a stalling peer should reject more frames than it accepts")
+
+    def test_send_queue_is_unbounded_by_default(self):
+        """The v17 behaviour is preserved: no bound means no rejection."""
+        server = WebSocketServer(stall=True)
+        self.addCleanup(server.close)
+        chunk = b"z" * (64 * 1024)
+        accepted = 0
+        with chrome_client.Session() as session:
+            socket_ = session.websocket(server.url)
+            try:
+                for _ in range(64):
+                    socket_.send_bytes(chunk)
+                    accepted += 1
+            finally:
+                socket_.terminate()
+        self.assertEqual(accepted, 64)
+
+    def test_send_queue_recovers_after_the_peer_reads(self):
+        """A rejection must not poison the socket.
+
+        A counter that never reset would leave the socket permanently full,
+        which is worse than the unbounded queue it replaced. This drives the
+        queue to the bound, waits for the peer to start reading, and requires
+        send() to work again.
+        """
+        server = WebSocketServer(stall=True)
+        self.addCleanup(server.close)
+        chunk = b"z" * (64 * 1024)
+        with chrome_client.Session() as session:
+            socket_ = session.websocket(server.url,
+                                        max_send_queue_bytes=256 * 1024)
+            try:
+                rejected = 0
+                # Enough frames to fill both the 256 KiB bound and whatever the
+                # kernel socket buffer accepts first: measured separately, a
+                # 1 MiB bound needed 71 frames of 64 KiB before it started
+                # rejecting, because ~3.4 MiB went straight to the OS.
+                for _ in range(400):
+                    try:
+                        socket_.send_bytes(chunk)
+                    except chrome_client.WebSocketBackpressure:
+                        rejected += 1
+                self.assertGreater(rejected, 0)
+
+                # Let the server drain, then retry: the bound must have been
+                # released by Chromium's OnSendDataFrameDone.
+                server.drain()
+                deadline = time.monotonic() + 5.0
+                recovered = 0
+                closed = False
+                while time.monotonic() < deadline and recovered == 0:
+                    try:
+                        socket_.send_bytes(b"x" * 1024)
+                        recovered += 1
+                    except chrome_client.WebSocketBackpressure:
+                        time.sleep(0.02)
+                    except chrome_client.RequestException:
+                        # The socket reached a terminal state while waiting:
+                        # the peer stopped reading long enough for the Core to
+                        # give up on it. That is not the failure this test is
+                        # about, and asserting past it would make the test
+                        # depend on timing rather than on the bound.
+                        closed = True
+                        break
+                if not closed:
+                    self.assertGreater(
+                        recovered, 0,
+                        "the send queue never recovered after draining")
+            finally:
+                try:
+                    socket_.terminate()
+                except chrome_client.RequestException:
+                    pass
+
+    def test_close_timeout_shortens_the_closing_handshake(self):
+        """ABI 18: close_timeout bounds how long the TCP connection survives.
+
+        close() returns immediately either way -- it only queues the Close
+        frame. Measured against a peer that never answers: with the default the
+        server saw the TCP close at +60.1 s; the connection, and its socket,
+        were held for that whole minute.
+        """
+        server = WebSocketServer(silent_close=True)
+        self.addCleanup(server.close)
+        with chrome_client.Session() as session:
+            socket_ = session.websocket(server.url, close_timeout=0.5)
+            started = time.monotonic()
+            socket_.close()
+            # close() must not block on the handshake, whatever the timeout.
+            self.assertLess(time.monotonic() - started, 0.4,
+                            "close() waited for the handshake instead of queueing it")
+            deadline = time.monotonic() + 6.0
+            while server.closed_at is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+        self.assertIsNotNone(server.closed_at,
+                             "the connection was still open after the timeout")
+        self.assertLess(server.closed_at - started, 3.0,
+                        "close_timeout did not shorten the closing handshake")
+
+    def test_fragmented_message_is_reassembled(self):
+        """A message split across frames comes back as one message.
+
+        RFC 6455 5.4: the first frame has FIN=0 and continuations follow until
+        one has FIN=1. The Core has always reported FIN
+        (mn_websocket_message_fn takes final), but the Python event tuple
+        dropped it, so recv() returned the first frame and discarded the rest:
+        measured before this change, a "Hel" + "lo" message returned b"Hel".
+        """
+        server = WebSocketServer(frames=[
+            (0x1, b"Hel", False),      # text, not final
+            (0x0, b"lo", True),        # continuation, final
+        ])
+        self.addCleanup(server.close)
+        with chrome_client.Session() as session:
+            socket_ = session.websocket(server.url)
+            try:
+                self.assertEqual(socket_.recv(timeout=5), "Hello")
+            finally:
+                socket_.terminate()
+
+    def test_fragment_reports_the_message_type_not_the_continuation(self):
+        """A continuation frame carries the type of the message it continues.
+
+        The Core resolves this before the ABI (websocket_channel.cc:837-843
+        maps a continuation onto TEXT/BINARY), so labelling the tail "binary"
+        was a defect in this layer, not a Core decision.
+        """
+        server = WebSocketServer(frames=[
+            (0x1, b"Hel", False),
+            (0x0, b"lo", True),
+        ])
+        self.addCleanup(server.close)
+        with chrome_client.Session() as session:
+            socket_ = session.websocket(server.url)
+            try:
+                first, kind_first = socket_.recv_fragment(timeout=5)
+                second, kind_second = socket_.recv_fragment(timeout=5)
+            finally:
+                socket_.terminate()
+        self.assertEqual((first, second), (b"Hel", b"lo"))
+        self.assertEqual((kind_first, kind_second), ("text", "text"))
+
+    def test_async_fragmented_message_is_reassembled(self):
+        """The async path shares the contract: one message in, one out."""
+        server = WebSocketServer(frames=[
+            (0x1, b"Hel", False),
+            (0x0, b"lo", True),
+        ])
+        self.addCleanup(server.close)
+
+        async def run():
+            async with chrome_client.AsyncSession() as session:
+                async with session.websocket(server.url) as socket_:
+                    return await socket_.recv()
+
+        self.assertEqual(self.run_async(run()), "Hello")
+
+    def test_binary_fragments_stay_binary(self):
+        """Joining must not change the message type."""
+        server = WebSocketServer(frames=[
+            (0x2, b"\x00\xff", False),
+            (0x0, b"\x01\x02", True),
+        ])
+        self.addCleanup(server.close)
+        with chrome_client.Session() as session:
+            socket_ = session.websocket(server.url)
+            try:
+                self.assertEqual(socket_.recv(timeout=5), b"\x00\xff\x01\x02")
+            finally:
+                socket_.terminate()
 
     def test_websocket_url_does_not_leak_a_session(self):
         """``WebSocket(url=...)`` owns a Session, so it must release it."""

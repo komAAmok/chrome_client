@@ -2026,6 +2026,8 @@ class Session(BaseSession):
         impersonate: Optional[Impersonate] = None,
         protocols: Optional[Sequence[str]] = None,
         verify: Optional[Verify] = None,
+        max_send_queue_bytes: Optional[int] = None,
+        close_timeout: Optional[float] = None,
     ) -> WebSocket:
         """Opens a WebSocket and waits for the handshake to complete.
 
@@ -2077,6 +2079,8 @@ class Session(BaseSession):
         impersonate: Optional[Impersonate] = None,
         protocols: Optional[Sequence[str]] = None,
         verify: Optional[Verify] = None,
+        max_send_queue_bytes: Optional[int] = None,
+        close_timeout: Optional[float] = None,
     ) -> WebSocket:
         """Alias of :meth:`websocket`, matching curl_cffi's spelling.
 
@@ -3194,6 +3198,8 @@ class AsyncSession(BaseSession):
         verify: Optional[Verify] = None,
         max_queue_events: Optional[int] = None,
         max_queue_bytes: Optional[int] = None,
+        max_send_queue_bytes: Optional[int] = None,
+        close_timeout: Optional[float] = None,
     ) -> AsyncWebSocketConnector:
         """Returns a lazy connector that awaits the handshake on first use.
 
@@ -3249,6 +3255,8 @@ class AsyncSession(BaseSession):
         verify: Optional[Verify] = None,
         max_queue_events: Optional[int] = None,
         max_queue_bytes: Optional[int] = None,
+        max_send_queue_bytes: Optional[int] = None,
+        close_timeout: Optional[float] = None,
     ) -> AsyncWebSocketConnector:
         """Alias of :meth:`websocket`, matching curl_cffi's spelling.
 

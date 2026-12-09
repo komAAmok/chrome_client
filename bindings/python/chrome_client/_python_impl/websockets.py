@@ -293,7 +293,7 @@ class WebSocket(object):
                 self._closed = True
                 raise WebSocketClosed(
                     "WebSocket closed before the handshake completed")
-            kind, data, code, error = event
+            kind, data, code, error, _final = event
             if kind == "open":
                 self._opened = True
                 self._subprotocol = _decode_text(data) or None
@@ -390,7 +390,7 @@ class WebSocket(object):
             if event is None:
                 self._closed = True
                 return None
-            kind, data, code, error = event
+            kind, data, code, error, _final = event
             if kind == "error":
                 self._closed = True
                 raise WebSocketError(
@@ -405,26 +405,56 @@ class WebSocket(object):
                 # terminal event is what makes close_code/close_reason reliable.
                 self._closed = True
                 continue
-            return kind, data
+            return kind, data, _final
 
     def recv_fragment(self, timeout=None):
+        """Returns one frame as ``(payload, kind)``, without reassembling.
+
+        A fragmented message arrives as several frames; each one is returned
+        separately. ``recv()`` is the call that joins them.
+        """
         with self._recv_lock:
             result = self._next(timeout)
         if result is None:
             return b"", CurlWsFrame.CLOSE
-        kind, data = result
+        kind, data, _final = result
         return data, kind
 
     def recv(self, timeout=None):
+        """Returns one complete message, joining fragmented frames.
+
+        A message may arrive as several frames (RFC 6455 5.4): the first has
+        FIN=0 and the rest are continuations until one has FIN=1. Before the
+        FIN bit reached this layer, recv() returned the first frame and dropped
+        the rest -- measured, a "Hel" + "lo" fragmented message returned
+        b"Hel". Joining here is what makes the method match its name.
+        """
         with self._recv_lock:
             while True:
                 result = self._next(timeout)
                 if result is None:
                     return None
-                kind, data = result
+                kind, data, final = result
                 if kind == "open":
                     continue
-                return data.decode("utf-8", "replace") if kind == "text" else data
+                if final:
+                    return (data.decode("utf-8", "replace")
+                            if kind == "text" else data)
+                # A fragment: keep reading until the frame that ends the
+                # message. The timeout applies per read, which is what a caller
+                # waiting on a stalled peer expects.
+                parts = [data]
+                while not final:
+                    result = self._next(timeout)
+                    if result is None:
+                        return None
+                    next_kind, next_data, final = result
+                    if next_kind == "open":
+                        continue
+                    parts.append(next_data)
+                joined = b"".join(parts)
+                return (joined.decode("utf-8", "replace")
+                        if kind == "text" else joined)
 
     def recv_str(self, timeout=None):
         value = self.recv(timeout)
@@ -638,10 +668,13 @@ class AsyncWebSocket(object):
                             timeout=None, proxy=None, proxies=None,
                             impersonate=None, protocols=None, verify=None,
                             max_queue_events=MAX_QUEUED_EVENTS,
-                            max_queue_bytes=MAX_QUEUED_BYTES):
+                            max_queue_bytes=MAX_QUEUED_BYTES,
+                            max_send_queue_bytes=None, close_timeout=None):
         socket = session._open_websocket(url, origin, headers, timeout, proxy,
                                          proxies, impersonate, protocols,
-                                         verify)
+                                         verify,
+                                         max_send_queue_bytes=max_send_queue_bytes,
+                                         close_timeout=close_timeout)
         return await cls.open(
             socket,
             timeout=timeout if timeout is not None else session.timeout,
@@ -653,7 +686,8 @@ class AsyncWebSocket(object):
                        proxies=None, verify=None, origin="", headers=None,
                        timeout=None, protocols=None,
                        max_queue_events=MAX_QUEUED_EVENTS,
-                       max_queue_bytes=MAX_QUEUED_BYTES):
+                       max_queue_bytes=MAX_QUEUED_BYTES,
+                       max_send_queue_bytes=None, close_timeout=None):
         from .sessions import AsyncSession
         owned = session is None
         session = session or AsyncSession(impersonate=impersonate, proxy=proxy,
@@ -662,7 +696,9 @@ class AsyncWebSocket(object):
             instance = await cls._from_session(
                 session, url, origin, headers, timeout, proxy, proxies,
                 impersonate, protocols, verify, max_queue_events,
-                max_queue_bytes)
+                max_queue_bytes,
+                max_send_queue_bytes=max_send_queue_bytes,
+                close_timeout=close_timeout)
         except BaseException:
             if owned:
                 await session.aclose()
@@ -681,7 +717,7 @@ class AsyncWebSocket(object):
         deadline = None if not timeout else self._loop.time() + timeout
         while not self._opened:
             while self._events:
-                kind, data, code, error = self._events[0]
+                kind, data, code, error, _final = self._events[0]
                 if kind == "open":
                     self._events.popleft()
                     self._opened = True
@@ -737,7 +773,7 @@ class AsyncWebSocket(object):
     def _enqueue(self, event):
         if self._closed:
             return
-        _kind, data, _code, _error = event
+        _kind, data, _code, _error, _final = event
         size = len(data)
         if len(self._events) >= self._max_queue_events or \
                 self._queued_bytes + size > self._max_queue_bytes:
@@ -764,7 +800,7 @@ class AsyncWebSocket(object):
                         return None
                     self._wake.clear()
                     await self._wake.wait()
-                kind, data, code, error = self._events.popleft()
+                kind, data, code, error, _final = self._events.popleft()
                 self._queued_bytes = max(0, self._queued_bytes - len(data))
                 if kind == "error":
                     self._closed = True
@@ -778,26 +814,46 @@ class AsyncWebSocket(object):
                 if kind == "closing":
                     # Wait for the terminal event so close metadata is complete.
                     continue
-                return kind, data
+                return kind, data, _final
         finally:
             self._recv_active = False
 
     async def recv_fragment(self):
+        """Returns one frame as ``(payload, kind)``, without reassembling."""
         result = await self._next()
         if result is None:
             return b"", CurlWsFrame.CLOSE
-        kind, data = result
+        kind, data, _final = result
         return data, kind
 
     async def recv(self):
+        """Returns one complete message, joining fragmented frames.
+
+        Same contract as the synchronous path: a message spread over several
+        frames is returned once, not once per frame.
+        """
         while True:
             result = await self._next()
             if result is None:
                 return None
-            kind, data = result
+            kind, data, final = result
             if kind == "open":
                 continue
-            return data.decode("utf-8", "replace") if kind == "text" else data
+            if final:
+                return (data.decode("utf-8", "replace")
+                        if kind == "text" else data)
+            parts = [data]
+            while not final:
+                result = await self._next()
+                if result is None:
+                    return None
+                next_kind, next_data, final = result
+                if next_kind == "open":
+                    continue
+                parts.append(next_data)
+            joined = b"".join(parts)
+            return (joined.decode("utf-8", "replace")
+                    if kind == "text" else joined)
 
     async def recv_str(self):
         value = await self.recv()

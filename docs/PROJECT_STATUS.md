@@ -1155,7 +1155,18 @@ Rust 四项（`fmt` / `check` / `clippy -D warnings` / `test`）全过。
    在同一台机器上加载 32 位构建时会分叉。已下沉到 ABI v14。
 
 **`linux-armv7` 仍未加载、未发请求**，本轮尝试用 `qemu-arm` 补上但段错误，原因未查明
-（详见 `docs/NEXT_STEPS.md`）。因此不发布 ARMv7 wheel。
+（详见 `docs/NEXT_STEPS.md`）。
+
+**2026-12 更新：已加入 wheel 工作流，但运行时仍未验证。** `build-wheels.yml` 的
+linux 矩阵新增了 `armv7-unknown-linux-gnueabihf` 一行，它构建 `armv7l` wheel 并随
+其余平台一起上传、参与 publish。这条矩阵行**没有任何步骤加载该 wheel**——
+GitHub 没有 ARMv7 runner，全部步骤跑在 QEMU 下。构建后加了两条静态断言：
+platform tag 必须含 `armv7l`，且 wheel 内 `libminicronet.so` 必须是
+`ELF 32-bit ARM EABI5`（两个变异测试已做：x86_64 产物冒充 armv7 → 构建失败；
+无 Core 的 wheel → 构建失败）。
+
+因此「不发布 ARMv7 wheel」这句已不成立，改为「发布但静态验证」。运行时证据仍然缺失，
+`docs/PLATFORM_SUPPORT.md` 的表格已标明这一点，README 也未对该平台打 ✓。
 
 ---
 
@@ -1459,7 +1470,7 @@ strip 与提交产物逐字节相同）。门禁与泄漏全部复跑：
 
 `Session()` / `AsyncSession()` / 模块级 `chrome_client.get()` 不传 `impersonate` 时，
 现在使用 `default_impersonate()` = `chrome_158`（`LATEST_CHROME`）；此前落到 Core 的
-`chromium_current`，UA 是构建所基于的 Chromium（实测 `Chrome/157.0.0.0`），线上只有
+`chromium_current`，UA 是构建所基于的 Chromium（当前产物为 `Chrome/156.0.0.0`），线上只有
 四个字段——比库里最新 profile 还旧一代。
 
 - **保留的逃生口**：`impersonate=""` 仍是「无 profile、裸传输」；`default_headers=False`

@@ -1,15 +1,15 @@
 {
   "project": "chrome_client",
   "core": "minicronet",
-  "abi_version": 17,
+  "abi_version": 18,
   "chromium_revision": "58bcc148f76b8975bbe59f1a6012d4ae409d62a9",
   "target": "windows-arm64",
   "triple": "aarch64-pc-windows-msvc",
   "library": "minicronet.dll",
   "import_library": "minicronet.lib",
-  "sha256": "fb79d257fbe07dca6fadfe1936138d10154397e5cc26b42fabb5118d3dc2e3b3",
+  "sha256": "c21cb3bb04814a318e57eb6b14ebfbb96a1649a6b81b7d4ae81b8f80c9d83f4d",
   "import_library_sha256": "65ac1e04c0ed61c26235e81cc11164126877b85243ea6aeb86523cb36fdefccf",
-  "size_bytes": 8329728,
+  "size_bytes": 8330240,
   "runtime_dependencies": [],
-  "core_sources_sha256": "8f0a6f22386185c3eef5a98c60d4234655fceabc12fa805314646709bcac9e70"
+  "core_sources_sha256": "c4ade30634c4e963eede0f98ed1871a5b41eee8f74cec875e83f499a20257870"
 }

@@ -988,18 +988,35 @@ mn_request_await_head(mn_request_t *request, uint64_t timeout_ms,
 
 ---
 
-### 四、`kCurrentChromiumMajor = 157` 与产物 M156 不一致（登记缺陷，不是疑问）
+### 四、`kCurrentChromiumMajor` 与产物不一致（**已修复**，2026-12-08）
 
-`core/source/minicronet.cc:102` 写的是 `157`，而 `core/binaries/*/libminicronet.*` 是从
+当时 `core/source/minicronet.cc:102` 写的是字面量 `157`，而 `core/binaries/*/libminicronet.*` 是从
 `58bcc148f76`（= **M156.0.8078.31**，`chrome/VERSION` 与 `manifest.json` 都这么写）构建的。
 
 **这是指纹面，不是文案问题**：`impersonate=None` 时 UA 由这个常量拼出来
 （`core/source/minicronet.cc:149`），于是默认会话宣称 `Chrome/157.0.0.0`，而同一连接的
 TLS/H2/H3 参数来自 M156。所有命名 profile 不受影响——它们从 profile 表拿 UA。
 
-处置：Core 里那个常量必须由构建时读到的 `chrome/VERSION` 生成，或与 `CHROMIUM_REVISION`
-一起校验；在此之前 `audit-profile-evidence.py` 已经比对 revision，但没有任何门禁比对这个
-常量。它在本次审查的 diff 之外，登记在此而不是随这次改动一起动。
+**处置（已落地）**：常量不再手写，而是由 `tools/sync-core.sh` 从
+`$CHROMIUM_SRC/chrome/VERSION` 的 `MAJOR=` 生成
+`core/source/minicronet/minicronet_chromium_version_generated.h`，
+`core/source/minicronet.cc` 只读 `MINICRONET_CHROMIUM_MAJOR`。
+
+三道门禁一起钉住它：
+
+1. `minicronet.cc` 的 `static_assert(kCurrentChromiumMajor > 0)` —— 标占位符（0）到达
+   编译器就是编译失败，不是一个 `Chrome/0.0.0.0`。
+2. `sync-core.sh` 的生成后校验：生成头必须携带本次派生的
+   `MINICRONET_CHROMIUM_MAJOR <n>`，否则 sync 失败。
+3. `audit-core-inputs.sh` 要求该头文件必须被追踪（否则新
+   clone 构建不出），`audit-core-source-fingerprint.py` 与
+   `install-core-binaries.py` 把它和 `minicronet_version_generated.h`
+   一起排除在指纹外（它们按设计就与提交的占位符不同）。
+
+修复后实测：`impersonate=""`（即 `chromium_current`）的线上 UA 从
+`Chrome/157.0.0.0` 变为 `Chrome/156.0.0.0`，与 `manifest.json` 记录的
+M156.0.8078.31 一致。命名 profile（`chrome_86`..`chrome_158`）不受影响，
+它们从 profile 表拿 UA。九平台产物已全量重建，ABI 仍为 17 / 35 符号。
 
 ---
 

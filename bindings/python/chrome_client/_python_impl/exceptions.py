@@ -162,6 +162,26 @@ class ResponseTooLarge(RequestException):
 class WebSocketError(RequestException):
     pass
 
+class WebSocketBackpressure(WebSocketError):
+    """The send queue bound was reached; the frame was not queued.
+
+    Raised by ``send()`` when the socket was opened with
+    ``max_send_queue_bytes=`` and the new frame would push the unwritten bytes
+    past it. The socket is still open and healthy -- this is a retry, not a
+    failure:
+
+        try:
+            socket.send_bytes(chunk)
+        except WebSocketBackpressure:
+            await asyncio.sleep(0.01)
+            # retry the same chunk
+
+    A caller that has to shape its output anyway can instead size the bound at
+    what it is willing to spend and never see this. It exists so an endpoint
+    that stops reading raises here instead of growing the process without limit.
+    """
+    pass
+
 
 class WebSocketClosed(WebSocketError):
     """The peer closed the socket, or it closed during the handshake.
@@ -367,6 +387,9 @@ def map_native_error(error, request=None):
 
 
 _NATIVE_ERRORS = (
+    # ABI 18. First, because the table is scanned in order and this name must
+    # not be shadowed by a broader needle further down.
+    ("Backpressure", WebSocketBackpressure),
     ("ProfileUnsupported", ImpersonateError),
     ("ProfileConflict", ImpersonateError),
     ("InvalidArgument", InvalidURL),

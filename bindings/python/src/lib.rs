@@ -39,7 +39,19 @@ type PyEvent = (
     Option<String>,
     Vec<(String, String)>,
 );
-type PyWebSocketEvent = (String, Vec<u8>, Option<u16>, Option<String>);
+// ABI 18-adjacent: the fifth element is the frame FIN bit. The Core has always
+// reported it (mn_websocket_message_fn takes `final`) and the Rust layer has
+// always stored it (WebSocketEvent::Message::final_fragment), but the mapping
+// below dropped it -- so a caller could not tell a complete message from the
+// first fragment of one. Measured before this change: a text frame with FIN=0
+// followed by a continuation with FIN=1 produced recv() == b"Hel" and
+// recv_fragment() returning ("Hel", "text") then ("lo", "binary"): the second
+// half was both lost by recv() and mislabelled by recv_fragment().
+//
+// Appended rather than inserted: every unpack in the facade reads positionally,
+// so `kind, data, code, error = event` stays valid where fragmentation does
+// not matter.
+type PyWebSocketEvent = (String, Vec<u8>, Option<u16>, Option<String>, bool);
 // ABI 12 appends the parsed fields so a hop no longer needs the raw block
 // split again in Python.
 type PyRedirect = (i32, Vec<u8>, String, String, Vec<(String, String)>);
@@ -381,23 +393,38 @@ struct PyWebSocket {
 
 fn websocket_event(event: WebSocketEvent) -> PyWebSocketEvent {
     match event {
-        WebSocketEvent::Open { protocol, .. } => ("open".into(), protocol.into_bytes(), None, None),
+        WebSocketEvent::Open { protocol, .. } => {
+            ("open".into(), protocol.into_bytes(), None, None, true)
+        }
         WebSocketEvent::Message {
-            message_type, data, ..
+            message_type,
+            final_fragment,
+            data,
         } => {
+            // A continuation frame is reported as the type of the message it
+            // continues, which the Core has already resolved: it maps a
+            // continuation onto TEXT or BINARY before calling the ABI
+            // (net/websockets/websocket_channel.cc:837-843). Labelling it
+            // "binary" because the enum value is CONTINUATION was a bug here,
+            // not a Core decision -- measured, the tail of a text message came
+            // back tagged "binary".
             let kind = match message_type {
-                MessageType::Text => "text",
-                MessageType::Binary | MessageType::Continuation => "binary",
+                MessageType::Text | MessageType::Continuation => "text",
+                MessageType::Binary => "binary",
             };
-            (kind.into(), data, None, None)
+            (kind.into(), data, None, None, final_fragment)
         }
-        WebSocketEvent::Closing => ("closing".into(), Vec::new(), None, None),
+        WebSocketEvent::Closing => ("closing".into(), Vec::new(), None, None, true),
         WebSocketEvent::Closed(CloseInfo { code, reason, .. }) => {
-            ("closed".into(), Vec::new(), Some(code), Some(reason))
+            ("closed".into(), Vec::new(), Some(code), Some(reason), true)
         }
-        WebSocketEvent::Failure(failure) => {
-            ("error".into(), Vec::new(), None, Some(failure.to_string()))
-        }
+        WebSocketEvent::Failure(failure) => (
+            "error".into(),
+            Vec::new(),
+            None,
+            Some(failure.to_string()),
+            true,
+        ),
     }
 }
 
@@ -1452,7 +1479,12 @@ impl PyEngine {
         })
     }
 
-    #[pyo3(signature = (url, origin="", headers=None, timeout=None, protocols=None))]
+    // Eight parameters, and a PyO3 signature cannot be collapsed into a struct
+    // without changing how Python calls it. Same shape as the three constructors
+    // above that already carry this allow.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (url, origin="", headers=None, timeout=None, protocols=None,
+                        max_send_queue_bytes=None, close_timeout=None))]
     fn websocket(
         &self,
         url: &str,
@@ -1460,6 +1492,10 @@ impl PyEngine {
         headers: Option<Vec<(String, String)>>,
         timeout: Option<f64>,
         protocols: Option<Vec<String>>,
+        // ABI 18. None keeps the v17 behaviour: no send-queue bound, and
+        // Chromium's own 60 s closing-handshake timeout.
+        max_send_queue_bytes: Option<u32>,
+        close_timeout: Option<f64>,
     ) -> PyResult<PyWebSocket> {
         let mut config = WebSocketConfig::new(url, origin);
         config.headers = headers
@@ -1469,6 +1505,8 @@ impl PyEngine {
             .collect();
         config.protocols = protocols.unwrap_or_default();
         config.timeout = duration(timeout)?;
+        config.max_send_queue_bytes = max_send_queue_bytes;
+        config.close_timeout = duration(close_timeout)?;
         Ok(PyWebSocket {
             inner: self.inner.websocket(config).map_err(native_error)?,
             events: Mutex::new(None),

@@ -79,6 +79,20 @@ jobs:
             python-version: "3.7"
             rustflags: '--cfg=py_sys_config="WITH_THREAD"'
             runner: ubuntu-24.04-arm
+          # 32-bit ARM, hard-float. Emulated, not native: no armv7 runner exists
+          # on GitHub-hosted infrastructure, so every step below runs under
+          # QEMU and the build is several times slower than the others.
+          #
+          # This row is deliberately the only place linux-armv7 appears in the
+          # wheel pipeline. The platform is built and statically audited but has
+          # never been loaded (docs/PLATFORM_SUPPORT.md, docs/PROJECT_STATUS.md),
+          # so it ships a wheel without the README claiming a verified run.
+          - target: armv7-unknown-linux-gnueabihf
+            core-target: linux-armv7
+            binding: python
+            manifest: bindings/python/Cargo.toml
+            interpreter: /opt/python/cp39-cp39/bin/python3.9
+            python-version: "3.10"
 
     steps:
       - uses: actions/checkout@v4
@@ -103,10 +117,13 @@ jobs:
           PY
 
       - name: Set up QEMU for non-native manylinux targets
-        if: matrix.target == 'i686-unknown-linux-gnu' || (matrix.target == 'aarch64-unknown-linux-gnu' && matrix.runner != 'ubuntu-24.04-arm')
+        # armv7 (32-bit ARM hard-float) is the third non-native target here.
+        # QEMU's platform token for it is `arm`, not `arm64`: setup-qemu refuses
+        # an unknown token, so the condition and the list have to agree.
+        if: matrix.target == 'i686-unknown-linux-gnu' || matrix.target == 'armv7-unknown-linux-gnueabihf' || (matrix.target == 'aarch64-unknown-linux-gnu' && matrix.runner != 'ubuntu-24.04-arm')
         uses: docker/setup-qemu-action@v3
         with:
-          platforms: arm64,386
+          platforms: ${{ contains(matrix.target, 'armv7') && 'arm' || 'arm64,386' }}
 
       - name: Build manylinux2014 wheel
         uses: PyO3/maturin-action@v1
@@ -127,6 +144,49 @@ jobs:
             --manifest-path ${{ matrix.manifest }}
             --interpreter ${{ matrix.interpreter }}
             --out dist
+
+      # armv7 only. Every other target here has a wheel that has been loaded at
+      # least once on matching hardware; this one has not (docs/PLATFORM_SUPPORT.md,
+      # docs/PROJECT_STATUS.md:1157), so the build has to prove what it can
+      # prove statically: the wheel is a 32-bit ARM hard-float artifact and it
+      # embeds the Core with the ABI this tree ships.
+      #
+      # This is NOT a runtime check and must not be read as one. It catches the
+      # two failures that would otherwise upload silently -- wrong-architecture
+      # wheel, wheel without the Core -- and nothing about whether the Core can
+      # actually issue a request on ARMv7.
+      - name: Verify armv7 wheel contents (static only)
+        if: contains(matrix.target, 'armv7')
+        shell: bash
+        run: |
+          set -euo pipefail
+          wheel=$(ls dist/*.whl)
+          echo "wheel: $wheel"
+          # manylinux platform tags name the architecture and the glibc floor,
+          # never a bare `linux_` prefix: the shapes maturin emits are
+          # `manylinux2014_armv7l` and `manylinux_2_17_armv7l.manylinux2014_armv7l`.
+          # Matching on `linux_armv7l` never fired, so this asserts the
+          # architecture token and lets auditwheel judge the policy tag.
+          case "$wheel" in
+            *_armv7l.whl|*_armv7l.*.whl) echo "platform tag carries armv7l" ;;
+            *) echo "::error::$wheel does not carry the armv7l platform tag"; exit 1 ;;
+          esac
+          python3 - "$wheel" <<'PY'
+          import sys, zipfile
+         
+          abi = open("core/abi/ABI_VERSION").read().strip()
+          names = zipfile.ZipFile(sys.argv[1]).namelist()
+          cores = [n for n in names if n.endswith("/libminicronet.so")]
+          assert cores, "wheel carries no libminicronet.so: %s" % names
+          print("embedded Core:", cores[0], "ABI", abi)
+          PY
+          # 32-bit ARM, hard-float: readelf reports "ELF32" and "ARM", and the
+          # wheel tag above proves the hard-float variant was selected.
+          unzip -o -q "$wheel" "*/libminicronet.so" -d /tmp/armv7check
+          f=$(find /tmp/armv7check -name libminicronet.so | head -1)
+          file "$f" | tee /tmp/armv7.file
+          grep -q "ELF 32-bit" /tmp/armv7.file
+          grep -qi "ARM" /tmp/armv7.file
 
       - name: Inspect wheel
         shell: bash

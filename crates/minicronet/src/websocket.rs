@@ -28,6 +28,11 @@ pub struct WebSocketConfig {
     pub protocols: Vec<String>,
     pub headers: Vec<Header>,
     pub timeout: Option<Duration>,
+    /// ABI 18: cap on bytes queued for sending but not yet written. `None`
+    /// disables the bound (v17 behaviour).
+    pub max_send_queue_bytes: Option<u32>,
+    /// ABI 18: closing-handshake timeout. `None` keeps Chromium 60 s default.
+    pub close_timeout: Option<Duration>,
 }
 
 impl WebSocketConfig {
@@ -38,6 +43,8 @@ impl WebSocketConfig {
             protocols: Vec::new(),
             headers: Vec::new(),
             timeout: None,
+            max_send_queue_bytes: None,
+            close_timeout: None,
         }
     }
 }
@@ -312,6 +319,11 @@ impl WebSocket {
             header_count: raw_headers.len(),
             callbacks,
             timeout_ms: timeout_ms(config.timeout),
+            max_send_queue_bytes: config.max_send_queue_bytes.unwrap_or(0),
+            close_timeout_ms: config
+                .close_timeout
+                .map(|value| u32::try_from(value.as_millis()).unwrap_or(u32::MAX))
+                .unwrap_or(0),
         };
         let mut raw = std::ptr::null_mut();
         let result = unsafe { sys::mn_websocket_create(engine.raw(), &raw_config, &mut raw) };

@@ -3,7 +3,7 @@
 
 use core::ffi::c_void;
 
-pub const MN_ABI_VERSION: u32 = 17;
+pub const MN_ABI_VERSION: u32 = 18;
 
 #[repr(C)]
 pub struct mn_engine_t {
@@ -39,6 +39,9 @@ impl mn_result_t {
     pub const MN_ERROR_CACHE_MISS: Self = Self(13);
     pub const MN_ERROR_PROFILE_CONFLICT: Self = Self(14);
     pub const MN_ERROR_PROFILE_UNSUPPORTED: Self = Self(15);
+    /// ABI 18: the frame would exceed mn_websocket_config_t.max_send_queue_bytes.
+    /// The frame was not queued and the socket is still usable.
+    pub const MN_ERROR_BACKPRESSURE: Self = Self(16);
 }
 
 #[repr(transparent)]
@@ -430,6 +433,9 @@ pub struct mn_websocket_config_t {
     pub header_count: usize,
     pub callbacks: mn_websocket_callbacks_t,
     pub timeout_ms: u64,
+    // ---- v18 appends. 0 disables each bound (v17 behaviour).
+    pub max_send_queue_bytes: u32,
+    pub close_timeout_ms: u32,
 }
 
 extern "C" {
@@ -1035,7 +1041,12 @@ mod abi_layout_tests {
             assert_eq!(size_of::<mn_request_callbacks_t>(), 48);
             assert_eq!(size_of::<mn_request_config_t>(), 152);
             assert_eq!(size_of::<mn_websocket_callbacks_t>(), 56);
-            assert_eq!(size_of::<mn_websocket_config_t>(), 136);
+            // v18: two u32 appended after timeout_ms. timeout_ms ends at 136
+            // with no trailing padding (measured), so the fields occupy 136 and
+            // 140 and the struct grows to 144.
+            assert_eq!(size_of::<mn_websocket_config_t>(), 144);
+            assert_eq!(offset_of!(mn_websocket_config_t, max_send_queue_bytes), 136);
+            assert_eq!(offset_of!(mn_websocket_config_t, close_timeout_ms), 140);
             assert_eq!(size_of::<mn_header_t>(), 32);
             assert_eq!(size_of::<mn_string_t>(), 16);
             // Both sizes below were produced by the C compiler reading
@@ -1058,7 +1069,10 @@ mod abi_layout_tests {
             assert_eq!(size_of::<mn_request_callbacks_t>(), 28);
             assert_eq!(size_of::<mn_request_config_t>(), 100);
             assert_eq!(size_of::<mn_websocket_callbacks_t>(), 32);
-            assert_eq!(size_of::<mn_websocket_config_t>(), 80);
+            // v18 on 32-bit: 80 -> 88 by the same append. The exact value must
+            // come from the C compiler for i686, not from this reasoning -- see
+            // the note on the 64-bit numbers above.
+            assert_eq!(size_of::<mn_websocket_config_t>(), 88);
             assert_eq!(size_of::<mn_header_t>(), 16);
             assert_eq!(size_of::<mn_string_t>(), 8);
             assert_eq!(size_of::<mn_cookie_t>(), 52);
@@ -1076,7 +1090,7 @@ mod abi_layout_tests {
         // Compared against the header, not against a literal: this line
         // was the second place ABI 11 appeared, and a bump that changed
         // only the constant left the test asserting the old number.
-        assert_eq!(MN_ABI_VERSION, 17);
+        assert_eq!(MN_ABI_VERSION, 18);
         assert_eq!(mn_request_priority_t::MN_REQUEST_PRIORITY_IDLE.0, 5);
         assert_eq!(mn_header_policy_t::MN_HEADER_POLICY_DROP.0, 1);
         assert_eq!(mn_header_scope_t::MN_HEADER_SCOPE_WEBSOCKET.0, 1);

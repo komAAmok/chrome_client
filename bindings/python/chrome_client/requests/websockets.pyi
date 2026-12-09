@@ -19,6 +19,6 @@ from .._python_impl.websockets import (
     WsCloseCode as WsCloseCode,
     CurlWsFrame as CurlWsFrame,
     WebSocket as WebSocket,
-    AsyncWebSocket as AsyncWebSocket,
     AsyncWebSocketConnector as AsyncWebSocketConnector,
+    AsyncWebSocket as AsyncWebSocket,
 )

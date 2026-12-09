@@ -20,7 +20,7 @@
 extern "C" {
 #endif
 
-#define MN_ABI_VERSION 17u
+#define MN_ABI_VERSION 18u
 
 /* tools/sync-core.sh installs core/exports/minicronet.lds, whose node name is
  * part of the link-time contract: every extension already built against this
@@ -87,6 +87,16 @@ typedef enum mn_result {
   MN_ERROR_CACHE_MISS = 13,
   MN_ERROR_PROFILE_CONFLICT = 14,
   MN_ERROR_PROFILE_UNSUPPORTED = 15,
+  /* A per-socket send queue bound the caller set would be exceeded
+   * (mn_websocket_config_t.max_send_queue_bytes). The frame is not queued and
+   * the socket stays open, so a caller can retry once the queue drains instead
+   * of losing data or tearing down the connection.
+   *
+   * Distinct from MN_ERROR_INVALID_STATE on purpose: INVALID_STATE means "this
+   * call is not valid for the socket right now" (not open yet, already closing),
+   * which is not something waiting can fix. This one is a retry, and a
+   * caller that treated it as INVALID_STATE would abort a healthy socket. */
+  MN_ERROR_BACKPRESSURE = 16,
 } mn_result_t;
 
 typedef enum mn_http_cache_mode {
@@ -906,6 +916,51 @@ typedef struct mn_websocket_config {
   size_t header_count;
   mn_websocket_callbacks_t callbacks;
   uint64_t timeout_ms;
+
+  /* ---- v18 appends. A caller built against the v17 header is rejected by the
+   * size check in mn_websocket_create rather than having its tail read as these
+   * fields. Both are 0 by default, which is the v17 behaviour. ---- */
+
+  /* Upper bound on bytes queued for sending but not yet handed to the OS. 0
+   * disables the bound, which is what v17 did.
+   *
+   * Why this exists: Chromium appends every frame sent while a write is already
+   * in flight to WebSocketChannel::data_to_send_next_ with no ceiling
+   * (net/websockets/websocket_channel.cc:941-948). Measured against a peer that
+   * completes the handshake and then never reads: 8000 sends of 256 KiB queued
+   * 2,051,604 KiB of resident memory and mn_websocket_send returned MN_OK every
+   * time. That is the only path in this library where a WebSocket peer can OOM
+   * the host process.
+   *
+   * When the bound would be exceeded, mn_websocket_send returns
+   * MN_ERROR_BACKPRESSURE and the frame is NOT queued. A caller that retries
+   * later sees the queue drain, because the Core reports completion through
+   * EventHandler::OnSendDataFrameDone.
+   *
+   * The count is bytes handed to mn_websocket_send minus bytes Chromium reports
+   * as written. It is a byte count, not an exact copy of data_to_send_next_
+   * (that member is private and has no accessor): it also includes a frame
+   * still being written. The error is one frame, so a caller sizing this at the
+   * memory it is willing to spend is bounded by it. */
+  uint32_t max_send_queue_bytes;
+
+  /* Time to wait for the peer to answer the closing handshake. 0 keeps
+   * Chromium own default, which is 60 seconds
+   * (net/websockets/websocket_channel.cc:62).
+   *
+   * Why this exists: mn_websocket_close queues the Close frame and returns
+   * immediately, but the TCP connection is not closed until the handshake
+   * completes or this timeout fires. Measured against a peer that receives the
+   * Close frame and never answers: close() returned in 0.01 s and the server
+   * saw the TCP close at +60.1 s. A process that opens and closes sockets in a
+   * loop therefore accumulates half-closed connections for a minute each.
+   *
+   * Honoured through WebSocketChannel::SetClosingHandshakeTimeoutForTesting,
+   * which is a public method despite its name
+   * (net/websockets/websocket_channel.h:156). That is the only injection point
+   * the current Chromium API offers; a Chromium revision that removes it is a
+   * compile error in websocket.cc, not a silent behaviour change. */
+  uint32_t close_timeout_ms;
 } mn_websocket_config_t;
 
 /* Creates a WebSocket. A header the handshake derives itself -- Host, Origin,

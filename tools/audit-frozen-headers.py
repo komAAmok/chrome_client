@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import pathlib
+import re
 import socket
 import sys
 import threading
@@ -199,6 +200,22 @@ def main() -> int:
     args = parser.parse_args()
 
     errors = []
+
+    # The default User-Agent of a chromium_current engine is assembled at run
+    # time from the Chromium major, so it cannot be read out of the artifact with
+    # strings(1): the literal does not exist in the image, and the profile table
+    # contributes one Chrome/<major>.0.0.0 per captured release, so a byte scan
+    # finds 54 of them and any single hit is meaningless.
+    #
+    # That major used to be a hand-written 157 while every artifact came from
+    # M156: the same connection announced Chrome/157.0.0.0 over TLS/HTTP2/QUIC
+    # parameters produced by 156, which is two halves of one identity disagreeing
+    # -- the whole content of a fingerprint. It is generated now, and this is the
+    # only checks that the generated value is what actually reaches the wire.
+    #
+    # The expectation is recorded per target in core/build-args/<target>.
+    # snapshot.txt by tools/record-core-build-args.py, which reads it from the gn
+    # output the build consumed. "unknown" means that build predates the field.
     server = _HeadCollector()
     try:
         baseline_head = capture(server, args.profile, {}, {})
@@ -245,6 +262,40 @@ def main() -> int:
     else:
         print("note: no pinned baseline at %s; run --record once to create it"
               % pinned)
+
+    bare = capture(server, "", {}, {})
+    bare_ua = None
+    for line in header_lines(bare):
+        if line.lower().startswith("user-agent:"):
+            bare_ua = line.split(":", 1)[1].strip()
+    if bare_ua is None:
+        errors.append("chromium_current sent no User-Agent at all")
+    else:
+        match = re.search(r"Chrome/(\d+)\.0\.0\.0", bare_ua)
+        if not match:
+            errors.append(
+                "chromium_current User-Agent carries no Chrome/<major>.0.0.0: %r"
+                % bare_ua)
+        else:
+            announced = int(match.group(1))
+            for target in ("linux-x86_64",):
+                snapshot = (pathlib.Path(__file__).resolve().parents[1]
+                            / "core" / "build-args" / (target + ".snapshot.txt"))
+                recorded = None
+                if snapshot.is_file():
+                    found = re.search(r"^chromium_major = (\d+)$",
+                                      snapshot.read_text(encoding="utf-8"), re.M)
+                    if found:
+                        recorded = int(found.group(1))
+                if recorded is None:
+                    print("note: %s records no chromium_major; rerun "
+                          "tools/record-core-build-args.py" % snapshot)
+                elif announced != recorded:
+                    errors.append(
+                        "chromium_current announces Chrome/%d.0.0.0 but this Core "
+                        "was built against Chromium %d: the User-Agent and the "
+                        "TLS/HTTP2/QUIC parameters describe different browsers"
+                        % (announced, recorded))
 
     for name, head, expected_extra in observations:
         observed = header_lines(head)

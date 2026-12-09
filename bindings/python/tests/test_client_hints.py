@@ -232,7 +232,7 @@ class SyncWireTests(Base):
         """No value is not "no browser": the default is the newest pinned major.
 
         The Core's ``chromium_current`` answered with the revision the binary
-        was built from (measured: Chrome/157.0.0.0) and a four-field block, so a
+        was built from (Chrome/156.0.0.0) and a four-field block, so a
         session that simply did not name a profile sent an identity older than
         the newest release this build captures.
         """

@@ -32,7 +32,8 @@ from .exceptions import (CertificateVerifyError, ChunkedEncodingError, ConnectTi
                          RequestsError, ResponseTooLarge, RetryError, SSLError,
                          SessionClosed, StreamConsumedError, Timeout, TooManyRedirects,
                          URLRequired, UnrewindableBodyError, UnsupportedFeature,
-                         WebSocketClosed, WebSocketError, WebSocketTimeout)
+                         WebSocketBackpressure, WebSocketClosed, WebSocketError,
+                         WebSocketTimeout)
 from .impersonate import (CurlHttpVersion, ExtraFingerprints, available_profiles,
                           normalize_http_version, normalize_impersonate)
 from .models import AsyncResponse, PreparedRequest, Request, Response
@@ -89,7 +90,7 @@ __all__ = [
     "InvalidJSONError", "JSONDecodeError", "IncompleteRead", "InterfaceError",
     "SessionClosed", "ImpersonateError", "CookieConflict", "CookieConflictError",
     "ResponseTooLarge", "UnsupportedFeature", "WebSocketError", "WebSocketClosed",
-    "WebSocketTimeout",
+    "WebSocketTimeout", "WebSocketBackpressure",
     # module-level api
     "request", "get", "options", "head", "post", "put", "patch", "delete", "trace",
     "query", "session", "async_session", "shared_session", "close_shared_session",

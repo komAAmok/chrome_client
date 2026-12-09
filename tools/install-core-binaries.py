@@ -65,7 +65,8 @@ def core_sources_fingerprint():
     # sync-core.sh rewrites this from workspace.package.version, so the
     # committed placeholder never matches a build and cannot be hashed.
     files = [path for path in files
-             if path.name != "minicronet_version_generated.h"]
+             if path.name not in ("minicronet_version_generated.h",
+                                  "minicronet_chromium_version_generated.h")]
     if not files:
         return None
     digest = hashlib.sha256()

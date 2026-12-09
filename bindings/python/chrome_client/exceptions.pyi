@@ -40,6 +40,7 @@ from ._python_impl.exceptions import (
     CookieConflictError as CookieConflictError,
     ResponseTooLarge as ResponseTooLarge,
     WebSocketError as WebSocketError,
+    WebSocketBackpressure as WebSocketBackpressure,
     WebSocketClosed as WebSocketClosed,
     WebSocketTimeout as WebSocketTimeout,
     UnsupportedFeature as UnsupportedFeature,

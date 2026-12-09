@@ -1,13 +1,13 @@
 {
   "project": "chrome_client",
   "core": "minicronet",
-  "abi_version": 17,
+  "abi_version": 18,
   "chromium_revision": "58bcc148f76b8975bbe59f1a6012d4ae409d62a9",
   "target": "macos-arm64",
   "triple": "aarch64-apple-darwin",
   "library": "libminicronet.dylib",
-  "sha256": "5af3abeb54ac41a45691237a65c627c3131d4b3db5d450ad3b447d4055e36282",
+  "sha256": "42047e8d9f750342addabcae0a90cf5cbd90293fb2007466d09c0bbbae3226fd",
   "size_bytes": 7477008,
   "runtime_dependencies": [],
-  "core_sources_sha256": "8f0a6f22386185c3eef5a98c60d4234655fceabc12fa805314646709bcac9e70"
+  "core_sources_sha256": "c4ade30634c4e963eede0f98ed1871a5b41eee8f74cec875e83f499a20257870"
 }

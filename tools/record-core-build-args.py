@@ -122,7 +122,36 @@ def read_buildflags(out_dir: pathlib.Path):
             if match:
                 found[name] = int(match.group(1))
     return found
-def snapshot_text(target, flags):
+def read_chromium_major(out_dir: pathlib.Path):
+    """Returns the Chromium major this build directory was configured for.
+
+    Read from the header the build consumed, not from the committed
+    placeholder (0 by design) and not from a profile tag: the newest capture
+    is chrome_158 while this project builds from M156. tools/sync-core.sh
+    writes this header from the checkout's chrome/VERSION, so it is the value
+    that reached the compiler.
+
+    Args:
+        out_dir: The gn output directory.
+
+    Returns:
+        The major, or None when the header is absent or still the placeholder.
+    """
+    for candidate in (
+            out_dir / "gen" / "minicronet" / "minicronet_chromium_version_generated.h",
+            out_dir.parent.parent / "minicronet" / "minicronet_chromium_version_generated.h"):
+        if not candidate.is_file():
+            continue
+        match = re.search(r"^#define MINICRONET_CHROMIUM_MAJOR (\d+)$",
+                          candidate.read_text(encoding="utf-8"), re.M)
+        if match:
+            major = int(match.group(1))
+            if major > 0:
+                return major
+    return None
+
+
+def snapshot_text(target, flags, chromium_major=None):
     cpu, os_name = TARGETS[target]
     out = []
     out.append("# Core build configuration snapshot: " + target)
@@ -140,6 +169,11 @@ def snapshot_text(target, flags):
     out.append("name = " + target)
     out.append("target_cpu = " + cpu)
     out.append("target_os = " + os_name)
+    # Chromium this artifact presents itself as. It is the value the
+    # default User-Agent of a chromium_current engine is built from, so a
+    # mismatch is a fingerprint defect rather than a bookkeeping one.
+    # tools/audit-core-binaries.sh compares it against the shipped bytes.
+    out.append("chromium_major = " + (str(chromium_major) if chromium_major else "unknown"))
     out.append("")
     out.append("[compile_flags]")
     for name in sorted(flags):
@@ -176,7 +210,7 @@ def main(argv):
         if not flags:
             skipped.append(target)
             continue
-        text = snapshot_text(target, flags)
+        text = snapshot_text(target, flags, read_chromium_major(out_dir))
         path = SNAPSHOT_DIR / (target + ".snapshot.txt")
         if args.check:
             if not path.is_file():

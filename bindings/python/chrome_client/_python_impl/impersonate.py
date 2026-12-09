@@ -49,7 +49,7 @@ def default_impersonate():
 
     The newest pinned major, not ``None``: ``None`` reaches the Core as
     ``chromium_current``, whose User-Agent names the Chromium revision the Core
-    was built from (measured: Chrome/157.0.0.0) and whose header block is four
+    was built from (a build-time value, currently Chrome/156.0.0.0) and whose header block is four
     fields.  Omitting the option therefore produced an identity older than the
     newest release this build can reproduce.
 

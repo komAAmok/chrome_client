@@ -2665,7 +2665,7 @@ class BaseSession(object):
             # Omitting the option means "the newest profile this build ships",
             # not "no profile".  None reaches the Core as chromium_current,
             # whose UA names the revision the Core was built from (measured:
-            # Chrome/157.0.0.0) and whose wire block is four fields, so the
+            # Chrome/156.0.0.0) and whose wire block is four fields, so the
             # default identity was older than the newest captured release.
             # "impersonate=''" still selects the bare transport.
             #
@@ -4722,7 +4722,8 @@ class BaseSession(object):
         return request, options
 
     def _open_websocket(self, url, origin, headers, timeout, proxy, proxies,
-                        impersonate, protocols, verify):
+                        impersonate, protocols, verify,
+                        max_send_queue_bytes=None, close_timeout=None):
         """Opens a WebSocket on the session's engine.
 
         The handshake and an HTTP request now resolve cookies the same way --
@@ -4753,7 +4754,9 @@ class BaseSession(object):
                                      merged.multi_items(),
                                      _split_timeout(timeout if timeout is not None
                                                     else self.timeout),
-                                     list(protocols or ()))
+                                     list(protocols or ()),
+                                     max_send_queue_bytes=max_send_queue_bytes,
+                                     close_timeout=close_timeout)
     def _with_session_defaults(self, options):
         """Fills in the session-level defaults a direct ``send()`` bypasses.
 
@@ -5234,17 +5237,35 @@ class Session(BaseSession):
         return _StreamContext(self.request(method, url, **kwargs))
 
     def websocket(self, url, origin="", headers=None, timeout=None, proxy=None,
-                  proxies=None, impersonate=None, protocols=None, verify=None):
+                  proxies=None, impersonate=None, protocols=None, verify=None,
+                  max_send_queue_bytes=None, close_timeout=None):
         """Opens a WebSocket and waits for the handshake to complete.
 
         Waiting matters: the Core rejects `close()` and `send()` before the
         socket is open, so returning early would hand back an object that cannot
         be used yet.
+
+        Args:
+            max_send_queue_bytes: Cap on bytes queued for sending but not yet
+                written. `None` leaves it unbounded, which is what this library
+                did before ABI 18. Chromium appends every frame sent while a
+                write is in flight with no ceiling, so an endpoint that stops
+                reading makes `send()` grow the process without limit: measured,
+                8000 x 256 KiB queued 2 GiB of resident memory and every
+                `send()` returned normally. With a bound, the frame that would
+                cross it raises `WebSocketBackpressure` and is not queued; the
+                socket stays open and the caller retries once the queue drains.
+            close_timeout: Seconds to wait for the peer to answer the closing
+                handshake before the connection is torn down. `None` keeps
+                Chromium own 60 s. `close()` returns immediately either way --
+                this is how long the TCP connection survives after it.
         """
         from .websockets import WebSocket
         try:
             socket = self._open_websocket(url, origin, headers, timeout, proxy,
-                                          proxies, impersonate, protocols, verify)
+                                          proxies, impersonate, protocols, verify,
+                                          max_send_queue_bytes=max_send_queue_bytes,
+                                          close_timeout=close_timeout)
             socket.connect()
         except RequestException:
             raise
@@ -5723,7 +5744,8 @@ class AsyncSession(BaseSession):
 
     def websocket(self, url, origin="", headers=None, timeout=None, proxy=None,
                   proxies=None, impersonate=None, protocols=None, verify=None,
-                  max_queue_events=None, max_queue_bytes=None):
+                  max_queue_events=None, max_queue_bytes=None,
+                  max_send_queue_bytes=None, close_timeout=None):
         """Returns a lazy connector that is both awaitable and async-with-able.
 
         Both spellings connect on first use::
@@ -5742,7 +5764,9 @@ class AsyncSession(BaseSession):
             try:
                 return await AsyncWebSocket._from_session(
                     self, url, origin, headers, timeout, proxy, proxies,
-                    impersonate, protocols, verify, events, bytes_)
+                    impersonate, protocols, verify, events, bytes_,
+                    max_send_queue_bytes=max_send_queue_bytes,
+                    close_timeout=close_timeout)
             except RequestException:
                 raise
             except RuntimeError as error:

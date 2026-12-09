@@ -30,6 +30,9 @@ class WebSocket final : public base::RefCountedThreadSafe<WebSocket> {
             std::vector<std::pair<std::string, std::string>> headers,
             mn_websocket_callbacks_t callbacks,
             uint64_t timeout_ms,
+            // ABI 18. 0 disables each bound, which is the v17 behaviour.
+            uint32_t max_send_queue_bytes,
+            uint32_t close_timeout_ms,
             mn_websocket_t* public_handle);
 
   mn_result_t Start();
@@ -64,6 +67,10 @@ class WebSocket final : public base::RefCountedThreadSafe<WebSocket> {
                        int response_code,
                        std::string message);
   void ReleasePublicOwnership();
+  // ABI 18. Chromium calls EventHandler::OnSendDataFrameDone when the last
+  // queued frame has been handed to the OS, so this is where the queue
+  // accounting is released. It runs on the network thread.
+  void OnSendQueueBytesWritten(uint64_t bytes);
 
   scoped_refptr<Engine> engine_;
   scoped_refptr<base::SequencedTaskRunner> callback_runner_;
@@ -81,6 +88,21 @@ class WebSocket final : public base::RefCountedThreadSafe<WebSocket> {
   std::atomic_bool closing_{false};
   std::atomic_bool terminal_{false};
   std::atomic_uint32_t pending_data_{0};
+  // ABI 18 send queue accounting. bytes_sent_to_core_ counts every byte
+  // accepted by Send(); bytes_written_ counts what Chromium reports as written.
+  // The queue depth is the difference, and it is derived rather than tracked so
+  // no callback has to know whether it fired "for the last batch" or "for a
+  // batch": OnSendDataFrameDone fires once per completed write, not once when
+  // the queue reaches empty (net/websockets/websocket_channel.cc:583-598), so a
+  // counter that reset there lost the frames still queued behind it.
+  //
+  // Both are atomic: accepted is touched on the calling thread, written on the
+  // network thread. max_send_queue_bytes_ is 0 when unbounded, which keeps the
+  // v17 path free of the check.
+  const uint32_t max_send_queue_bytes_;
+  const uint32_t close_timeout_ms_;
+  std::atomic<uint64_t> bytes_sent_to_core_{0};
+  std::atomic<uint64_t> bytes_written_{0};
   base::OneShotTimer timeout_timer_;
 };
 
