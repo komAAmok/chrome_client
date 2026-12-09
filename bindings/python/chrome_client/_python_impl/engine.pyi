@@ -350,8 +350,14 @@ class EngineConfig:
     def __repr__(self) -> str:
         """Returns a summary listing only the fields that were set.
 
+        "Set" is answered against the same defaults table that
+        :meth:`SessionBinding.describe` uses, so the two cannot disagree: the
+        older test here was ``value not in (None, False)``, which dropped a
+        default-``True`` field the caller had set to ``False`` and reported
+        fields nobody had touched.
+
         Returns:
-            e.g. ``"EngineConfig(impersonate='chrome_155', cache=True)"``."""
+            e.g. ``"EngineConfig(impersonate='chrome_155')"``."""
         ...
 
     def build(self) -> Any:

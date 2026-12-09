@@ -1183,6 +1183,36 @@ class CurlCffiSurfaceTests(Base):
         with chrome_client.Session() as session:
             with self.assertRaises(TypeError):
                 session.post(self.url, multipart=object())
+    def test_the_multipart_renderer_has_one_accumulation_path(self):
+        """``_MultipartBody`` collects parts and renders them; nothing else.
+
+        ``addpart`` / ``close`` / ``__len__`` were unreachable: the only
+        constructor call site (``encode_multipart``) passed no ``parts=``, so
+        the loop that called ``addpart`` never iterated and nothing anywhere
+        called the other two.  ``encode_multipart`` appends to ``_parts``
+        directly, and that is the one path pinned here -- together with the
+        bytes it produces, so removing the dead branches cannot quietly change
+        the body.
+        """
+        from chrome_client._python_impl.multipart import (
+            _MultipartBody, encode_multipart)
+
+        body, content_type = encode_multipart(
+            {"a": "1"}, {"f": ("x.txt", b"B")}, boundary="BOUNDARY")
+        self.assertEqual(content_type, "multipart/form-data; boundary=BOUNDARY")
+        self.assertEqual(body, (
+            b"--BOUNDARY\r\n"
+            b'Content-Disposition: form-data; name="a"\r\n\r\n1\r\n'
+            b"--BOUNDARY\r\n"
+            b'Content-Disposition: form-data; name="f"; filename="x.txt"'
+            b"\r\n\r\nB\r\n"
+            b"--BOUNDARY--\r\n"))
+        renderer = _MultipartBody()
+        for name in ("addpart", "close", "__len__"):
+            self.assertFalse(hasattr(renderer, name),
+                             "%s had no caller and is gone" % name)
+        with self.assertRaises(TypeError):
+            _MultipartBody(parts=[{"name": "a"}])
 
     def test_content_kwarg_and_callback(self):
         chunks = []

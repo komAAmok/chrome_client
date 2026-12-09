@@ -32,22 +32,19 @@ are net-layer steps (``CreateSpdyHeadersFromHttpRequest``), not a second plan.
 """
 
 
+from .client_hints import CAPTURED_HEADERS
+
+
 #: The order Chrome 158 used for a top-level document navigation.  The capture
 #: carried these twelve fields after Host and Connection; the prefix is added
 #: by net/http/http_network_transaction.cc and never belongs in extra headers.
-NAVIGATION_DOCUMENT_ORDER = (
-    "sec-ch-ua",
-    "sec-ch-ua-mobile",
-    "sec-ch-ua-platform",
-    "upgrade-insecure-requests",
-    "user-agent",
-    "accept",
-    "sec-fetch-site",
-    "sec-fetch-mode",
-    "sec-fetch-user",
-    "sec-fetch-dest",
-    "accept-encoding",
-    "accept-language",
+#:
+#: Derived, not re-typed: the unique source is the capture table, which
+#: tools/audit-client-hints.py pins against the six h1 captures of each profile.
+#: The two sequences were equal and nothing kept them so -- editing the table
+#: alone would have left this plan describing an order no capture contains.
+NAVIGATION_DOCUMENT_ORDER = tuple(
+    name.lower() for name, _value in CAPTURED_HEADERS[158]
 )
 
 #: A navigation that came from a link on the same origin.  The measured
@@ -259,15 +256,22 @@ IMAGE_ACCEPT = (
     "*/*;q=0.8"
 )
 FETCH_ACCEPT = "*/*"
-FORM_ACCEPT = (
-    "text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,"
-    "image/avif,image/webp,image/apng,*/*;q=0.8,"
-    "application/signed-exchange;v=b3;q=0.7"
-)
+#: A form navigation keeps the document ``Accept``: measured equal to
+#: ``NAVIGATION_ACCEPT`` on Chrome 158, all 145 characters of it.  An
+#: alias rather than a second literal, because two copies of one string is how
+#: they stop being the same string.
+FORM_ACCEPT = NAVIGATION_ACCEPT
 
 _MEDIA_SUFFIXES = (
     ".webm", ".mp4", ".m4v", ".m4a", ".mp3", ".wav", ".ogg", ".ogv",
     ".oga", ".opus", ".flac", ".aac", ".mov",
+)
+#: The audio half of ``_MEDIA_SUFFIXES``: the eight suffixes that
+#: decide between ``media_audio`` and ``media_video``.  One
+#: tuple, because the same eight were written out at both infer_context
+#: branches.
+_AUDIO_SUFFIXES = (
+    ".wav", ".mp3", ".m4a", ".ogg", ".oga", ".opus", ".flac", ".aac",
 )
 _IMAGE_SUFFIXES = (
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".jxl", ".svg",
@@ -341,15 +345,11 @@ def infer_context(method, url, request_context=None, json_body=False,
         return "fetch_cors_post"
     read_method = method in ("GET", "HEAD")
     if read_method and stream and path.endswith(_MEDIA_SUFFIXES):
-        return "media_audio" if path.endswith(
-            (".wav", ".mp3", ".m4a", ".ogg", ".oga", ".opus", ".flac", ".aac")
-        ) else "media_video"
+        return "media_audio" if path.endswith(_AUDIO_SUFFIXES) else "media_video"
     if read_method and path.endswith(_IMAGE_SUFFIXES):
         return "image"
     if read_method and path.endswith(_MEDIA_SUFFIXES):
-        return "media_audio" if path.endswith(
-            (".wav", ".mp3", ".m4a", ".ogg", ".oga", ".opus", ".flac", ".aac")
-        ) else "media_video"
+        return "media_audio" if path.endswith(_AUDIO_SUFFIXES) else "media_video"
     if read_method and path.endswith(_DOCUMENT_SUFFIXES):
         # The 158 evidence has both shapes: /sample.pdf is a top-level
         # navigation (no Referer, Sec-Fetch-User present), while /hotlink.pdf

@@ -5,9 +5,13 @@ what removed the old read-compare-replace, so the failures here are the ones
 that design introduces rather than the ones v8 had.
 """
 
+import asyncio
+import os
+import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import quote, unquote
 
 import chrome_client
 
@@ -22,6 +26,16 @@ class _Handler(BaseHTTPRequestHandler):
             body = b"set"
             self.send_response(200)
             self.send_header("Set-Cookie", "%s=%s; Path=/" % (name, value))
+        elif self.path.startswith("/refuse"):
+            # The Set-Cookie lines come from the query string, percent-decoded
+            # here, so a test can name the exact bytes it cares about: records
+            # separated by "|", and a control character in a value reaches the
+            # header only this way (no URL carries one raw).
+            _, _, spec = self.path.partition("?")
+            body = b"refused"
+            self.send_response(200)
+            for line in unquote(spec).split("|"):
+                self.send_header("Set-Cookie", line)
         elif self.path.startswith("/boom"):
             body = b"boom"
             self.send_response(500)
@@ -310,6 +324,313 @@ class EveryFailurePathLeavesAConsistentStateTests(_Base):
             with self.assertRaises(Exception):
                 session.get("http://10.255.255.1/", timeout=0.3)
             self._invariant(session)
+
+
+class _RefusingSink(object):
+    """A store stand-in that refuses one value and records every call."""
+
+    def __init__(self, refuse):
+        self.refuse = refuse
+        self.cookies = []
+
+    def write_cookie(self, cookie, source_url):
+        if cookie.value == self.refuse:
+            raise RuntimeError("store refused %r" % (cookie.value,))
+        self.cookies.append(
+            (cookie.domain, cookie.path, cookie.name, cookie.value))
+
+    def remove_cookie(self, domain, path, name):
+        self.cookies = [entry for entry in self.cookies
+                        if entry[:3] != (domain, path, name)]
+
+    def clear_cookies(self):
+        self.cookies = []
+
+
+class RefusedReplacementKeepsThePreviousValueTests(unittest.TestCase):
+    """A refused write-through must not leave the old value deleted.
+
+    Retiring the superseded scopes and writing the replacement are two separate
+    store calls (:meth:`_retire_replaced` then :meth:`set_cookie`), and the
+    second can be refused. Measured before the rollback existed: a jar holding
+    ``a=1`` that received a refused ``set("a", "bad")`` ended up with
+    ``items() == []`` -- the old cookie deleted, the new one never stored -- so a
+    later failure silently undid an earlier assignment. The pair has to move
+    back together, in the jar *and* in the store: they are one store.
+    """
+
+    def _jar(self, refuse="bad"):
+        from chrome_client.cookies import RequestsCookieJar
+        sink = _RefusingSink(refuse=refuse)
+        return RequestsCookieJar(sink=sink), sink
+
+    def test_a_refused_replacement_leaves_the_jar_and_the_store_unchanged(self):
+        jar, sink = self._jar()
+        jar.set("a", "1", domain="example.invalid")
+        self.assertEqual(jar.items(), [("a", "1")])
+
+        with self.assertRaises(RuntimeError):
+            jar.set("a", "bad", domain="example.invalid")
+
+        self.assertEqual(jar.items(), [("a", "1")])
+        self.assertEqual(sink.cookies,
+                         [("example.invalid", "/", "a", "1")])
+
+    def test_the_rollback_restores_every_retired_scope(self):
+        """Both retired entries come back, not just the first one."""
+        jar, sink = self._jar()
+        jar.set("a", "1", domain="sub.example.invalid")
+        jar.set("a", "2", domain="a.sub.example.invalid")
+        self.assertEqual(sorted(jar.items()), [("a", "1"), ("a", "2")])
+
+        with self.assertRaises(RuntimeError):
+            # The parent scope covers both entries, so both are retired before
+            # the refusal.
+            jar.set("a", "bad", domain=".sub.example.invalid")
+
+        self.assertEqual(sorted(jar.items()), [("a", "1"), ("a", "2")])
+        self.assertEqual(sorted(sink.cookies), [
+            ("a.sub.example.invalid", "/", "a", "2"),
+            ("sub.example.invalid", "/", "a", "1"),
+        ])
+
+    def test_a_refused_first_write_stores_nothing_anywhere(self):
+        """Nothing was retired, so there is nothing to restore."""
+        jar, sink = self._jar()
+        with self.assertRaises(RuntimeError):
+            jar.set("a", "bad", domain="example.invalid")
+        self.assertEqual(jar.items(), [])
+        self.assertEqual(sink.cookies, [])
+
+
+class RefusedSetCookieIsDroppedNotRaisedTests(_Base):
+    """A Set-Cookie the store refuses must not fail the request.
+
+    Chromium's own answer to a cookie it cannot store is to drop that one cookie
+    and keep the response (net/cookies/parsed_cookie.cc,
+    net/cookies/canonical_cookie.cc). This facade instead let the store's
+    refusal out of `get()` as `InvalidURL: InvalidArgument`, with the
+    response's headers and body already in hand and thrown away.
+
+    The three spellings below are the ones a real server produces by accident:
+    `SameSite=None` on plain http (Chromium requires ``Secure`` for it), a
+    value above the 4096-byte ceiling, and a control character in the value.
+    Each is asserted on all three places the cookie could survive: the session
+    jar, the store, and the next request's ``Cookie`` header.
+    """
+
+    def _assert_refused(self, spec, name):
+        with chrome_client.Session() as session:
+            response = session.get(self.base + "refuse?" + quote(spec, safe=""))
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.text, "refused")
+            self.assertNotIn(name, [cookie.name for cookie in session.cookies],
+                             "the jar kept a cookie the store refused")
+            self.assertEqual(list(session._engine_cookies()), [],
+                             "the store kept a cookie it had refused")
+            sent = session.get(self.base + "echo").text
+            self.assertNotIn(name + "=", sent,
+                             "a later request still sent the refused cookie")
+
+    def test_same_site_none_without_secure_is_dropped(self):
+        # Measured before this: raising on both attempts, so the response was
+        # unreadable either way.
+        self._assert_refused("a=1; SameSite=None; Path=/", "a")
+
+    def test_an_over_long_value_is_dropped(self):
+        self._assert_refused("big=" + "v" * 5000 + "; Path=/", "big")
+
+    def test_a_control_character_in_the_value_is_dropped(self):
+        # chr(1) quoted to %01: the server decodes it back to the raw byte, so
+        # the header carries a control character -- which no URL can hold.
+        self._assert_refused("ctl=x" + chr(1) + "y; Path=/", "ctl")
+
+    def test_one_refused_cookie_does_not_stop_the_others(self):
+        """The rest of the same response's cookies still reach the store."""
+        spec = "bad=1; SameSite=None; Path=/|good=2; Path=/"
+        with chrome_client.Session() as session:
+            response = session.get(self.base + "refuse?" + quote(spec, safe=""))
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual([cookie.name for cookie in session.cookies],
+                             ["good"])
+            self.assertEqual([row[0] for row in session._engine_cookies()],
+                             ["good"])
+            self.assertIn("good=2", session.get(self.base + "echo").text)
+
+    def test_a_caller_assignment_still_raises(self):
+        """Absorption is the only place the refusal is swallowed.
+
+        AGENTS section 8: a caller assignment that did not take is the caller's
+        to learn about, and it is the one place the sink can still say so. Both
+        paths reach the same sink method, so this pins the difference.
+        """
+        with chrome_client.Session() as session:
+            with self.assertRaises(Exception):
+                session.cookies.set("ctl", "x" + chr(1) + "y",
+                                    domain="127.0.0.1", path="/")
+            self.assertEqual([cookie.name for cookie in session.cookies], [])
+            self.assertEqual(list(session._engine_cookies()), [])
+
+
+class OneRequestEngineBuildRunsOffTheLoopTests(_Base):
+    """``cookies=`` and ``discard_cookies`` must build their engine the same way.
+
+    Both build a throwaway Chromium context, and that build posts to the Core's
+    network thread and waits there. Inline, the wait is event-loop stall for
+    every task on the loop, not only for the request paying it: measured with 32
+    concurrent requests to a loopback server, the ticker's max stall was 212.3
+    ms with ``cookies=``, 25.1 ms with ``discard_cookies`` and 9.9 ms with
+    neither.
+
+    Both now go through `loop.run_in_executor`. Asserted by recording the thread
+    each build happens on, plus the build and retirement counts: an executor
+    path that built twice, or that leaked the engine it built, would be worse
+    than the stall it removed.
+    """
+
+    def _record(self, **kwargs):
+        from chrome_client._python_impl import sessions as sessions_mod
+
+        original_build = sessions_mod.BaseSession._throwaway_slot
+        original_retire = sessions_mod.retire_engine_slot
+        build_threads = []
+        retired = []
+
+        def build(session, config):
+            build_threads.append(threading.current_thread())
+            return original_build(session, config)
+
+        def retire(slot):
+            retired.append(slot)
+            return original_retire(slot)
+
+        async def run():
+            loop_thread = threading.current_thread()
+            async with chrome_client.AsyncSession() as session:
+                await asyncio.gather(*[
+                    session.get(self.base + "echo", **kwargs)
+                    for _ in range(4)])
+            return loop_thread
+
+        sessions_mod.BaseSession._throwaway_slot = build
+        sessions_mod.retire_engine_slot = retire
+        try:
+            loop_thread = asyncio.run(run())
+        finally:
+            sessions_mod.BaseSession._throwaway_slot = original_build
+            sessions_mod.retire_engine_slot = original_retire
+        return loop_thread, build_threads, retired
+
+    def test_a_cookies_request_builds_its_engine_off_the_loop(self):
+        loop_thread, build_threads, retired = self._record(cookies={"k": "v"})
+        self.assertEqual(len(build_threads), 4,
+                         "one build per request, got %d" % len(build_threads))
+        for thread in build_threads:
+            self.assertIsNot(thread, loop_thread,
+                             "the throwaway engine was built on the event loop")
+        self.assertEqual(len(retired), 4,
+                         "built %d engines but retired %d"
+                         % (len(build_threads), len(retired)))
+
+    def test_a_discard_request_builds_its_engine_off_the_loop(self):
+        """The arm the cookies= arm has to match, asserted the same way."""
+        loop_thread, build_threads, retired = self._record(
+            discard_cookies=True)
+        self.assertEqual(len(build_threads), 4)
+        for thread in build_threads:
+            self.assertIsNot(thread, loop_thread)
+        self.assertEqual(len(retired), 4)
+
+
+class RepeatedRequestCostTests(_Base):
+    """Two per-request costs that changed no answer, so nothing measured them.
+
+    Both are asserted through the seam that pays them, not with a stopwatch: a
+    timing would pass on a fast machine with the extra work still there.
+    """
+
+    def test_the_default_header_policy_copies_no_request(self):
+        from chrome_client._python_impl.models import PreparedRequest
+
+        copies = []
+        original = PreparedRequest.copy
+
+        def counted(self):
+            copies.append(self)
+            return original(self)
+
+        PreparedRequest.copy = counted
+        try:
+            with chrome_client.Session() as session:
+                for _ in range(5):
+                    session.get(self.base + "echo")
+        finally:
+            PreparedRequest.copy = original
+        self.assertEqual(len(copies), 0,
+                         "policy=compat removes nothing, so nothing to copy")
+
+    def test_a_removed_header_copies_once_and_leaves_the_caller_object(self):
+        """The copy still happens where it is needed, and only there."""
+        from chrome_client._python_impl.models import PreparedRequest
+
+        copies = []
+        original = PreparedRequest.copy
+
+        def counted(self):
+            copies.append(self)
+            return original(self)
+
+        PreparedRequest.copy = counted
+        try:
+            with chrome_client.Session() as session:
+                prepared = session.prepare_request(chrome_client.Request(
+                    "GET", self.base + "echo",
+                    headers={"Connection": "close", "X-Trace": "1"}))
+                session.send(prepared)
+                session.send(prepared)
+                # The caller owns this object: the filtered block is the copy's,
+                # so a second send must still see what the caller prepared.
+                self.assertIn("Connection", prepared.headers)
+                self.assertIn("X-Trace", prepared.headers)
+        finally:
+            PreparedRequest.copy = original
+        self.assertEqual(len(copies), 2,
+                         "one copy per send, got %d" % len(copies))
+
+    def test_a_ca_bundle_is_read_once_for_many_bindings(self):
+        """``verify=<path>`` is read where the binding is built, i.e. per request."""
+        from chrome_client._python_impl import sessions as sessions_mod
+
+        handle = tempfile.NamedTemporaryFile("wb", suffix=".pem", delete=False)
+        handle.write(b"CERT-A" + b"-" * 64 + chr(10).encode("ascii"))
+        handle.close()
+        reads = []
+        original = sessions_mod._read_ca_bundle
+
+        def counted(path):
+            reads.append(path)
+            return original(path)
+
+        sessions_mod._read_ca_bundle = counted
+        try:
+            with chrome_client.Session() as session:
+                for _ in range(3):
+                    session._binding(None, None, handle.name, None)
+                self.assertEqual(len(reads), 1,
+                                 "the same bundle was read %d times" % len(reads))
+                # Same bytes, new mtime: the file changed, so it is read again.
+                os.utime(handle.name, (1, 1))
+                session._binding(None, None, handle.name, None)
+                self.assertEqual(len(reads), 2)
+                # A different size as well.
+                planned = b"CERT-B" + b"-" * 128 + chr(10).encode("ascii")
+                with open(handle.name, "wb") as rewritten:
+                    rewritten.write(planned)
+                session._binding(None, None, handle.name, None)
+                self.assertEqual(len(reads), 3)
+        finally:
+            sessions_mod._read_ca_bundle = original
+            os.unlink(handle.name)
 
 
 if __name__ == "__main__":

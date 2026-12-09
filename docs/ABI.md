@@ -397,11 +397,12 @@ task）。归还发生在网络线程，不是在回调线程直接复用同一�
 64 MiB 的 body 只有 13 次 ≥64 KiB 的 realloc，说明 `Vec` 的增长**早已是几何级数**，
 不存在「逐块复制」的问题。改动已回退。
 
-**为什么最终不做**：真实差距不在 `Vec`，而在非流式路径把整段 body 复制进 Rust `Vec`
-之后，`PyResponse.content` 的 getter 又 `clone()` 一次交给 Python
-（`bindings/python/src/lib.rs` 的 `fn content`）。消灭这一次全量复制需要
-「让 Python 直接读进预分配 buffer」的 ABI 增量（`mn_request_read_into`），属于 v12，
-不是这一轮能顺手做的事。
+**为什么最终不做**：真实差距不在 `Vec`，而在非流式路径把整段 body 读完后再由 pyo3
+的一次转换交给 Python（`read_body` 返回 `Vec<u8>`，pyo3 变成一个 `bytes` 对象，
+这一次是全量复制）。这条账曾经记在 `PyResponse.content` 的 getter 上；本轮实测那个
+getter **恒返回 `b""`**（构造点写死 `Vec::new()`，facade 从来不读它），所以它已经被
+删除，剩下的复制只有 `read_body` 这一处。消灭它需要「让 Python 直接读进预分配 buffer」
+的 ABI 增量（`mn_request_read_into`），属于 v12，不是这一轮能顺手做的事。
 
 **一并作废的一个测量**：我曾用 `LD_PRELOAD` 拦 `realloc` 数「≥64 KiB 的次数」并得到 24，
 据此以为找到了 24 次全量复制。直方图显示那 24 次里只有 13 次在 64 KiB 以上，其余是

@@ -1686,17 +1686,22 @@ class SameSiteCookieTests(unittest.TestCase):
             response = session.get(url, timeout=5)
         self.assertEqual(response.status_code, 200)
 
-    def test_none_without_secure_is_rejected_by_the_store(self):
-        # Chromium refuses to store SameSite=None without Secure, and the
-        # facade mirrors the jar into the store as the cookie arrives. So the
-        # request raises -- but with the STORE's refusal, not with a ValueError
-        # naming an unknown SameSite value, which is what it used to do.
+    def test_none_without_secure_is_dropped_and_the_response_stands(self):
+        # Chromium refuses to store SameSite=None without Secure, and it drops
+        # that one cookie: the response itself is a success. This test used to
+        # assert the opposite -- that the store's refusal escaped -- and that
+        # assertion described the defect rather than the contract: a complete
+        # 200 arrived as ``InvalidURL: InvalidArgument`` and the caller lost the
+        # headers and the body it already held, for a cookie Chrome never keeps
+        # either (net/cookies/canonical_cookie.cc, SameSite=None without Secure).
+        # Fail-closed still applies to the caller's own assignments, which is
+        # test_a_rejected_assignment_leaves_no_trace_in_the_jar.
         url = self._serve("a=1; Path=/; SameSite=None")
         with chrome_client.Session() as session:
-            with self.assertRaises(chrome_client.RequestException) as caught:
-                session.get(url, timeout=5)
-        self.assertNotIn("SameSite", str(caught.exception),
-                         "the value parsed; the refusal is about Secure")
+            response = session.get(url, timeout=5)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.text, "ok")
+            self.assertEqual(session.cookies.get_dict(), {})
 
     def test_every_capitalized_spelling_is_accepted(self):
         for spelling in ("Lax", "Strict", "lax", "strict"):

@@ -13,3 +13,28 @@ version = "0.2.23"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+
+# The wheel ships this cdylib, and maturin builds it with --release: cargo's
+# default release profile keeps the symbol table, uses 16 codegen units and only
+# inlines inside a crate. This section is the whole of the size work for the
+# binding — the Core keeps its own build configuration (core/build-args/, see
+# docs/CORE_BINARY_SIZE_PLAN.md).
+#
+# Measured on linux-x86_64 with `cargo build --release -p chrome-client-python`
+# and `stat -c %s target/release/libchrome_client_native.so`:
+#
+#   default                                   1,036,760
+#   lto="fat", codegen-units=1, strip="symbols" 642,152  (-38.1%)
+#   ... + opt-level="s"                         562,896  (-45.7%)
+#   ... + opt-level="z"                         540,888  (-47.8%)
+#
+# opt-level="z" is not a throughput trade here: the Rust layer copies chunks and
+# translates types, and the Core does the protocol work. A local 4 MiB streaming
+# loop measured 210-370 MiB/s on this build against 191-242 MiB/s on the default
+# one, i.e. the two are indistinguishable. Re-measure with a streaming body
+# before raising the level; a smaller artifact is the point, not a faster one.
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

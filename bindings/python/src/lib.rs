@@ -269,7 +269,6 @@ struct PyResponse {
     #[pyo3(get)]
     status_code: i32,
     headers: Vec<u8>,
-    body: Vec<u8>,
     /// The reason phrase the Core extracted from the status line.
     #[pyo3(get)]
     reason_phrase: String,
@@ -298,11 +297,6 @@ impl PyResponse {
     #[getter]
     fn headers(&self) -> Vec<u8> {
         self.headers.clone()
-    }
-
-    #[getter]
-    fn content(&self) -> Vec<u8> {
-        self.body.clone()
     }
 }
 
@@ -381,6 +375,25 @@ impl PyRequest {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
+    }
+}
+
+impl Drop for PyRequest {
+    // Releases what a request that never reached a terminal event still holds.
+    //
+    // finish() used to be the table's only deletion point, and it runs when the
+    // loop drains a done or error event. A request dropped before that -- a
+    // cancelled task, an abandoned gather, any exception between attach_async
+    // and the terminal event -- left its entry in BatchRegistry::entries for the
+    // life of the engine, and that entry is a strong reference to the caller's
+    // notify callable. Measured: 50 requests created and dropped retained 50
+    // notify objects, and nothing could ever free them.
+    //
+    // finish() is idempotent by construction: it swaps the token to zero before
+    // removing anything, so the normal path that already called it removes
+    // nothing a second time and clears no callback twice.
+    fn drop(&mut self) {
+        self.finish();
     }
 }
 
@@ -503,25 +516,6 @@ impl PyWebSocket {
         self.connect()
     }
 
-    fn poll_event(&self) -> PyResult<Option<PyWebSocketEvent>> {
-        self.notify_scheduled.store(false, Ordering::Release);
-        let mut events = self
-            .events
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let events = events
-            .as_mut()
-            .ok_or_else(|| native_error("WebSocket is not connected"))?;
-        let event = events.try_next().map(websocket_event);
-        if matches!(
-            event.as_ref().map(|(kind, ..)| kind.as_str()),
-            Some("closed") | Some("error")
-        ) {
-            self.inner.clear_event_callback();
-        }
-        Ok(event)
-    }
-
     /// Drains up to `limit` queued events in one call so a busy socket does not
     /// pay an event-loop round trip per frame.
     #[pyo3(signature = (limit=64))]
@@ -640,10 +634,6 @@ impl PyRequest {
         )
     }
 
-    fn resume_read(&self) -> PyResult<()> {
-        self.inner.resume_read().map_err(native_error)
-    }
-
     fn follow_redirect(&self) -> PyResult<()> {
         self.inner.follow_redirect().map_err(native_error)
     }
@@ -657,17 +647,6 @@ impl PyRequest {
             hops.push(redirect_tuple(redirect));
         }
         hops
-    }
-
-    #[pyo3(signature = (timeout=None))]
-    fn wait_redirect(&self, py: Python<'_>, timeout: Option<f64>) -> PyResult<Option<PyRedirect>> {
-        let deadline = duration(timeout)?.unwrap_or(Duration::from_secs(86_400));
-        py.detach(|| {
-            self.inner
-                .wait_for_redirect(deadline)
-                .map(|hop| hop.map(redirect_tuple))
-                .map_err(native_error)
-        })
     }
 
     /// Blocks until the Core reports a deferred redirect or the response
@@ -743,7 +722,6 @@ impl PyRequest {
             Ok(PyResponse {
                 status_code: response.status_code,
                 headers: response.headers,
-                body: Vec::new(),
                 reason_phrase: response.reason_phrase,
                 header_fields: response
                     .header_fields
@@ -784,7 +762,6 @@ impl PyRequest {
             Ok(PyResponse {
                 status_code: response.status_code,
                 headers: response.headers,
-                body: Vec::new(),
                 reason_phrase: response.reason_phrase,
                 header_fields: response
                     .header_fields
@@ -832,10 +809,10 @@ impl PyRequest {
             // read-into-a-caller-buffer ABI entry, not a better guess at an
             // allocation size. See docs/ABI.md, the P1-2 section.
             //
-            // (An earlier version of this comment blamed a clone in the
-            // PyResponse::content getter. That was wrong: start_stream builds
-            // PyResponse with an empty body, so the getter clones nothing. It has
-            // no callers either.)
+            // (An earlier version of this comment blamed a clone in a
+            // PyResponse::content getter. That getter was removed in this
+            // revision: it always answered b"" because every PyResponse was
+            // built with an empty body, and no caller read it.)
             let mut body = Vec::new();
             while let Some(chunk) = stream.blocking_next() {
                 body.extend_from_slice(&chunk.map_err(native_error)?);
@@ -869,13 +846,6 @@ impl PyRequest {
     #[pyo3(signature = (loop_, notify, batch=true))]
     fn attach_async(&self, py: Python<'_>, loop_: Py<PyAny>, notify: Py<PyAny>, batch: bool) {
         self.install_event_bridge(py, loop_, notify, batch);
-    }
-
-    /// Returns one non-blocking event as `(kind, status, headers, body, error)`.
-    /// `kind` is `response`, `body`, `done`, or `error`; `None` means pending.
-    fn poll_event(&self) -> PyResult<Option<PyEvent>> {
-        self.notify_scheduled.store(false, Ordering::Release);
-        self.poll_one()
     }
 
     /// Drains up to `limit` events in one call.  Batching keeps a large download

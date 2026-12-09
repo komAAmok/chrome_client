@@ -58,6 +58,27 @@ PATTERNS = (
      "keeps a status/reason mapping table in a binding (section 1.1 rule 4)"),
     (r"^_REASON_[A-Z_]*\s*=\s*[{]",
      "keeps a reason-phrase mapping table in a binding (section 1.1 rule 4)"),
+    # The five below were in the tree and invisible: the patterns above all
+    # require a leading underscore, so a table named REASONS or a pair of
+    # profile-range constants read as ordinary code. Every one of them is a
+    # language-independent answer (which status has which phrase, which Chrome
+    # majors exist, which of them send the priority header, which header block a
+    # profile sends), so a Go binding would have to reproduce it -- section 1.1's
+    # main test, not its wording.
+    (r"^REASONS\s*=\s*[{]",
+     "keeps a status/reason mapping table in a binding (section 1.1 rule 4)"),
+    (r"^LATEST_CHROME\s*=",
+     "restates the Core's newest profile major as a binding constant "
+     "(section 1.1 rule 4)"),
+    (r"^OLDEST_CHROME\s*=",
+     "restates the Core's oldest profile major as a binding constant "
+     "(section 1.1 rule 4)"),
+    (r"^PRIORITY_HEADER_MIN_CHROME\s*=",
+     "restates a per-profile Core table rule as a boundary constant "
+     "(section 1.1 rule 4)"),
+    (r"^CAPTURED_HEADERS\s*=\s*[{]",
+     "keeps a per-profile captured header block in a binding "
+     "(section 1.1 rule 4)"),
 )
 
 # Every violation still in the tree. Each entry is (file, pattern index, reason).
@@ -90,6 +111,30 @@ KNOWN = {
     ("bindings/python/chrome_client/_python_impl/models.py", 3): (
         "on_response now passes the reason phrase, so this is only used for a",
         "redirect hop, which has the raw block but no parsed reason."),
+    ("bindings/python/chrome_client/_python_impl/status_codes.py", 9): (
+        "the response path takes mn_request_response_fn's reason_phrase; this",
+        "table only answers for a redirect hop, and mn_request_redirect_fn",
+        "carries no reason. Re-check that signature in",
+        "core/abi/minicronet.h when the hop gets one."),
+    ("bindings/python/chrome_client/_python_impl/impersonate.py", 10): (
+        "the ABI cannot be asked which profile majors the Core knows:",
+        "kLastProfileMajor lives in core/source/minicronet.cc and the accepted",
+        "range is in profile_table_generated.h. Re-check when an ABI getter for",
+        "the profile range exists; until then this constant can drift above it"),
+    ("bindings/python/chrome_client/_python_impl/impersonate.py", 11): (
+        "same gap from the other end: OLDEST_CHROME is the first generated",
+        "profile major and has no query surface."),
+    ("bindings/python/chrome_client/_python_impl/impersonate.py", 12): (
+        "send_priority_header is a per-profile boolean in",
+        "core/source/minicronet/profile_table_generated.h with no getter; this",
+        "constant restates where the boundary is. Re-check that table when an",
+        "ABI query for it exists."),
+    ("bindings/python/chrome_client/_python_impl/client_hints.py", 13): (
+        "the Core's own copy is kBrowserHeaderSet_0..72 in",
+        "profile_table_generated.h, but no ABI hands it out and the facade",
+        "injects the block itself (bindings/python/src/lib.rs, the",
+        "inject_client_hints note). Re-check that note; while both copies",
+        "exist, tools/audit-header-table-parity.py keeps them equal."),
 }
 
 

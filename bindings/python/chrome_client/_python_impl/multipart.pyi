@@ -95,40 +95,6 @@ class _MultipartBody:
         """Creates an empty body."""
         ...
 
-    def addpart(
-        self,
-        name: str,
-        content_type: Optional[str] = ...,
-        filename: Optional[str] = ...,
-        local_path: Optional[str] = ...,
-        data: Any = ...,
-        content_transfer_encoding: Optional[str] = ...,
-        headers: Optional[Mapping[str, str]] = ...,
-    ) -> "_MultipartBody":
-        """Appends one part.
-
-        Args:
-            name: Field name in the Content-Disposition.
-            content_type: Content-Type line for this part, or None.
-            filename: Filename parameter; None renders a plain field.
-            local_path: Read the part body from this path.
-            data: Part body, when it is not read from a path or a handle.
-            content_transfer_encoding: Content-Transfer-Encoding line.
-            headers: Extra part headers.
-
-        Returns:
-            This object, so calls can chain.
-        """
-        ...
-
-    def close(self) -> None:
-        """Drops the accumulated parts."""
-        ...
-
-    def __len__(self) -> int:
-        """Returns the number of parts."""
-        ...
-
     def encode(self, boundary: Optional[str] = None,
                encoding: str = ...) -> EncodedMultipart:
         """Returns (body_bytes, content_type_header).

@@ -186,6 +186,44 @@ class TableTests(unittest.TestCase):
         self.assertTrue(token.startswith(("Windows NT", "Macintosh", "X11")), token)
         self.assertNotIn(")", token)
 
+    def test_no_constant_here_restates_a_table_fact(self):
+        """``PLATFORM_HEADERS`` and ``ZSTD_FIRST_MAJOR`` were dead second copies.
+
+        Nothing imported either name, and the second one had already drifted:
+        its comment claimed "72 captured profiles ... 123..157 add zstd", while
+        the table holds 73 profiles (86..158) and adds ``zstd`` from 123 (the
+        last profile without it is 122).  A constant that restates a field list
+        or a release boundary of ``CAPTURED_HEADERS`` is a second source, and a
+        second source is what drifts; the boundary is asserted from the table
+        in the test below instead.
+        """
+        for name in ("PLATFORM_HEADERS", "ZSTD_FIRST_MAJOR"):
+            self.assertFalse(
+                hasattr(hints, name),
+                "%s restates what CAPTURED_HEADERS already carries" % name)
+
+    def test_accept_encoding_gains_zstd_from_123(self):
+        """The boundary the deleted constant recorded, read from the table.
+
+        Asserted against the generated table rather than a literal in the
+        module, so a re-captured profile shows up here instead of in a comment
+        nobody re-measures.
+        """
+        encodings = dict((major, dict(pairs)["Accept-Encoding"])
+                         for major, pairs in CAPTURED_HEADERS.items())
+        without = sorted(major for major, value in encodings.items()
+                         if "zstd" not in value)
+        with_zstd = sorted(major for major, value in encodings.items()
+                           if "zstd" in value)
+        self.assertEqual(without[-1], 122, "last profile without zstd")
+        self.assertEqual(with_zstd[0], 123, "first profile with zstd")
+        self.assertEqual(with_zstd[-1], max(encodings))
+        for major, value in sorted(encodings.items()):
+            self.assertEqual(
+                value,
+                "gzip, deflate, br" if major < 123 else "gzip, deflate, br, zstd",
+                "chrome_%d" % major)
+
 
 class SyncWireTests(Base):
     """The synchronous path sends the captured set, in capture order."""

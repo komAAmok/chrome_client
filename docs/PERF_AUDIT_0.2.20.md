@@ -23,6 +23,11 @@ Chromium M156.0.8078.31（`CHROMIUM_REVISION` = 58bcc148f76）；无 Chromium �
 
 ### 1.2 同步调用链（一次 `Session.get`）
 
+> 行号是 **0.2.20 当时的 `sessions.py`**。之后的改动让它们整体漂移了几百行
+> （例如 `_send_once` 现在在 sessions.py:4967 附近），所以这些指针请当函数名用：
+> 按名字检索，不要按行号跳转。本节的结论与数字没有变。
+
+
 ```
 调用线程
   Session.request -> prepare_request            sessions.py:2700
@@ -170,7 +175,7 @@ complete 1 次，即 `4 + 2 x chunk 数`。读缓冲固定 32 KiB（`request.cc:
 
 1. **C2 最干净**：零语义风险、有同文件先例、影响每一个请求。它买不到吞吐，但去掉一次多余的全字段拷贝。
 2. **C1 其次**：省 N 次 SetHeader，收益随调用方头数线性增长；但它改的是**上线字节的来源路径**，必须用 `audit-frozen-headers.py` + 真实抓包对照才允许合入。
-3. **C3 最后，且要重新审视**：只对 >32 KiB 的 body 有效，而这个形状本项目已经测过——`docs/ABI.md:400-404` 的结论是差距主要在「整段 body 复制进 Rust Vec、再由 `PyResponse.content` clone 给 Python」，解法是 ABI 增量的 `mn_request_read_into`，不是放大读缓冲。**一次昂贵的九平台重建，最该带上的是那一条，而不是 C3。**
+3. **C3 最后，且要重新审视**：只对 >32 KiB 的 body 有效，而这个形状本项目已经测过——`docs/ABI.md` 的结论是差距主要在「整段 body 复制进 Rust Vec、再交给 Python」，解法是 ABI 增量的 `mn_request_read_into`，不是放大读缓冲。（当时把这一次复制记在 `PyResponse.content` 的 getter 上；后来实测那个 getter 恒为 `b""`，本轮已删除，复制只剩 `read_body` 返回时 pyo3 的那一次转换。）**一次昂贵的九平台重建，最该带上的是那一条，而不是 C3。**
 
 ### 3.3.2 重建可行性（纠正本节开头「只有 linux-x86_64」的说法）
 

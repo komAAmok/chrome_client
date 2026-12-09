@@ -36,8 +36,9 @@ except ImportError:  # Python 3.6
 import chrome_client
 from chrome_client import engine as engine_module
 from chrome_client._python_impl.engine import (BINDING_DEFAULTS, BINDING_FIELDS,
-                                               EngineCache,
-                                               EngineConfig, SessionBinding)
+                                               EngineCache, EngineConfig,
+                                               EngineSlot, SessionBinding)
+from unittest import mock
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -132,6 +133,35 @@ class BindingTests(unittest.TestCase):
         described = SessionBinding(impersonate="chrome_151").describe()
         self.assertEqual(described, {"impersonate": "chrome_151"})
 
+    def test_repr_reports_the_fields_describe_reports(self):
+        """The summary answers the same question as ``describe()``.
+
+        "Was this field chosen?" is decided against ``BINDING_DEFAULTS``. The
+        previous ``not in (None, False)`` test answered something else: it
+        dropped every falsy value, so ``verify=False`` (whose default is
+        ``True``, i.e. a real choice that forks the cache key) was missing from
+        the summary, while ``verify=True``/``cache=True``/``platform='auto'``
+        were listed for a caller who set none of them.
+        """
+        cases = (
+            (EngineConfig(), ""),
+            (EngineConfig(verify=False), "verify=False"),
+            (EngineConfig(cache=False), "cache=False"),
+            (EngineConfig(verify=True, cache=True, platform="auto",
+                          dns_secure_mode=0), ""),
+            (EngineConfig(max_sockets_per_group=0), ""),
+            (EngineConfig(dns_secure_mode=3, max_sockets_per_group=4),
+             "dns_secure_mode=3, max_sockets_per_group=4"),
+        )
+        for config, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertEqual(repr(config), "EngineConfig(%s)" % expected)
+                body = repr(config)[len("EngineConfig("):-1]
+                shown = sorted(part.split("=", 1)[0] for part in body.split(", ")
+                               if part)
+                self.assertEqual(shown, sorted(config.binding.describe()),
+                                 "repr and describe disagree: %r" % (config,))
+
     def test_engine_config_exposes_its_binding(self):
         config = EngineConfig(impersonate="chrome_151", proxy="http://h:1")
         self.assertEqual(config.binding,
@@ -205,6 +235,205 @@ class LeaseTests(unittest.TestCase):
             self.assertEqual(cache.stats["deferred"], 1)
         finally:
             lease.__exit__(None, None, None)
+
+
+class EngineBuildConcurrencyTests(unittest.TestCase):
+    """A miss builds outside the cache lock, and once per key.
+
+    ``EngineConfig.build()`` creates a whole Chromium ``URLRequestContext``;
+    holding the cache lock across it made every other thread's hit and eviction
+    queue behind that construction. These tests pin the two properties the fix
+    buys: one build per key, and no serialisation between different keys. The
+    real engine object is replaced with a stand-in, because what is under test
+    is the lock discipline, not the Core.
+    """
+
+    def setUp(self):
+        self.cache = EngineCache(max_engines=4)
+
+    def _patch_build(self, build):
+        return mock.patch.object(EngineConfig, "build", build)
+
+    def test_one_key_is_built_once_for_every_thread_that_wanted_it(self):
+        config = EngineConfig(impersonate="chrome_151")
+        calls = []
+        gate = threading.Barrier(4)
+
+        def slow_build(self):
+            calls.append(self.key)
+            time.sleep(0.05)
+            return object()
+
+        slots = []
+        errors = []
+
+        def worker():
+            gate.wait()
+            try:
+                slots.append(self.cache.get(config))
+            except BaseException as error:
+                errors.append(error)
+
+        with self._patch_build(slow_build):
+            threads = [threading.Thread(target=worker) for _ in range(4)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(30)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(calls), 1, "the same key was built %d times"
+                         % len(calls))
+        self.assertEqual(len(self.cache), 1)
+        self.assertEqual(len(slots), 4)
+        self.assertEqual(len({id(slot) for slot in slots}), 1,
+                         "the threads were handed different slots")
+        self.assertEqual(self.cache.stats["builds"], 1)
+        self.assertEqual(self.cache.stats["hits"], 3)
+
+    def test_two_keys_are_built_at_the_same_time(self):
+        configs = (EngineConfig(impersonate="chrome_151"),
+                   EngineConfig(impersonate="chrome_152"))
+        gate = threading.Barrier(2)
+        stamps = []
+
+        def slow_build(self):
+            time.sleep(0.020)
+            return object()
+
+        def worker(config):
+            gate.wait()
+            started = time.monotonic()
+            self.cache.get(config)
+            stamps.append((started, time.monotonic()))
+
+        with self._patch_build(slow_build):
+            threads = [threading.Thread(target=worker, args=(config,))
+                       for config in configs]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(30)
+
+        self.assertEqual(self.cache.stats["builds"], 2)
+        self.assertEqual(len(stamps), 2)
+        span = max(end for _, end in stamps) - min(start for start, _ in stamps)
+        self.assertLess(span, 0.035,
+                        "the second key waited for the first build: %.1f ms"
+                        % (span * 1000.0))
+
+    def test_a_failed_build_clears_its_claim_and_raises(self):
+        config = EngineConfig(impersonate="chrome_151")
+
+        def refuse(self):
+            raise chrome_client.ImpersonateError("refused")
+
+        with self._patch_build(refuse):
+            with self.assertRaises(chrome_client.ImpersonateError):
+                self.cache.get(config)
+        self.assertEqual(self.cache._builds, {},
+                         "a failed build left its claim registered")
+        self.assertEqual(len(self.cache), 0)
+        with self._patch_build(lambda self: object()):
+            slot = self.cache.get(config)
+        self.assertIsNotNone(slot)
+        self.assertEqual(len(self.cache), 1)
+
+    def test_a_clear_that_lands_mid_build_still_empties_the_cache(self):
+        """``clear()`` means empty, not "empty except the in-flight build".
+
+        The construction runs outside the lock now, so a ``clear()`` can land
+        in the middle of one. Publishing that slot afterwards would put back
+        the engine the caller just dropped.
+        """
+        config = EngineConfig(impersonate="chrome_151")
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow_build(self):
+            started.set()
+            release.wait(5)
+            return object()
+
+        result = []
+
+        def worker():
+            result.append(self.cache.get(config))
+
+        with self._patch_build(slow_build):
+            thread = threading.Thread(target=worker)
+            thread.start()
+            self.assertTrue(started.wait(5), "the build never started")
+            self.cache.clear()
+            release.set()
+            thread.join(10)
+
+        self.assertEqual(len(result), 1)
+        self.assertIsNotNone(result[0], "the caller lost the slot it asked for")
+        self.assertEqual(len(self.cache), 0,
+                         "a clear() that landed during a build left an engine")
+
+
+class CookieStoreRejectionIsAValueErrorTests(unittest.TestCase):
+    """A cookie the Core refuses raises ValueError, never InvalidURL.
+
+    The Core answers a cookie it will not store with InvalidArgument --
+    measured: domain="not a domain" is refused by Chromium -- and
+    map_native_error sends every InvalidArgument to InvalidURL, which reads
+    "your URL is malformed" about a URL that was never the problem. ValueError
+    is the type this package raises for a value it refuses, and it is the
+    contract sessions._SessionJarSink is written around: a caller assignment
+    re-raises it, a Set-Cookie on a response that already arrived absorbs it.
+    """
+
+    class _Refusing(object):
+        """Stands in for the extension, whose refusal is a RuntimeError."""
+
+        def set_cookie(self, *args):
+            raise RuntimeError("InvalidArgument")
+
+        def delete_cookie(self, *args):
+            raise RuntimeError("InvalidArgument")
+
+        def clear_cookies(self):
+            raise RuntimeError("InvalidArgument")
+
+    def _assert_rejected(self, call, *needles):
+        slot = EngineSlot.__new__(EngineSlot)
+        slot.engine = self._Refusing()
+        with self.assertRaises(ValueError) as caught:
+            call(slot)
+        error = caught.exception
+        self.assertNotIsInstance(error, chrome_client.InvalidURL,
+                                 "a refused cookie was reported as a URL error")
+        self.assertTrue(str(error).startswith("Cookie rejected by the Core:"),
+                        str(error))
+        for needle in needles:
+            self.assertIn(needle, str(error))
+
+    def test_a_refused_write_names_the_cookie(self):
+        self._assert_rejected(
+            lambda slot: slot.set_cookie(
+                ("ctl", "v", "not a domain", "/", None, False, False, None),
+                "http://example.com/"),
+            "ctl", "not a domain")
+
+    def test_a_refused_remove_names_the_cookie(self):
+        self._assert_rejected(
+            lambda slot: slot.remove_cookie("example.com", "/", "ctl"),
+            "ctl", "example.com", "/")
+
+    def test_a_refused_clear_says_what_was_cleared(self):
+        self._assert_rejected(lambda slot: slot.clear_cookies(), "clearing")
+
+    def test_the_real_core_refusal_takes_the_same_path(self):
+        """Not a stubbed RuntimeError: the extension answer itself."""
+        slot = EngineSlot(EngineConfig().build(), EngineConfig())
+        with self.assertRaises(ValueError) as caught:
+            slot.set_cookie(("a", "b", "not a domain", "/", None, False, False,
+                             None), "http://example.com/")
+        self.assertNotIsInstance(caught.exception, chrome_client.InvalidURL)
+        self.assertIn("domain='not a domain'", str(caught.exception))
 
 
 class SessionStatsTests(unittest.TestCase):

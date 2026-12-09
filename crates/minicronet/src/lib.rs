@@ -361,8 +361,12 @@ impl Default for EngineConfig {
 ///
 /// A newtype rather than a bare `u32`: the bits are a mask whose meaning lives
 /// in the ABI, and a caller comparing raw integers would silently accept a bit a
-/// future revision renumbers. Unknown bits are preserved and simply never match
-/// an accessor here.
+/// future revision renumbers. Unknown bits are preserved and reported unchanged
+/// by [`CoreCapabilities::bits`].
+///
+/// No named accessor reads a bit: every consumer in this repository forwards the
+/// mask to a caller that decides for itself. The former `quic_proxy()` predicate
+/// had no caller and was removed; the bit it read is still bit 0 of that mask.
 ///
 /// Bit 1 is reserved and never set: the ABI has no field that can carry a
 /// bracketed multi-hop chain. See `core/abi/minicronet.h`.
@@ -370,11 +374,6 @@ impl Default for EngineConfig {
 pub struct CoreCapabilities(u32);
 
 impl CoreCapabilities {
-    /// The artifact can speak to a `quic://` proxy.
-    pub fn quic_proxy(self) -> bool {
-        self.0 & sys::mn_capability_t::MN_CAPABILITY_QUIC_PROXY.0 != 0
-    }
-
     /// The raw mask, for a binding that wants to forward unknown bits.
     pub fn bits(self) -> u32 {
         self.0
@@ -613,12 +612,6 @@ impl Engine {
 
     pub fn websocket(&self, config: WebSocketConfig) -> Result<WebSocket, Error> {
         WebSocket::new(self, config)
-    }
-
-    /// Public handle for ABI calls a binding has to make itself (ABI 16 batch
-    /// wakeup registration). Nothing else should reach for it.
-    pub fn raw_handle(&self) -> *mut sys::mn_engine_t {
-        self.raw()
     }
 
     /// ABI 16: installs the batch wakeup consumer.

@@ -7,7 +7,6 @@ for the same parts, so it went with the rest of that surface.
 
 import io
 import json as _json
-import mimetypes
 import os
 import uuid
 from urllib.parse import urlencode
@@ -118,36 +117,9 @@ class _MultipartBody(object):
     removed together.
     """
 
-    def __init__(self, parts=None):
+    def __init__(self):
         self._parts = []
         self.boundary = None
-        for part in parts or ():
-            self.addpart(**part)
-
-    def addpart(self, name, content_type=None, filename=None, local_path=None,
-                data=None, content_transfer_encoding=None, headers=None):
-        if local_path is not None:
-            with open(local_path, "rb") as handle:
-                data = handle.read()
-            if filename is None:
-                filename = os.path.basename(local_path)
-            if content_type is None:
-                content_type = mimetypes.guess_type(local_path)[0] or \
-                    "application/octet-stream"
-        elif hasattr(data, "read"):
-            handle = data
-            data = handle.read()
-            if filename is None:
-                filename = guess_filename(handle)
-        self._parts.append(Part(name, data if data is not None else b"", filename,
-                                content_type, headers, content_transfer_encoding))
-        return self
-
-    def close(self):
-        self._parts = []
-
-    def __len__(self):
-        return len(self._parts)
 
     def encode(self, boundary=None, encoding="utf-8"):
         """Returns ``(body_bytes, content_type_header)``."""

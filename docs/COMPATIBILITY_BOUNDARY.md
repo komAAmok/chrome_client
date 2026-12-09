@@ -268,6 +268,37 @@ The cost of the caller rule is that a domain-less write is a statement about the
 name, not about a host, so every host-scoped ``a`` is retired along with it. The
 alternative -- leaving them in place -- is what made the write unreadable and sent
 the value twice.
+### Cookies: a server cookie the store refuses is dropped, not fatal
+
+Chromium rejects a `Set-Cookie` it cannot store — `SameSite=None` without
+`Secure` over plain http, a value above 4096 bytes, a value holding a control
+character — and drops **that one cookie**. The response is unaffected: it is a
+200 with headers and a body.
+
+The facade used to let that refusal escape out of `_absorb_cookies`, so a
+complete 200 arrived as `InvalidURL: InvalidArgument` and the caller lost the
+response it already held. Measured before the fix: a local server sending
+`Set-Cookie: a=1; SameSite=None; Path=/` over http made `get()` raise on every
+attempt, with nothing in the jar and nothing to read. Two things made it
+visible-wrong rather than merely annoying: the error named the URL, which was
+fine, and the cookie never entered the store, so every later request to that
+origin failed the same way.
+
+The rule now:
+
+| writer | store refuses | what happens |
+| --- | --- | --- |
+| server `Set-Cookie` (absorption) | the cookie is dropped from the jar and the store, the response completes | the caller sees a 200 whose jar lacks that cookie |
+| caller `jar.set(...)` / `update(...)` | the exception reaches the caller | fail-closed, because a caller assignment is the only way to learn it did not take (AGENTS §8) |
+
+"Absorption" is a thread-local depth, not a session flag: the same sink method
+serves both writers, and the distinction has to be "am I inside this response's
+`_absorb_cookies`", which never yields to another thread, rather than "is this
+session currently absorbing something". The rejected entry is removed with
+`cookielib.CookieJar.clear` rather than the jar's own `clear`: the jar's clear
+writes the deletion through to a store that never held the row, and it would
+resolve its slot from `cookies.default_source` instead of the URL the write used.
+
 ### curl_cffi 参数审计：只留下 facade 能实现的两项
 
 curl_cffi 同时模拟 Chrome / Firefox / Safari，它的 `extra_fp` 有 15 个字段，`Session`/`AsyncSession`

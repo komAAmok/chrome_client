@@ -3029,7 +3029,7 @@ dir() 类），差集当场给出了第二个缺陷：
 
     PyResponse  modern-only: ['header_fields', 'http_version', 'reason_phrase']
 
-legacy 的 `PyResponse` 只是个 status/headers/content/ech_status 的壳：那三个字段它
+legacy 的 `PyResponse` 只是个 status/headers/content/ech_status 的壳（其中 `content` 后来实测恒为 `b""`，本轮已从两个扩展一起删除）：那三个字段它
 根本没有，`http_version`/`reason_phrase`/`header_fields` 的三段实现被放在了
 `impl PyRequest` 里。facade 用 getattr(head, ..., None) 读，于是每一条响应在 cp36
 轮子上都是 Response.http_version = None、reason 从状态行反推、header_fields 重新解析——

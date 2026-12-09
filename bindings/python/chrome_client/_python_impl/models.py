@@ -2,10 +2,22 @@
 
 ``Response`` carries the requests surface (``reason``, ``history``, ``elapsed``,
 ``cookies``, ``links``, ``apparent_encoding``) plus the curl_cffi additions
-(``http_version``, ``redirect_count``, ``charset``, ``infos``).  Anything ABI v8
-cannot report is derived here and documented rather than faked: the Core sends a
-numeric status with no reason phrase, so ``reason`` comes from the standard
-table.
+(``http_version``, ``redirect_count``, ``charset``, ``infos``).
+
+Both of the values this module can *derive* are things the Core now reports
+directly, so neither derivation is the normal path:
+
+* the reason phrase is a parameter of ``mn_request_response_fn`` since ABI v10,
+  and ``sessions._finalize`` uses it whenever it is present;
+* the negotiated protocol comes from ``mn_request_negotiated_protocol`` (ABI
+  v12) and is used whenever the Core answers with something other than UNKNOWN.
+
+The status-line helpers below stay for the one path that has no Core response to
+ask -- a redirect hop, which arrives from the redirect callback as a raw header
+block and nothing else -- and, for the protocol, for a cache hit where the Core
+itself answers UNKNOWN. They are the fallback, and the fallback is labelled as
+one: ``tools/audit-layer-ownership.py`` carries the same statement as a ``KNOWN``
+entry, and each helper says where to re-check it.
 """
 
 import asyncio
@@ -165,26 +177,31 @@ def compose_status_line(status_code, reason_phrase):
 
 
 def _negotiated_http_version(status_line):
-    """The protocol the response actually arrived over, or ``None``.
+    """The protocol a hop with **no Core answer** arrived over, or ``None``.
 
-    ABI v8 reports only a numeric status plus the header block, and Chromium
-    normalizes every HTTP/2 and HTTP/3 response onto an ``HTTP/1.1`` status
-    line (``net/spdy/spdy_http_utils.cc`` builds ``"HTTP/1.1 " + status``).
+    This is the fallback, not the source. ``sessions._finalize`` calls
+    ``mn_request_negotiated_protocol`` (ABI v12) first and only reaches here when
+    the Core answers UNKNOWN -- a cache hit -- or when there is no live Core
+    response at all: a redirect hop, which ``on_redirect`` hands over as a raw
+    header block. Everywhere else the question is answered by the Core.
 
-    That makes the status line almost useless as a protocol witness:
+    It reads the status line, and that makes it weak evidence rather than a
+    derivation:
 
     * ``HTTP/1.1`` is ambiguous -- it is what a real HTTP/1.1 response says
-      *and* what a normalized HTTP/2 or HTTP/3 response says, so it proves
-      nothing.
+      *and* what a normalized HTTP/2 or HTTP/3 response says, because Chromium
+      builds ``"HTTP/1.1 " + status`` (``net/spdy/spdy_http_utils.cc``), so it
+      proves nothing.
     * ``HTTP/1.0`` is unambiguous: nothing normalizes down to 1.0.
     * ``HTTP/2``/``HTTP/3`` can only appear if the peer wrote them verbatim,
       which Chromium does not do, so they are reported when seen.
 
-    ``None`` therefore means "not knowable from this ABI", which is the honest
-    answer and the same treatment ``reason`` gets. Callers that need the real
-    value need the ABI field tracked in docs/NEXT_STEPS.md; until then this
-    must not be guessed, because a wrong fingerprint claim is worse than an
-    absent one.
+    ``None`` therefore means "not knowable from what the fallback has", which is
+    the honest answer for these two paths and the same treatment ``reason`` gets
+    there. It must not be guessed: a wrong fingerprint claim is worse than an
+    absent one. The gap this covers is recorded in
+    ``tools/audit-layer-ownership.py``'s ``KNOWN`` map; re-check that entry
+    (rather than this docstring) before assuming the fallback is still needed.
     """
     token = http_version_from_status_line(status_line)
     if token in ("HTTP/1.0", "HTTP/2", "HTTP/3"):

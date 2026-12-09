@@ -230,6 +230,13 @@ tools/mutation-fingerprint-gates.sh
 # stale table or a capture that stopped agreeing with its five siblings has to
 # fail here rather than show up as a fingerprint mismatch on the wire.
 python3 tools/audit-client-hints.py
+# That gate pins the Python copy against the captures. The Core keeps a second
+# copy of the same 73 header blocks (kBrowserHeaderSet_0..72), generated from
+# profiles/normalized_profiles.json by a different script, and nothing compared
+# the two: one generator dropping a field and the other not agreed with itself on
+# both sides. Names, values and ORDER are compared here, because order is part of
+# the fingerprint.
+python3 tools/audit-header-table-parity.py
 # Every curl_cffi extra_fp knob must carry an explicit verdict: curl_cffi
 # simulates Firefox and Safari too, so some knobs have no counterpart in a
 # Chrome-only, Chromium-backed client. A new knob without a verdict fails.
@@ -255,6 +262,16 @@ tools/audit-core-inputs.sh
 # gate (measured: a +11 diff stayed invisible for a full round).
 python3 tools/audit-core-source-fingerprint.py
 python3 tools/audit-core-size-ceilings.py
+# The Core had ceilings; the Rust side had neither ceilings nor a profile.
+# maturin and cargo both build with --release, and cargo's default release
+# profile keeps the symbol table, uses 16 codegen units and inlines only inside
+# a crate -- measured on linux-x86_64, dropping the [profile.release] section
+# takes the cp39 extension from 536,448 to 1,036,760 bytes and an example binary
+# from 360,248 to 589,024, with no other gate noticing. Every workspace root is
+# discovered by walking the tree (not listed), so a new crate cannot ship with
+# the default profile by not being named here; each recorded artifact is then
+# held to the same 2% rule the Core ceilings use.
+python3 tools/audit-binding-size.py
 python3 tools/audit-core-payloads.py
 # Stage 0 (docs/NEXT_STEPS.md) records that the committed args.gn cannot pass
 # gn gen, so an artifact cannot be rebuilt from the repository. This gate keeps

@@ -18,6 +18,133 @@
 
 ## 已完成
 
+### 审查轮（2026-12-09）：缺陷、死代码、并发开销与两个 wheel 的体积
+
+本轮只读审查了 Rust 安全层、两个原生扩展与 14 个 facade 模块，改动集中在三处：
+真实缺陷、可量化的每请求/每次唤醒开销、以及**发布出去的两个 cdylib**。
+
+**Core 源码一行未动**：`core/source/` 任一行改动都会让
+`tools/audit-core-source-fingerprint.py` 对九个产物全红（实测：加一行注释即 5 个平台报
+“built from different sources”），所以改 Core 的前提是九个平台都能重建。本轮把这条前提
+补齐并实测通过：九个 target 的交叉工具链都在本机（`third_party/llvm-build` 的 clang/lld、
+`$CHROMIUM_TOOLCHAIN/xwin-winsysroot`、`$CHROMIUM_TOOLCHAIN/toolchains/osxcross-target` 的
+MacOSX26.5.sdk），缺的只是宿主机上的 `pkg-config` 与 `ripgrep`（`//build/config/linux/nss`
+与 Core 脚本的 Android/Java/JNI 泄漏检查各需要一个）。补齐后 `tools/build-core-<target>.sh`
+九个全部重建成功，产物与 `core/binaries/` 里提交的那份 **sha256 逐字节相同**（见下节），
+即构建是可复现的。Core 侧体积与死代码仍然没动，理由不是「建不出来」，而是
+`docs/CORE_BINARY_SIZE_PLAN.md` 第八节里剩下的候选都是有代价的取舍（HSTS 预载、`safe_libcxx`、
+PartitionAlloc、DT_RELR 的 glibc 2.36 下限），而编译命令已经是
+`-Oz + ThinLTO + --icf=all + --gc-sections + -fno-unwind-tables`。
+
+九平台重建记录（本轮实测，`JOBS=4`，增量构建）：
+
+| target | 重建耗时 | 产物字节 | 与提交的产物比对 |
+| --- | --- | --- | --- |
+| linux-x86_64 | 75 s | 8,666,672 | sha256 相同 |
+| linux-x86 | 26 s | 8,269,008 | 相同 |
+| linux-armv7 | 40 s | 6,254,184 | 相同 |
+| linux-arm64 | 67 s | 8,312,416 | 相同 |
+| windows-x86_64 | 30 s | 9,634,304 | 相同 |
+| windows-x86 | 43 s | 7,669,760 | 相同 |
+| windows-arm64 | 52 s | 8,330,240 | 相同 |
+| macos-x86_64 | 36 s | 8,144,328 | 相同 |
+| macos-arm64 | 38 s | 7,477,008 | 相同 |
+
+（此前本文写过“本机只有 linux-x86_64 能重建”，那是错的：错在把 `ninja -n` 输出里的
+“Regenerating ninja files” 当成失败，根本没试过装 `pkg-config`。这条更正与
+`docs/PERF_AUDIT_0.2.20.md` §3.3.2 记的是同一类错误。）
+
+#### 缺陷
+
+| 缺陷 | 证据 | 修复 |
+| --- | --- | --- |
+| 响应里被 Core 拒绝的 `Set-Cookie` 把已成功的 200 变成 `InvalidURL: InvalidArgument` | 本地 server 发 `Set-Cookie: a=1; SameSite=None; Path=/`（http 上缺 Secure），`get()` 两次都抛，响应头与 body 都拿不到 | 吸收期内的拒绝只丢该条 cookie（并从 jar 精确删除），响应照常完成；吸收期外调用方赋值仍抛（`COMPATIBILITY_BOUNDARY.md` 新增分档表） |
+| ABI-16 批唤醒表 `entries` 随“未走到终态就被丢弃的请求”无界增长 | 50 次 `request + attach_async` 后 `del + gc.collect()`，weakref 存活 **50** 个；环穿过 Rust，Python GC 扫不到 | `PyRequest` 加 `impl Drop` 做与 `finish()` 等价的清理，同一脚本 **retained: 0** |
+| `PyResponse.content` 恒为 `b""`（两个 crate），公开属性说谎 | 直接调 native：`content == b""`，`read_body() == b"hello-body-1234"` | 两个 crate 对称删除该 getter 与 `body` 字段 |
+| `RequestsCookieJar.set()` 先退休旧值再写穿，写穿被拒不回滚 → 旧 cookie 永久消失 | 假 sink 复现：`[('a','1')]` → 拒绝后 `[]` | 写穿失败时把被退休条目放回 jar 与 store（变异验证：换回旧实现后新测试真红） |
+| cp36 的 response 事件不带 `reason_phrase`/`header_fields`，每个异步响应在 Python 里再解析一遍头块 | 两个 crate 源码逐行对照 | python36 补齐该事件的第 5/6 位，与 modern 逐字段相同 |
+| `cookie_same_site_name` 两个 crate 词表不同（`none`/`` vs `no_restriction`/`unspecified`） | 两 crate 的 `fn cookie_same_site_name` 对读 | python36 统一为 `none`/`""`，与 facade 文档一致 |
+| cp36 的 `read_body` 返回 `list[int]`（pyo3 0.15 对 `Vec<u8>` 的行为），modern 返回 `bytes` | 同一脚本加载两个 `.so`：一个 `list`、一个 `bytes` | python36 改为构造 `PyBytes`，两者现在都返回 `bytes` |
+
+#### 并发与每请求开销（都是实测，不是估计）
+
+| 项 | 改前 | 改后 |
+| --- | --- | --- |
+| `AsyncSession` 的 `cookies=` 请求在事件循环上同步建 Chromium 上下文（32 并发、ticker 1 ms 的最大停摆） | 212.3 ms | 11.5 ms（与 `discard` 走同一条 `run_in_executor`） |
+| `EngineCache.get` 持锁跨越 `EngineConfig.build()`（构建窗口内完成的命中次数 / 命中 p50） | 8 次 / 4.647 ms | 89 次 / 0.040 ms |
+| `verify=<CA 路径>` 每请求重读整个 PEM（20 请求的 `_read_ca_bundle` 次数） | 20 | 1（按 `(mtime_ns, size)` 记忆） |
+| 每响应 20 条 `Set-Cookie` 的 `_store_slot`/`_effective_proxy` 调用数 | 800 / 840 | 40 / 80 |
+| 默认 `header_policy` 下每请求 `PreparedRequest.copy()` 次数 | 10（每次都复制） | 0（只有策略真的删了头才复制；带 `Connection` 头时仍复制） |
+
+#### 死代码（全部先 grep 证明零调用，再删）
+
+`BaseSession._engine_cookies_set/_delete/_clear`、四个零调用 pymethod（`PyWebSocket.poll_event`、
+`PyRequest.resume_read`/`wait_redirect`/`poll_event`）、`Engine::raw_handle`、`Request::raw_handle`、
+`CoreCapabilities::quic_proxy`、`browser_headers.PLATFORM_HEADERS`/`ZSTD_FIRST_MAJOR`、
+`_MultipartBody.addpart/close/__len__`（且 `parts=` 形参不可达）、两个 `__ne__` 的 `NotImplemented` 分支、
+两个未使用 import、三处重复字面量（`FORM_ACCEPT` 与 8 元素音频后缀元组）、
+`NAVIGATION_DOCUMENT_ORDER` 改为从抓包表派生（此前是第二份拷贝）。
+
+#### 两个 wheel 的体积
+
+maturin 用 `--release` 构建，此前吃的是 cargo 默认档（带符号表、16 个 codegen unit、无跨 crate 内联）。
+
+| 产物 | 改前 | 改后 | 变化 |
+| --- | --- | --- | --- |
+| `libchrome_client_native.so`（cp39 轮子） | 1,036,760 | 536,448 | **−48.3%** |
+| `libchrome_client_native36.so`（cp36 轮子） | 995,288 | 504,640 | **−49.3%** |
+
+两个 manifest 的 `[profile.release]` 现在是 `opt-level = "z"`、`lto = "fat"`、`codegen-units = 1`、
+`strip = "symbols"`。`z` 档不是拿吞吐换的：本地 4 MiB 流式循环 210–370 MiB/s，默认档 191–242 MiB/s，
+两者在噪声内；改后扩展少掉的十几万行级 ARM/SSE 分派代码本来就不在本项目的主路径上。
+
+同一个机制现在覆盖**所有 cargo 产物**，不只是两个 cdylib。两个 workspace 根（仓库根与
+`bindings/python36`）都带这份 profile，所以 `crates/minicronet` 下的四个 example 二进制一起变小
+（它们不是发布物，但同样是 cargo 产物，同样是 39% 的回归）：
+
+| 产物 | 默认档 | 现在 | 变化 |
+| --- | --- | --- | --- |
+| `examples/request_smoke` | 589,024 | 360,248 | −38.8% |
+| `examples/websocket_smoke` | 516,856 | 320,608 | −38.0% |
+| `examples/websocket_churn` | 512,088 | 316,768 | −38.2% |
+| `examples/fingerprint_probe` | 519,168 | 319,080 | −38.5% |
+
+`tools/audit-binding-size.py` 因此改成**遍历发现**而不是点名：它走遍仓库里每个
+`Cargo.toml`，向上找带 `[workspace]` 的根，要求该根的 `[profile.release]` 满足
+`opt-level ∈ {s,z}`、`lto ∈ {fat,thin,true}`、`codegen-units = 1`、`strip` 已设；再对
+两个 cdylib 与四个 example 逐个核对「已录制基线 × 1.02」的上限。新增一个 crate 若没被这份
+profile 覆盖，门禁直接红——不需要有人记得把它加进名单。Core 侧对应的三件事（`-Oz`、ThinLTO/ICF、
+strip）本来就在 `core/build-args/` 与 `tools/build-core-*.sh` 里，本轮九个平台重建后仍然逐字节相同。
+
+#### 新增/扩展的门禁（都做了变异测试）
+
+- `tools/audit-header-table-parity.py`（新）：绑定层 73 个 profile 头表 vs Core `kBrowserHeaderSet_0..72`，
+  逐字段、逐顺序比对。三向变异（Core 值、绑定值、顺序对调）全部非零退出。
+- `tools/audit-binding-size.py`（新）：钉住两个 manifest 的体积档与产物上限（Core 那套 2% 规则）。
+  三向变异（删 `[profile.release]`、`codegen-units=16`、产物超限）全部非零退出。
+- `tools/audit-layer-ownership.py`（扩）：新增 5 个此前看不见的表模式（`REASONS`、`LATEST_CHROME`、
+  `OLDEST_CHROME`、`PRIORITY_HEADER_MIN_CHROME`、`CAPTURED_HEADERS`），站点 9 → 14，全部按 §1.1
+  登记 Core 缺口与复核位置；变异测试证明新表会红、陈旧条目也会红。
+
+#### 验收
+
+- `python3 -m unittest discover -s bindings/python/tests`：**788 条 OK**（原 760 条，新增 28 条回归）；
+- `tools/leak-probe.py`：六种形态全 flat（`6/6 shapes flat`，最大 +1 fd / +1 MiB）；
+- 全部静态门禁绿（含 `audit-abi.sh`、`audit-abi-layout.py`、`audit-binding-surface.py`、
+  `audit-python36-artifact.py`、`audit-frozen-headers.py`、`mutation-fingerprint-gates.sh`、
+  `audit-core-*` 全套、`record-core-build-args.py --check`）；
+- `cargo fmt`/`clippy`/`test`（workspace 与 python36 各自 `--locked`）全绿。
+
+#### 仍未做（明确记录，不留成“看起来做了”）
+
+- Core 侧体积/死代码：见本节开头。八平台没有本机工具链，改了就无法重建与验证。
+- ABI 没有把单个能力位、profile 范围、每-profile 的 `send_priority_header` 送出来的 getter，
+  所以这三类常量仍是绑定层的第二份字面量；`tools/audit-layer-ownership.py` 的 KNOWN 记着缺口与复核位置。
+- ABI 契约「一次批里同一 token 至多出现一次」在 Rust 侧没有去重断言（Core 若有违约，同一个 `notify` 会被调两次；
+  当前幂等，未记为缺陷）。
+- 会话级 cookie 锁仍跨越一次可能发生的上下文构建（缓存锁已不再被它串行化，但锁本身还在）——
+  缺一个能确定性复现“sink 内触发 build”的用例，所以没有据此改锁结构。
+
 ### 发布轮：九平台按新版本号重建 + 修掉探针里一条不可能成立的条件
 
 **Core 源码只改了一处**：`core/source/profile_state_isolation_probe.cc`。

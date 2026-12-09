@@ -9,12 +9,6 @@ socket is not on.
 
 from typing import List, Optional, Sequence, Tuple
 
-#: Headers the host platform rewrites, rather than the capture.
-PLATFORM_HEADERS: Tuple[str, ...]
-
-#: First Chrome major whose captures send ``zstd`` in ``Accept-Encoding``.
-ZSTD_FIRST_MAJOR: int
-
 
 def _platform_identity(
     platform: str = ...,

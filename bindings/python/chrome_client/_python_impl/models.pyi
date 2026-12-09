@@ -2,9 +2,13 @@
 
 ``Response`` carries the requests surface (``reason``, ``history``, ``elapsed``,
 ``cookies``, ``links``, ``apparent_encoding``) plus the curl_cffi additions
-(``http_version``, ``charset``, ``redirect_count``, ``infos``).  Anything ABI v8
-cannot report is derived here and documented rather than faked: the Core sends a
-numeric status with no reason phrase, so ``reason`` comes from the standard table.
+(``http_version``, ``charset``, ``redirect_count``, ``infos``).  Anything the ABI
+cannot report is derived here and documented rather than faked.  The reason
+phrase and the negotiated protocol are both reported by the Core
+(``mn_request_response_fn`` takes the phrase since ABI 10,
+``mn_request_negotiated_protocol`` since ABI 12), so the status-line fallbacks
+are only reached on a redirect hop and when the Core answers ``UNKNOWN`` -- the
+two cases listed in ``tools/audit-layer-ownership.py``.
 
 The streaming methods are overloaded on ``decode_unicode`` so an IDE narrows
 ``for chunk in response.iter_content(n)`` to ``bytes`` and
@@ -596,11 +600,11 @@ class Response:
         apparent_encoding: Encoding guessed from a meta tag or by trial.
         charset: curl_cffi alias for the resolved encoding.
         charset_encoding: Encoding taken from ``Content-Type``.
-        http_version: ``"HTTP/1.0"``, ``"HTTP/2"`` or ``"HTTP/3"`` when the ABI can
-            prove it, else ``None``. ABI v8 carries no negotiated protocol and
-            Chromium normalizes HTTP/2 and HTTP/3 responses onto an ``HTTP/1.1``
-            status line, so ``HTTP/1.1`` is reported as ``None`` rather than
-            guessed -- the same rule ``reason`` follows.
+        http_version: ``"HTTP/1.0"``, ``"HTTP/2"`` or ``"HTTP/3"``. The value
+            comes from ``mn_request_negotiated_protocol`` (ABI 12); only a hop or
+            a Core answer of ``UNKNOWN`` falls back to the status line, and
+            because Chromium normalizes HTTP/2 and HTTP/3 onto an ``HTTP/1.1``
+            status line that fallback reports ``None`` rather than guessing.
         ech_status: ``"success"``, ``"rejected"``, ``"not_attempted"``, or
             ``None`` before a response starts. Read from the Core, never
             inferred. The engine queries the DNS HTTPS record by default, so a

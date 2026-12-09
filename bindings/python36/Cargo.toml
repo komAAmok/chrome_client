@@ -13,3 +13,25 @@ crate-type = ["cdylib"]
 [dependencies]
 minicronet = { path = "../../crates/minicronet" }
 pyo3 = { version = "=0.15.1", features = ["extension-module", "abi3-py36"] }
+
+# The wheel ships this cdylib, and the wheel build uses --release: cargo's
+# default release profile keeps the symbol table, uses 16 codegen units and only
+# inlines inside a crate. Measured on linux-x86_64 with
+# `cargo build --release --manifest-path bindings/python36/Cargo.toml` and
+# `stat -c %s bindings/python36/target/release/libchrome_client_native36.so`:
+#
+#   default                                      995,288
+#   lto="fat", codegen-units=1, strip="symbols",
+#   opt-level="z"                                509,064  (-48.9%)
+#
+# The same section in the workspace root takes the cp39 wheel's extension from
+# 1,036,760 to 540,888 (-47.8%). opt-level="z" is not a throughput trade here:
+# the Rust layer copies chunks and translates types while the Core does the
+# protocol work, and a local 4 MiB streaming loop measured 210-370 MiB/s on the
+# z build against 191-242 MiB/s on the default one. Re-measure with a streaming
+# body before raising the level.
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

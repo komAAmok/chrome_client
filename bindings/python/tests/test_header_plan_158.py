@@ -303,3 +303,79 @@ class HeaderPlan158Tests(unittest.TestCase):
                                   (), platform="windows", json_body=True)
                 values = {name.lower(): value for name, value in plan}
                 self.assertEqual(values["origin"], expected)
+    def test_navigation_order_is_derived_from_the_capture_table(self):
+        """The plan follows the capture table instead of restating it.
+
+        ``NAVIGATION_DOCUMENT_ORDER`` was a second, hand-typed copy of the
+        twelve names ``client_hints.CAPTURED_HEADERS[158]`` already carries.
+        The two were equal and nothing kept them so, while only the table is
+        pinned to the six h1 captures of that release
+        (``tools/audit-client-hints.py``).  The order is derived now; the
+        measured sequence is spelled here, once, so a re-capture that reorders
+        the table reaches a reader instead of silently rewriting the plan.
+        """
+        from chrome_client._python_impl import header_plan
+        from chrome_client._python_impl.client_hints import CAPTURED_HEADERS
+
+        self.assertEqual(
+            header_plan.NAVIGATION_DOCUMENT_ORDER,
+            tuple(name.lower() for name, _value in CAPTURED_HEADERS[158]),
+            "the plan must follow the table it is derived from")
+        self.assertEqual(header_plan.NAVIGATION_DOCUMENT_ORDER, (
+            "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform",
+            "upgrade-insecure-requests", "user-agent", "accept",
+            "sec-fetch-site", "sec-fetch-mode", "sec-fetch-user",
+            "sec-fetch-dest", "accept-encoding", "accept-language",
+        ), "the measured navigation order changed; check the capture first")
+
+    def test_form_navigation_sends_the_document_accept(self):
+        """One ``Accept`` string, shared by both branches, not two literals.
+
+        The form branch carried its own copy of the 145-character navigation
+        value.  Two copies of one string is how two branches that agree today
+        stop agreeing tomorrow with no capture saying so.
+        """
+        from chrome_client._python_impl import header_plan
+        from chrome_client._python_impl.header_plan import build_plan
+
+        self.assertIs(header_plan.FORM_ACCEPT, header_plan.NAVIGATION_ACCEPT)
+        self.assertEqual(len(header_plan.NAVIGATION_ACCEPT), 145)
+        document = dict(build_plan("chrome_158", "navigation_document", "GET",
+                                   "https://example.test/a", (),
+                                   platform="windows"))
+        form = dict(build_plan("chrome_158", "form_navigation", "POST",
+                               "https://example.test/a", (),
+                               platform="windows", data_body=True))
+        self.assertEqual(document["Accept"], form["Accept"])
+
+    def test_the_audio_suffixes_are_one_tuple_read_by_both_branches(self):
+        """``infer_context`` reads one audio list, not two copies of it.
+
+        The eight audio suffixes were written out at both media branches -- the
+        ``stream=True`` one and the plain one.  Redirecting the module tuple has
+        to move both: a copy left behind would keep answering ``media_video``
+        for a suffix the other branch calls audio.
+        """
+        from chrome_client._python_impl import header_plan
+
+        original = header_plan._AUDIO_SUFFIXES
+        header_plan._AUDIO_SUFFIXES = (".mp4",)
+        try:
+            self.assertEqual(
+                header_plan.infer_context("GET", "https://example.test/a.mp4",
+                                          stream=True),
+                "media_audio", "the stream branch reads the shared tuple")
+            self.assertEqual(
+                header_plan.infer_context("GET", "https://example.test/a.mp4"),
+                "media_audio", "the plain branch reads the shared tuple")
+        finally:
+            header_plan._AUDIO_SUFFIXES = original
+        self.assertEqual(header_plan._AUDIO_SUFFIXES, (
+            ".wav", ".mp3", ".m4a", ".ogg", ".oga", ".opus", ".flac", ".aac"))
+        self.assertEqual(
+            header_plan.infer_context("GET", "https://example.test/a.mp4"),
+            "media_video", "a video suffix is still video once the tuple is back")
+        self.assertEqual(
+            header_plan.infer_context("GET", "https://example.test/a.mp3"),
+            "media_audio")
+

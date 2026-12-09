@@ -35,7 +35,7 @@ import os
 import threading
 import warnings
 
-from .exceptions import RequestException, SessionClosed, SSLError, map_native_error
+from .exceptions import SessionClosed, SSLError, map_native_error
 from ._native import native
 
 #: Extra engines a single session keeps alive for per-request overrides.  Eight
@@ -88,6 +88,42 @@ def _client_cert_error(error):
             "key, and refuses an encrypted key rather than sending nothing "
             "silently")
     return map_native_error(error)
+
+
+def _cookie_store_error(error, what):
+    """Maps a cookie-store write the Core refused onto the public hierarchy.
+
+    ``map_native_error`` sends every ``InvalidArgument`` to ``InvalidURL``,
+    which reads as "your URL is malformed" -- true for a request but wrong here:
+    the URL was fine and the cookie was not. ``CookieMonster`` refuses a cookie
+    for reasons of its own -- a domain that is not a domain, a control character
+    in the value, ``SameSite=None`` without ``Secure`` over http, a value past
+    4096 bytes (net/cookies/parsed_cookie.cc, net/cookies/canonical_cookie.cc;
+    the same list sessions._SessionJarSink cites) -- and the answer belongs to
+    the cookie, not to the URL.
+
+    ``ValueError`` is what this package raises for a value it refuses (see the
+    ``timeout``/``max_response_bytes``/retry checks in sessions.py), so it is the
+    type a caller already handles here. ``InvalidURL`` happened to be one too, so
+    ``except ValueError`` keeps working; the difference is the type an
+    ``except InvalidURL`` reader sees and the message it carries.
+
+    Measured before this: a cookie with ``domain="not a domain"``, written
+    through ``session.cookies``, raised ``InvalidURL: InvalidArgument``.
+
+    Args:
+        error: The ``RuntimeError`` raised by the extension.
+        what: The cookie the Core refused, as ``name=... domain=...``, or a
+            description of the store operation when it names no single cookie.
+
+    Returns:
+        A ``ValueError`` for a rejected cookie, otherwise whatever
+        ``map_native_error`` produces.
+    """
+    if "InvalidArgument" in str(error):
+        return ValueError("Cookie rejected by the Core: %s (%s)" % (what, error))
+    return map_native_error(error)
+
 
 class SessionBinding(object):
     """An immutable transport context: profile, proxy and TLS policy.
@@ -252,8 +288,11 @@ class SessionBinding(object):
         Returns:
             ``True`` when any field differs.
         """
-        result = self.__eq__(other)
-        return result if result is NotImplemented else not result
+        # __eq__ answers with a bool and never with NotImplemented, so the old
+        # "result if result is NotImplemented else not result" branch could not
+        # be taken: a non-SessionBinding compares unequal here rather than being
+        # handed back to the other operand.
+        return not self.__eq__(other)
 
     def __hash__(self):
         """Hashes the binding key.
@@ -409,8 +448,11 @@ class EngineConfig(object):
         Returns:
             ``True`` when any setting differs.
         """
-        result = self.__eq__(other)
-        return result if result is NotImplemented else not result
+        # __eq__ answers with a bool and never with NotImplemented, so the old
+        # "result if result is NotImplemented else not result" branch could not
+        # be taken: a non-EngineConfig compares unequal here rather than being
+        # handed back to the other operand.
+        return not self.__eq__(other)
 
     def __hash__(self):
         """Hashes the configuration key.
@@ -423,12 +465,21 @@ class EngineConfig(object):
     def __repr__(self):
         """Returns a summary listing only the fields that were set.
 
+        "Set" is decided the way ``SessionBinding.describe`` decides it: a
+        field appears when it differs from ``BINDING_DEFAULTS``. The previous
+        ``not in (None, False)`` test answered a different question -- it
+        dropped every falsy value, so ``verify=False`` (a field whose default is
+        ``True``, i.e. a choice that separates this key from the default one) was
+        missing from the summary while ``describe()`` reported it, and it listed
+        ``verify=True``/``cache=True``/``platform='auto'`` for a caller who set
+        none of them.
+
         Returns:
-            e.g. ``"EngineConfig(impersonate='chrome_155', cache=True)"``.
+            e.g. ``"EngineConfig(impersonate='chrome_155', cache=False)"``.
         """
         parts = ", ".join("%s=%r" % (name, getattr(self, name))
                          for name in BINDING_FIELDS
-                         if getattr(self, name) not in (None, False))
+                         if getattr(self, name) != BINDING_DEFAULTS.get(name))
         return "EngineConfig(%s)" % parts
 
     def build(self):
@@ -595,6 +646,11 @@ class EngineSlot(object):
             cookie: ``(name, value, domain, path, expires, secure, http_only,
                 same_site)``. ``expires`` is Unix seconds or ``None``.
             source_url: The URL the cookie is being set from.
+
+        Raises:
+            ValueError: The Core refused the cookie (see
+                :func:`_cookie_store_error`).
+            RequestException: Any other store failure.
         """
         name, value, domain, path, expires, secure, http_only, same_site = cookie
         try:
@@ -603,7 +659,8 @@ class EngineSlot(object):
                 bool(secure), bool(http_only), same_site or "",
                 expires is not None, int(expires or 0))
         except RuntimeError as error:
-            raise map_native_error(error)
+            raise _cookie_store_error(
+                error, "name=%r domain=%r" % (name, domain))
 
     def delete_cookie(self, domain, path, name):
         """Deletes every cookie matching the triple; returns the count.
@@ -612,11 +669,17 @@ class EngineSlot(object):
             domain: The cookie domain.
             path: The cookie path.
             name: The cookie name.
+
+        Raises:
+            ValueError: The Core refused the triple (see
+                :func:`_cookie_store_error`).
+            RequestException: Any other store failure.
         """
         try:
             return self.engine.delete_cookie(domain, path, name)
         except RuntimeError as error:
-            raise map_native_error(error)
+            raise _cookie_store_error(
+                error, "name=%r domain=%r path=%r" % (name, domain, path))
 
     # -- jar write-through ---------------------------------------------------
     #
@@ -632,6 +695,13 @@ class EngineSlot(object):
         Args:
             cookie: A ``cookielib.Cookie``.
             source_url: The URL the cookie came from.
+
+        Raises:
+            ValueError: The Core refused this cookie, with the cookie's name and
+                domain in the message. Not ``InvalidURL``: the URL was never the
+                problem. ``sessions._SessionJarSink`` decides whether that is
+                the caller's to see (a cookie assignment) or absorbed (a
+                ``Set-Cookie`` on a response that already arrived).
         """
         expires = cookie.expires
         # ``cookielib`` stores ``value=None`` for a Set-Cookie line that is a bare
@@ -657,15 +727,25 @@ class EngineSlot(object):
             domain: Cookie domain.
             path: Cookie path.
             name: Cookie name.
+
+        Raises:
+            ValueError: The Core refused this triple, with the name, domain and
+                path in the message.
         """
         self.delete_cookie(domain, path, name)
 
     def clear_cookies(self):
-        """Empties the store."""
+        """Empties the store.
+
+        Raises:
+            ValueError: The Core refused the clear (see
+                :func:`_cookie_store_error`).
+            RequestException: Any other store failure.
+        """
         try:
             self.engine.clear_cookies()
         except RuntimeError as error:
-            raise map_native_error(error)
+            raise _cookie_store_error(error, "clearing the whole store")
 
     def set_client_certificate(self, host, port, cert_pem, key_pem):
         """Registers the client certificate this engine presents to one server.
@@ -836,6 +916,36 @@ def _engine_budget(value):
     return value
 
 
+class _EngineBuild(object):
+    """One engine construction in progress, shared by the threads that want it.
+
+    The claim itself lives in ``EngineCache._builds`` and is taken under the
+    cache lock, so exactly one thread builds a key. The others wait on this
+    object's event, which is set from inside the builder's critical section: a
+    waiter that wakes still has to acquire the lock, so it cannot observe a
+    half-published cache.
+
+    ``error`` is set exactly when the construction failed. A waiter re-raises
+    that instance rather than rebuilding: the Core's answer for a refused
+    configuration does not depend on who asks.
+    """
+
+    __slots__ = ("event", "error")
+
+    def __init__(self):
+        self.event = threading.Event()
+        self.error = None
+
+    def done(self):
+        """Publishes success and wakes the waiters."""
+        self.event.set()
+
+    def fail(self, error):
+        """Publishes a failure and wakes the waiters."""
+        self.error = error
+        self.event.set()
+
+
 class EngineCache(object):
     """Per-session, bounded, insertion-ordered registry of engines.
 
@@ -878,6 +988,20 @@ class EngineCache(object):
         #: ``deferred`` counted the same request as an eviction that was not
         #: free.  Pruned as soon as a slot reaches 0.
         self._deferred_slots = set()
+        #: ``key -> _EngineBuild``: the constructions in progress. A claim is how
+        #: the cache answers "someone is already building exactly this engine", so
+        #: one key is built once and the threads that wanted it wait outside the
+        #: lock instead of each building a context of its own. Emptied by whoever
+        #: owns the claim, on success and on failure, and by a fork -- an inherited
+        #: claim belonged to a thread the child does not have.
+        self._builds = {}
+        #: Bumped by :meth:`clear`. A builder reads it when it claims and checks
+        #: it again when it publishes, because a construction now runs outside the
+        #: lock and `clear()` can therefore land in the middle of one. Without this
+        #: the slot would be published into a cache the caller has just emptied, so
+        #: `clear()` would mean "everything except the engine that happened to be
+        #: building".
+        self._generation = 0
         #: Set once the thrash warning has been reported, so a cache that never
         #: hits warns once instead of once per request.
         self._warned_evictions = False
@@ -891,6 +1015,10 @@ class EngineCache(object):
             self._pid = os.getpid()
             self._stats = {"hits": 0, "builds": 0, "evictions": 0, "deferred": 0}
             self._deferred_slots = set()
+            # A claim inherited from the parent was owned by a parent thread, so
+            # its event will never be set in the child; dropping it lets the child
+            # claim the key itself instead of waiting for ever.
+            self._builds.clear()
             self._warned_evictions = False
 
     def get(self, config):
@@ -900,6 +1028,13 @@ class EngineCache(object):
         cache and the cookie store across requests. A fork (detected by pid) drops
         every inherited engine, because Chromium's threads do not survive
         ``fork()``.
+
+        Concurrency: a key is constructed once even when several threads miss it
+        at the same time. The first caller claims the construction, builds it
+        without the cache lock (a context takes milliseconds, and hits must not
+        queue behind it), and the others wait for that build and then take the
+        hit. A construction that fails clears its claim and raises, so the next
+        caller retries rather than waiting for an event nobody will set.
 
         Args:
             config: The configuration to look up.
@@ -921,61 +1056,130 @@ class EngineCache(object):
         # tuple. Kept because one local is simpler than five repeated lookups,
         # not because it made anything faster (docs/PERF_AUDIT_0.2.20.md).
         key = config.key
-        with self._lock:
-            if self._closed:
-                # SessionClosed, not the bare base class: a caller writing
-                # ``except SessionClosed`` around a cookie assignment or an
-                # engine lookup used to miss it, because these paths reach the
-                # closed state through the cache rather than through
-                # BaseSession._ensure_open.
-                raise SessionClosed("Session is closed")
-            self._reset_after_fork_locked()
-            slot = self._slots.get(key)
-            if slot is not None:
-                self._order.pop(key, None)
+        # One iteration per attempt: the first finds the slot, claims the
+        # construction, or waits for another thread's construction.
+        while True:
+            with self._lock:
+                if self._closed:
+                    # SessionClosed, not the bare base class: a caller writing
+                    # ``except SessionClosed`` around a cookie assignment or an
+                    # engine lookup used to miss it, because these paths reach the
+                    # closed state through the cache rather than through
+                    # BaseSession._ensure_open.
+                    raise SessionClosed("Session is closed")
+                self._reset_after_fork_locked()
+                slot = self._slots.get(key)
+                if slot is not None:
+                    self._order.pop(key, None)
+                    self._order[key] = None
+                    self._stats["hits"] += 1
+                    return slot
+                # Miss. Claim the construction under the lock -- one claim per
+                # key, so two threads cannot build the same engine twice -- and
+                # build it OUTSIDE the lock. EngineConfig.build() creates a whole
+                # Chromium URLRequestContext (its own thread, socket pool, DNS and
+                # TLS session caches) and measures p50 4.24 ms / max 8.07 ms;
+                # holding the lock across it made every other thread's HIT and
+                # EVICTION queue behind it (measured: a concurrent hit's max went
+                # from 0.392 ms to 17.013 ms when one build was mixed in).
+                build = self._builds.get(key)
+                if build is None:
+                    build = _EngineBuild()
+                    self._builds[key] = build
+                    claimed = True
+                    generation = self._generation
+                else:
+                    claimed = False
+            if not claimed:
+                # Another thread is already constructing exactly this key. It
+                # may have published the slot by now, so go round again and take
+                # the hit path -- which refreshes recency and counts the hit this
+                # caller just got -- instead of assuming the answer.
+                build.event.wait()
+                if build.error is not None:
+                    # The configuration the Core refused fails the same way for
+                    # every waiter, and costs one attempt rather than one per
+                    # thread; the instance is re-raised rather than rebuilt,
+                    # which is what concurrent.futures does for the same reason.
+                    raise build.error
+                continue
+            pid = os.getpid()
+            try:
+                slot = EngineSlot(config.build(), config)
+            except BaseException as error:
+                # Clear the claim, or every later caller for this key would wait
+                # on a build that already ended, then wake the waiters.
+                with self._lock:
+                    self._builds.pop(key, None)
+                build.fail(error)
+                raise
+            with self._lock:
+                self._builds.pop(key, None)
+                if self._closed:
+                    # close() ran while the context was being built. Publishing
+                    # it would leave an engine alive that no caller can reach,
+                    # so it is dropped with this frame instead of cached.
+                    build.fail(SessionClosed("Session is closed"))
+                    raise SessionClosed("Session is closed")
+                if os.getpid() != pid:
+                    # A fork while building: this context belongs to the
+                    # parent's Chromium threads and a child cannot use it.
+                    # Drop it and start over; the reset also empties the claims,
+                    # whose waiters do not exist in the child.
+                    self._reset_after_fork_locked()
+                    continue
+                # Counted before the publish decision below: a context was
+                # constructed either way, and the counter describes constructions.
+                self._stats["builds"] += 1
+                if self._generation != generation:
+                    # clear() ran while this context was being built. Publishing
+                    # the slot would put back the engine the caller just dropped,
+                    # so the caller gets it and no cache owns it -- the same
+                    # situation as an evicted slot, whose reference dies with the
+                    # work running on it.
+                    build.done()
+                    return slot
+                self._slots[key] = slot
                 self._order[key] = None
-                self._stats["hits"] += 1
+                # Woken before the eviction accounting below: a RuntimeWarning
+                # raised there must not leave the waiters on an event nobody sets.
+                build.done()
+                while len(self._order) > self._max:
+                    # dict iteration is insertion-ordered, so the first key is the
+                    # oldest -- the same slot the list version evicted.
+                    evicted = next(iter(self._order))
+                    del self._order[evicted]
+                    victim = self._slots.pop(evicted, None)
+                    self._stats["evictions"] += 1
+                    if victim is not None and victim.inflight:
+                        # Dropping a slot with work running would tear down the
+                        # context underneath it. The slot object stays alive through
+                        # the response holding it; only the cache entry is gone, and
+                        # the count records that this eviction was not free.
+                        self._stats["deferred"] += 1
+                        self._deferred_slots.add(victim)
+                # A cache that has never hit and keeps evicting is not a
+                # performance smell, it is a configuration mismatch: every one of
+                # those evictions built and tore down a whole Chromium
+                # ``URLRequestContext`` (its own thread, socket pool, DNS cache and
+                # TLS session cache) and opened a fresh TCP connection.  The counter
+                # existed but nobody read it; README documents the same measurement,
+                # and `docs/LESSONS.md` 29 is why it is worth interrupting the
+                # caller over.  Threshold: eight evictions with zero hits, or twice
+                # the budget once the budget is larger than that.
+                if (not self._warned_evictions and self._stats["hits"] == 0
+                        and self._stats["evictions"] >= max(2 * self._max, 8)):
+                    self._warned_evictions = True
+                    warnings.warn(
+                        "EngineCache(max_engines=%d) has evicted %d engine(s) with "
+                        "zero cache hits: the requests are changing transport faster "
+                        "than the budget holds, so each one builds a new Chromium "
+                        "URLRequestContext and opens a new connection. A rotating "
+                        "proxy pool wider than max_engines is the usual cause; set "
+                        "max_engines to the pool size."
+                        % (self._max, self._stats["evictions"]),
+                        RuntimeWarning, stacklevel=3)
                 return slot
-            slot = EngineSlot(config.build(), config)
-            self._slots[key] = slot
-            self._order[key] = None
-            self._stats["builds"] += 1
-            while len(self._order) > self._max:
-                # dict iteration is insertion-ordered, so the first key is the
-                # oldest -- the same slot the list version evicted.
-                evicted = next(iter(self._order))
-                del self._order[evicted]
-                victim = self._slots.pop(evicted, None)
-                self._stats["evictions"] += 1
-                if victim is not None and victim.inflight:
-                    # Dropping a slot with work running would tear down the
-                    # context underneath it. The slot object stays alive through
-                    # the response holding it; only the cache entry is gone, and
-                    # the count records that this eviction was not free.
-                    self._stats["deferred"] += 1
-                    self._deferred_slots.add(victim)
-            # A cache that has never hit and keeps evicting is not a
-            # performance smell, it is a configuration mismatch: every one of
-            # those evictions built and tore down a whole Chromium
-            # ``URLRequestContext`` (its own thread, socket pool, DNS cache and
-            # TLS session cache) and opened a fresh TCP connection.  The counter
-            # existed but nobody read it; README documents the same measurement,
-            # and `docs/LESSONS.md` 29 is why it is worth interrupting the
-            # caller over.  Threshold: eight evictions with zero hits, or twice
-            # the budget once the budget is larger than that.
-            if (not self._warned_evictions and self._stats["hits"] == 0
-                    and self._stats["evictions"] >= max(2 * self._max, 8)):
-                self._warned_evictions = True
-                warnings.warn(
-                    "EngineCache(max_engines=%d) has evicted %d engine(s) with "
-                    "zero cache hits: the requests are changing transport faster "
-                    "than the budget holds, so each one builds a new Chromium "
-                    "URLRequestContext and opens a new connection. A rotating "
-                    "proxy pool wider than max_engines is the usual cause; set "
-                    "max_engines to the pool size."
-                    % (self._max, self._stats["evictions"]),
-                    RuntimeWarning, stacklevel=3)
-            return slot
 
     def acquire(self, config):
         """Returns a context manager that pins a slot for one request.
@@ -1022,8 +1226,14 @@ class EngineCache(object):
                 self._order.pop(key, None)
 
     def clear(self):
-        """Empties the cache, releasing the engines it held."""
+        """Empties the cache, releasing the engines it held.
+
+        A construction that is still running is not published afterwards
+        (see ``_generation``), so "empty" holds for the lookups that start
+        after this returns, not only for the ones that were cached already.
+        """
         with self._lock:
+            self._generation += 1
             self._slots.clear()
             self._order.clear()
             self._deferred_slots.clear()
@@ -1260,4 +1470,14 @@ def capabilities():
 
 
 #: Bit reported when the Core can speak to a ``quic://`` proxy.
+#:
+#: Source: ``MN_CAPABILITY_QUIC_PROXY = 1u << 0`` in core/abi/minicronet.h:314.
+#: The literal is repeated here because the ABI has no getter that hands the
+#: individual capability bits out: ``mn_engine_capabilities`` returns the mask and
+#: nothing else, and the Rust side deliberately has no per-bit accessor either
+#: (``CoreCapabilities::bits`` forwards the mask; the ``quic_proxy()`` predicate
+#: that once read this bit had no caller and was removed,
+#: crates/minicronet/src/lib.rs:367-369). So a binding cannot import the name and
+#: must repeat the value. Changing that bit in the header must change this literal
+#: in the same commit.
 CAPABILITY_QUIC_PROXY = 1

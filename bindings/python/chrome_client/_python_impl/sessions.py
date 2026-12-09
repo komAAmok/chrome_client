@@ -13,6 +13,7 @@ its store) when the caller's jar and the store disagree.
 """
 
 import asyncio
+import http.cookiejar as cookielib
 import math
 import os
 import random
@@ -41,7 +42,7 @@ from .engine import (CAPABILITY_QUIC_PROXY, DEFAULT_MAX_ENGINES,
                      capabilities)
 from .exceptions import (InvalidProxyURL, InvalidURL, ProxyError,
                          RequestException, ResponseTooLarge, SessionClosed,
-                         SSLError, Timeout, TooManyRedirects,
+                         SSLError, Timeout,
                          UnsupportedFeature, map_native_error)
 from .impersonate import (default_impersonate, default_priority,
                           normalize_http_version, normalize_impersonate,
@@ -2169,10 +2170,12 @@ class _AsyncState(object):
                 # fell back to parse_raw_headers and the facade redid the Core's
                 # grammar in Python -- measured, one parse per response.
                 #
-                # The cp36 extension still reports an empty field list and a None
-                # message, and this fallback then parses exactly as it used to, so
-                # the two bindings stay interchangeable (tools/audit-binding-surface.py
-                # compares their surfaces).
+                # Both extensions report the fields and the phrase: the cp36 crate
+                # used to send an empty list and a None message, which made this
+                # fallback parse on every asynchronous response there while the
+                # modern crate parsed none. The two are filled identically now, so
+                # the fallback below is reached only for a hop or a Core answer of
+                # UNKNOWN, not for one binding's gap.
                 self.reason_phrase = message
                 self.header_fields = fields or None
                 # These two are still getters: neither the protocol nor the ECH
@@ -2504,6 +2507,30 @@ class _StreamFlag(int):
         return repr(bool(self))
 
 
+def _forget_rejected_cookie(session, cookie):
+    """Drops a cookie the store refused from the jar that just recorded it.
+
+    The store is the truth and the jar is its view, so an entry the store
+    declined must not stay where ``session.cookies`` reports it: the jar would
+    name a cookie that this response and every later request does not send, and
+    the divergence has no reconciler -- the request path sends what the store
+    holds.
+
+    ``cookielib``'s own clear, not ``RequestsCookieJar.clear``: the jar's
+    clear writes the removal through to the sink, and there is no row to delete.
+    It would also resolve its slot from ``cookies.default_source`` instead of
+    the URL this write used, which can be a different engine.
+
+    Args:
+        session: The owning :class:`BaseSession`.
+        cookie: The ``cookielib.Cookie`` the store refused.
+    """
+    jar = getattr(session, "cookies", None)
+    if jar is None:
+        return
+    cookielib.CookieJar.clear(jar, cookie.domain, cookie.path, cookie.name)
+
+
 class _SessionJarSink(object):
     """Forwards a jar mutation to the session's engine store.
 
@@ -2549,6 +2576,39 @@ class _SessionJarSink(object):
             raise SessionClosed("Session was closed")
         return session
 
+    @staticmethod
+    def _slot(session, source_url):
+        """Returns the slot whose store a write for *source_url* belongs to.
+
+        Resolved once per URL per absorption, not once per cookie. The source
+        URL is a property of the response, so every ``Set-Cookie`` line
+        of one response resolves to the same slot, and resolving it walks
+        `_store_slot` -> `_effective_proxy` -> `_engine_config`:
+        measured on 40 responses carrying 20 cookies each, 800 `_store_slot`
+        calls, 840 `_effective_proxy` and 840 `_engine_config`, with a
+        p50 of 28.1 us per `_store_slot` -- 22 ms of that measurement spent
+        answering the same question 800 times.
+
+        The cache is only consulted while an absorption is running, and it is
+        dropped when the outermost one ends (see `_absorb_cookies`), so a
+        slot the request path has evicted since is not kept alive by a stale
+        entry.
+
+        Args:
+            session: The owning :class:`BaseSession`.
+            source_url: The URL the cookie came from, or None.
+
+        Returns:
+            The :class:`EngineSlot` for that URL's route.
+        """
+        if not source_url or not session._absorbing_cookies:
+            return session._store_slot(source_url)
+        slot = session._absorbed_slots.get(source_url)
+        if slot is None:
+            slot = session._store_slot(source_url)
+            session._absorbed_slots[source_url] = slot
+        return slot
+
     def write_cookie(self, cookie, source_url):
         """Writes one cookie through to the store.
 
@@ -2563,10 +2623,38 @@ class _SessionJarSink(object):
         """
         session = self._owner()
         with session._cookie_lock:
-            session._store_slot(source_url).write_cookie(cookie, source_url)
+            try:
+                self._slot(session, source_url).write_cookie(cookie, source_url)
+            except (ValueError, RequestException):
+                # A ``Set-Cookie`` the store refused is not a failure of the
+                # request. The response arrived, and Chromium's own answer to a
+                # cookie it cannot store -- ``SameSite=None`` without
+                # ``Secure`` over plain http, a value over 4096 bytes, a
+                # control character -- is to drop that one cookie and keep the
+                # rest (net/cookies/parsed_cookie.cc,
+                # net/cookies/canonical_cookie.cc). Letting the rejection escape
+                # turned a complete 200 into ``InvalidURL: InvalidArgument``:
+                # measured, a server sending
+                # ``Set-Cookie: a=1; SameSite=None; Path=/`` over http made
+                # ``get()`` raise before the caller could read the headers and
+                # the body it already held.
+                #
+                # Only while absorbing. A caller assignment reaches this same
+                # sink through ``RequestsCookieJar.set_cookie``, and there the
+                # rejection is the caller's to see -- it is the only way to learn
+                # the value did not take (AGENTS section 8).
+                if not session._absorbing_cookies:
+                    raise
+                _forget_rejected_cookie(session, cookie)
 
     def remove_cookie(self, domain, path, name):
         """Deletes one cookie from the store.
+
+        A store that refuses the removal cannot be honoured any further than
+        this: the jar has already dropped the entry, and there is no value left
+        to write back. During an absorption that is swallowed with the same
+        reasoning as :meth:`write_cookie`; outside it the error is the
+        caller's.
 
         Args:
             domain: Cookie domain.
@@ -2575,13 +2663,25 @@ class _SessionJarSink(object):
         """
         session = self._owner()
         with session._cookie_lock:
-            session._store_slot().remove_cookie(domain, path, name)
+            try:
+                self._slot(session, None).remove_cookie(domain, path, name)
+            except (ValueError, RequestException):
+                if not session._absorbing_cookies:
+                    raise
 
     def clear_cookies(self):
-        """Empties the store."""
+        """Empties the store.
+
+        Raises:
+            RequestException: The store refused the clear, outside an absorption.
+        """
         session = self._owner()
         with session._cookie_lock:
-            session._store_slot().clear_cookies()
+            try:
+                self._slot(session, None).clear_cookies()
+            except (ValueError, RequestException):
+                if not session._absorbing_cookies:
+                    raise
 
 
 class BaseSession(object):
@@ -2848,7 +2948,43 @@ class BaseSession(object):
         #: make sense together, and two threads interleaving them would see a
         #: half-applied state.
         self._cookie_lock = threading.RLock()
+        #: Per-thread record of the `Set-Cookie` absorption in progress, if
+        #: any: `depth` counts nesting, `slots` caches the resolved engine
+        #: slot per source URL for the outermost one. Thread-local because the
+        #: jar's sink cannot ask who called it -- a store rejection while a
+        #: response is being absorbed is one that response survives, and the
+        #: same rejection from a caller assignment is the caller's to see. The
+        #: absorption is a synchronous block (see `_absorb_cookies`) that never
+        #: yields on its thread, so a depth above zero here means the write came
+        #: from inside it.
+        self._absorb_state = threading.local()
+        #: ``verify=<path>`` -> `((st_mtime_ns, st_size), bytes)`, so a request does
+        #: not re-read a CA bundle that has not changed (see `_ca_bundle`).
+        self._ca_bundles = {}
         self._closed = False
+
+    @property
+    def _absorbing_cookies(self):
+        """How many `Set-Cookie` absorptions this thread is inside.
+
+        `_SessionJarSink` reads it to tell a cookie the server offered and the
+        store refused (drop that one cookie, keep the response) from a cookie
+        the caller assigned and the store refused (the caller has to learn about
+        it). Both arrive at the same sink method.
+
+        Returns:
+            The nesting depth on this thread; `0` when nothing is absorbing.
+        """
+        return getattr(self._absorb_state, "depth", 0)
+
+    @property
+    def _absorbed_slots(self):
+        """`source_url -> EngineSlot` cache for this thread's absorption.
+
+        Returns:
+            The cache, or `None` when no absorption is running on this thread.
+        """
+        return getattr(self._absorb_state, "slots", None)
 
     # -- requests Session surface ------------------------------------------
 
@@ -3380,12 +3516,12 @@ class BaseSession(object):
         # InvalidArgument -> InvalidURL, which blamed the caller's URL.
         ca_pem = None
         if isinstance(verify, str):
-            ca_pem = _read_ca_bundle(verify)
+            ca_pem = self._ca_bundle(verify)
             verify_flag = True
         elif verify is None:
             verify_flag = True
             if isinstance(self.verify, str):
-                ca_pem = _read_ca_bundle(self.verify)
+                ca_pem = self._ca_bundle(self.verify)
             else:
                 verify_flag = bool(self.verify)
         else:
@@ -3431,6 +3567,46 @@ class BaseSession(object):
             platform=self.platform,
             max_sockets_per_group=self.max_sockets_per_group,
         )
+
+    def _ca_bundle(self, path):
+        """Returns the CA bundle at *path*, re-reading it only when it changed.
+
+        ``verify=<path>`` is read while the binding is built, and the binding
+        is built for every request (it is what the engine cache keys on), so
+        every request used to open and read the whole bundle: measured, 20
+        `_read_ca_bundle` calls for 20 requests, 205 KiB per call on the system
+        bundle.
+
+        The key is the file's identity as the filesystem reports it, so an
+        edited or replaced bundle is a different key and is read again, and one
+        path keeps one entry rather than one entry per version. An unchanged
+        file hands back the same bytes object, which is also what
+        `EngineConfig.key` hashes: the memo cannot fork a cache entry, it only
+        avoids re-reading the file that produced it.
+
+        Args:
+            path: Filesystem path to read.
+
+        Returns:
+            The file contents as bytes.
+
+        Raises:
+            SSLError: The bundle could not be read.
+        """
+        try:
+            info = os.stat(path)
+        except OSError:
+            # Let the read report it: _read_ca_bundle turns a missing or
+            # unreadable bundle into the SSLError that names ``verify=``, and a
+            # second wording here would be a second contract for one failure.
+            return _read_ca_bundle(path)
+        key = (info.st_mtime_ns, info.st_size)
+        cached = self._ca_bundles.get(path)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        data = _read_ca_bundle(path)
+        self._ca_bundles[path] = (key, data)
+        return data
 
     def _engine_config(self, impersonate, proxy, verify, http_version, url=None,
                         request_proxy=None, request_proxies=None):
@@ -3812,50 +3988,6 @@ class BaseSession(object):
         """
         self._ensure_open()
         return self._store_slot(url).cookies(url)
-
-    def _engine_cookies_set(self, name, value, domain, path, source_url,
-                            secure=False, http_only=False, same_site="",
-                            expires=None):
-        """Writes one cookie into the Core's store.
-
-        The store applies its own domain, path and size rules, so a cookie it
-        rejects raises instead of being silently dropped (AGENTS §8).
-
-        Args:
-            name: Cookie name.
-            value: Cookie value.
-            domain: Cookie domain, as the store should record it.
-            path: Cookie path.
-            source_url: The URL the cookie is being set from; decides domain
-                matching and origin-bound semantics.
-            secure: The ``Secure`` attribute.
-            http_only: The ``HttpOnly`` attribute.
-            same_site: ``"lax"``, ``"strict"``, ``"none"`` or empty.
-            expires: Unix seconds, or ``None`` for a session cookie.
-        """
-        self._ensure_open()
-        self._store_slot(source_url).set_cookie(
-            (name, value, domain, path, expires, secure, http_only, same_site),
-            source_url)
-
-    def _engine_cookies_delete(self, domain, path, name):
-        """Deletes every matching cookie from the Core's store.
-
-        Args:
-            domain: Cookie domain.
-            path: Cookie path.
-            name: Cookie name.
-
-        Returns:
-            How many cookies were deleted.
-        """
-        self._ensure_open()
-        return self._store_slot().delete_cookie(domain, path, name)
-
-    def _engine_cookies_clear(self):
-        """Empties the Core's store."""
-        self._ensure_open()
-        self._store_slot().clear_cookies()
 
     # -- cookie policy ------------------------------------------------------
     def _discard_config(self, slot, prepared):
@@ -4366,37 +4498,56 @@ class BaseSession(object):
         # 270-500 us with a write-through sink attached, i.e. the whole cost of
         # a Set-Cookie response. The public method still builds it by default,
         # because its documented contract is to return it.
-        with self._cookie_lock:
-            # Snapshot under the same lock as the absorption: a concurrent
-            # response that finished between the two would otherwise be mistaken
-            # for this response's new scope and rolled back.
-            triples_before = ({(cookie.domain, cookie.path, cookie.name)
-                               for cookie in self.cookies}
-                              if single_use else None)
-            for url, lines in pending:
-                response.cookies.absorb_set_cookie(url, lines, mirror=False)
-                self.cookies.absorb_set_cookie(url, lines, mirror=False)
-            if final_lines:
-                response.cookies.absorb_set_cookie(response.url, final_lines,
+        # Everything the sink needs to know about "this write is part of an
+        # absorption" is scoped here and owned by this thread: a store rejection
+        # while a response is being absorbed is one the response survives (the
+        # server offered a cookie Chromium will not store), while the same
+        # rejection arriving from a caller assignment is the caller's to see.
+        # Both reach the same sink method, and the sink cannot ask who called.
+        # The block below never yields to other code on this thread, so a depth
+        # above zero on this thread means the write came from inside it.
+        #
+        # ``slots`` is the per-absorption slot cache. One response has one
+        # source URL per hop, so the slot a write goes to does not change
+        # between its ``Set-Cookie`` lines, and resolving it per line cost a
+        # full ``_store_slot`` walk each time (see ``_SessionJarSink._slot``).
+        depth = getattr(self._absorb_state, "depth", 0)
+        self._absorb_state.depth = depth + 1
+        if depth == 0:
+            self._absorb_state.slots = {}
+        try:
+            with self._cookie_lock:
+                # Snapshot under the same lock as the absorption: a concurrent
+                # response that finished between the two would otherwise be
+                # mistaken for this response's new scope and rolled back.
+                triples_before = ({(cookie.domain, cookie.path, cookie.name)
+                                   for cookie in self.cookies}
+                                  if single_use else None)
+                for url, lines in pending:
+                    response.cookies.absorb_set_cookie(url, lines, mirror=False)
+                    self.cookies.absorb_set_cookie(url, lines, mirror=False)
+                if final_lines:
+                    response.cookies.absorb_set_cookie(response.url, final_lines,
+                                                       mirror=False)
+                    self.cookies.absorb_set_cookie(response.url, final_lines,
                                                    mirror=False)
-                self.cookies.absorb_set_cookie(response.url, final_lines,
-                                               mirror=False)
-            if triples_before is not None:
-                new_triples = ({(cookie.domain, cookie.path, cookie.name)
-                                for cookie in self.cookies} - triples_before)
-                if new_triples:
-                    # Use the jar's own clear, not ``cookielib.CookieJar``:
-                    # the jar writes the removal through to the session's store,
-                    # and a bare cookielib clear left the row in the store while
-                    # the jar looked clean. Measured: a request-scoped response
-                    # setting ``scoped_A=1`` disappeared from ``session.cookies``
-                    # but the next plain request sent ``Cookie: scoped_A=1``;
-                    # a same-name cookie on a new Path leaked the same way.
-                    # ``RequestsCookieJar.clear`` also widens the scope from one
-                    # exact triple to the entries that triple covers, which is
-                    # what a new same-name path needs.
-                    for domain, path, name in new_triples:
-                        self.cookies.clear(domain, path, name)
+                if triples_before is not None:
+                    new_triples = ({(cookie.domain, cookie.path, cookie.name)
+                                    for cookie in self.cookies} - triples_before)
+                    if new_triples:
+                        # The jar's own clear, not ``cookielib.CookieJar``: the
+                        # jar writes the removal through to the session's store,
+                        # and a bare cookielib clear left the row in the store
+                        # while the jar looked clean. Measured: a request-scoped
+                        # response setting ``scoped_A=1`` disappeared from
+                        # ``session.cookies`` but the next plain request sent
+                        # ``Cookie: scoped_A=1``.
+                        for domain, path, name in new_triples:
+                            self.cookies.clear(domain, path, name)
+        finally:
+            self._absorb_state.depth = depth
+            if depth == 0:
+                self._absorb_state.slots = None
 
     # -- response assembly --------------------------------------------------
     def _new_response(self, async_mode=False):
@@ -4910,22 +5061,33 @@ class Session(BaseSession):
             self._absorb_adapter_cookies(response, options)
             return self._finish_response(response, request, options)
         self._check_header_policy(request.headers)
-        # Apply the policy to a COPY. ``send()`` takes a PreparedRequest the
-        # caller owns and may reuse, and assigning the filtered set back onto it
-        # rewrote that object: measured, a caller who prepared once and sent
-        # twice lost X-Sig from their own request after the first send, and the
-        # second send went out without it. ``requests`` never mutates a request
-        # it sends. ``_discard_config`` already works on a copy for the same
-        # reason; this is the same rule applied to the header policy.
-        effective = request.copy()
+        # Apply the policy to a COPY -- but only when the policy removes
+        # something. ``send()`` takes a PreparedRequest the caller owns and
+        # may reuse, and assigning the filtered set back onto it rewrote that
+        # object: measured, a caller who prepared once and sent twice lost X-Sig
+        # from their own request after the first send, and the second send went
+        # out without it. ``requests`` never mutates a request it sends.
+        # ``_discard_config`` already works on a copy for the same reason; this
+        # is the same rule applied to the header policy.
+        #
+        # The copy is the exception, not the rule: both policy functions return
+        # the very object they were given when nothing is dropped, which is the
+        # default ``compat`` answer for a header set with no hop-by-hop field
+        # in it, so identity answers "did anything change?" without a second
+        # decision about which names the policy removes. Copying unconditionally
+        # paid a full PreparedRequest copy -- headers included -- on every
+        # request.
         if self.header_policy == "profile":
             # The allowed set is per request: impersonate= may be a per-call
             # override, and a hand-built PreparedRequest carries nothing.
-            effective.headers = self._apply_profile_policy(
-                effective.headers, self._request_profile(effective, options))
+            headers = self._apply_profile_policy(
+                request.headers, self._request_profile(request, options))
         else:
-            effective.headers = self._apply_header_policy(effective.headers)
-        request = effective
+            headers = self._apply_header_policy(request.headers)
+        if headers is not request.headers:
+            effective = request.copy()
+            effective.headers = headers
+            request = effective
         retry = options.get("retry") or self.retry
         attempt = 0
         proxy_attempt = 0
@@ -5433,22 +5595,33 @@ class AsyncSession(BaseSession):
             self._absorb_adapter_cookies(response, options)
             return self._finish_response(response, request, options)
         self._check_header_policy(request.headers)
-        # Apply the policy to a COPY. ``send()`` takes a PreparedRequest the
-        # caller owns and may reuse, and assigning the filtered set back onto it
-        # rewrote that object: measured, a caller who prepared once and sent
-        # twice lost X-Sig from their own request after the first send, and the
-        # second send went out without it. ``requests`` never mutates a request
-        # it sends. ``_discard_config`` already works on a copy for the same
-        # reason; this is the same rule applied to the header policy.
-        effective = request.copy()
+        # Apply the policy to a COPY -- but only when the policy removes
+        # something. ``send()`` takes a PreparedRequest the caller owns and
+        # may reuse, and assigning the filtered set back onto it rewrote that
+        # object: measured, a caller who prepared once and sent twice lost X-Sig
+        # from their own request after the first send, and the second send went
+        # out without it. ``requests`` never mutates a request it sends.
+        # ``_discard_config`` already works on a copy for the same reason; this
+        # is the same rule applied to the header policy.
+        #
+        # The copy is the exception, not the rule: both policy functions return
+        # the very object they were given when nothing is dropped, which is the
+        # default ``compat`` answer for a header set with no hop-by-hop field
+        # in it, so identity answers "did anything change?" without a second
+        # decision about which names the policy removes. Copying unconditionally
+        # paid a full PreparedRequest copy -- headers included -- on every
+        # request.
         if self.header_policy == "profile":
             # The allowed set is per request: impersonate= may be a per-call
             # override, and a hand-built PreparedRequest carries nothing.
-            effective.headers = self._apply_profile_policy(
-                effective.headers, self._request_profile(effective, options))
+            headers = self._apply_profile_policy(
+                request.headers, self._request_profile(request, options))
         else:
-            effective.headers = self._apply_header_policy(effective.headers)
-        request = effective
+            headers = self._apply_header_policy(request.headers)
+        if headers is not request.headers:
+            effective = request.copy()
+            effective.headers = headers
+            request = effective
         retry = options.get("retry") or self.retry
         attempt = 0
         proxy_attempt = 0
@@ -5557,6 +5730,24 @@ class AsyncSession(BaseSession):
                 # request; in an executor it is 3.4 ms of a worker thread.
                 slot = await loop.run_in_executor(
                     None, self._throwaway_slot, config)
+                execution.adopt(slot, prepared)
+            elif getattr(prepared, "_cookie_additions", None):
+                # A request-scoped ``cookies=`` mapping builds a throwaway engine
+                # too, for the same reason ``discard_cookies`` does (one store cannot
+                # be shared by two requests that borrow the same cookie name), and
+                # it pays the same build. Inline that build is loop stall for
+                # every task on the loop, not only for this one: measured with 32
+                # concurrent requests to a loopback server, ticker max stall --
+                # plain 9.9 ms, ``discard_cookies`` 25.1 ms, ``cookies=`` 212.3 ms.
+                # Same executor, same one build, and the slot is adopted exactly
+                # as the discard arm adopts its own so the reference is retired
+                # once by ``_RequestExecution.retire``.
+                #
+                # The condition repeats the branch ``_resolve_cookies`` takes, on
+                # purpose: this driver has to know whether the resolution it is
+                # about to perform blocks, and that is what decides the thread.
+                slot = await loop.run_in_executor(
+                    None, self._request_scoped_slot, lease.slot, prepared)
                 execution.adopt(slot, prepared)
             else:
                 execution.prepare()

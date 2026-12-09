@@ -25,6 +25,13 @@ settle on its own:
   ``Sec-Fetch-Site: same-origin`` and no ``Sec-Fetch-User``; a caller doing that
   passes its own headers, which override these field by field.
 
+``CAPTURED_HEADERS`` is the only source of the values: the field list, the values
+and the release boundaries all come from it, so a constant here that restated
+one of them would be a second copy waiting to disagree with the first.  The
+boundary worth naming is ``Accept-Encoding``: it is ``gzip, deflate, br`` for
+86..122 and gains ``zstd`` from 123 on, and the table -- not a constant in this
+module -- is what answers where that line falls.
+
 Nothing here runs when ``impersonate`` is ``None``: a session with no profile is
 not claiming to be a browser, and injecting browser headers into it would make
 every non-impersonating caller look like Chrome.
@@ -33,16 +40,6 @@ every non-impersonating caller look like Chrome.
 
 from .client_hints import CAPTURED_HEADERS
 from .exceptions import UnsupportedFeature
-
-#: Headers the facade fills in from the host rather than from the capture.
-PLATFORM_HEADERS = ("User-Agent", "sec-ch-ua-platform")
-
-#: Chrome major whose ``Accept-Encoding`` gained ``zstd``.  Measured across the
-#: 72 captured profiles: 86..122 send "gzip, deflate, br", 123..157 add zstd.
-#: Recorded so a reader can see the boundary is evidence rather than a guess;
-#: the value itself still comes from the table.
-ZSTD_FIRST_MAJOR = 123
-
 
 #: Header names no capture can contain, with the position they must occupy.
 #:

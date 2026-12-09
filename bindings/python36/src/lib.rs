@@ -111,12 +111,20 @@ fn ech_status_name(value: EchStatus) -> Option<&'static str> {
     })
 }
 
+/// Maps the Core's SameSite value onto the string the facade reports.
+///
+/// The vocabulary is the facade's, and it is the same in both extensions: the
+/// attribute a caller reads is documented as "lax", "strict", "none" or empty,
+/// and this crate answered "no_restriction" / "unspecified" instead, so a caller
+/// comparing against the documented values got False on the cp36 wheel only.
+/// Only the output is aligned here; the input side below keeps accepting every
+/// spelling a server or a caller-built jar can send.
 fn cookie_same_site_name(value: CookieSameSite) -> &'static str {
     match value {
-        CookieSameSite::Unspecified => "unspecified",
-        CookieSameSite::NoRestriction => "no_restriction",
+        CookieSameSite::NoRestriction => "none",
         CookieSameSite::Lax => "lax",
         CookieSameSite::Strict => "strict",
+        CookieSameSite::Unspecified => "",
     }
 }
 
@@ -249,7 +257,6 @@ fn profile_identifier(value: String) -> String {
 struct PyResponse {
     status_code: i32,
     headers: Vec<u8>,
-    content: Vec<u8>,
     /// The reason phrase the Core extracted, empty when the peer sent none.
     reason_phrase: String,
     /// Parsed header fields, duplicates and arrival order preserved.
@@ -272,10 +279,6 @@ impl PyResponse {
     #[getter]
     fn headers<'p>(&self, py: Python<'p>) -> &'p PyBytes {
         PyBytes::new(py, &self.headers)
-    }
-    #[getter]
-    fn content<'p>(&self, py: Python<'p>) -> &'p PyBytes {
-        PyBytes::new(py, &self.content)
     }
     #[getter]
     fn ech_status(&self) -> Option<&'static str> {
@@ -436,22 +439,6 @@ impl PyWebSocket {
         }));
         self.connect()
     }
-    fn poll_event(&self, py: Python) -> PyResult<Option<PyWebSocketEvent>> {
-        self.notify_scheduled.store(false, Ordering::Release);
-        let mut events = self.events.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let events = events
-            .as_mut()
-            .ok_or_else(|| error("WebSocket is not connected"))?;
-        let event = events.try_next().map(|event| websocket_event(py, event));
-        let terminal = match event.as_ref() {
-            Some(event) => event.0 == "closed" || event.0 == "error",
-            None => false,
-        };
-        if terminal {
-            self.inner.clear_event_callback();
-        }
-        Ok(event)
-    }
     #[args(limit = "64")]
     fn poll_events(&self, py: Python, limit: usize) -> PyResult<Vec<PyWebSocketEvent>> {
         self.notify_scheduled.store(false, Ordering::Release);
@@ -528,13 +515,27 @@ impl PyRequest {
                         .body_stream
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(response.body);
+                    // The reason phrase and the parsed fields ride along in this
+                    // event, because the response head they came from is consumed
+                    // right here. Filling element 4 with None and element 5 with
+                    // an empty Vec -- what this crate did -- left the facade with
+                    // no way to learn either, so on the cp36 wheel every
+                    // asynchronous response re-parsed the raw header block in
+                    // Python, which is the one thing the facade must not do
+                    // (AGENTS.md 1.1). The tuple keeps its six elements, so no
+                    // other unpack site changes.
+                    let fields = response
+                        .header_fields
+                        .into_iter()
+                        .map(|header| (header.name, header.value))
+                        .collect();
                     (
                         "response".into(),
                         response.status_code,
                         PyBytes::new(py, &response.headers).into(),
                         PyBytes::new(py, &[]).into(),
-                        None,
-                        Vec::new(),
+                        Some(response.reason_phrase),
+                        fields,
                     )
                 }
                 Err(err) => {
@@ -670,10 +671,6 @@ impl PyRequest {
         (stats.queued_bytes, stats.peak_bytes, stats.pause_count, stats.paused)
     }
 
-    fn resume_read(&self) -> PyResult<()> {
-        self.inner.resume_read().map_err(error)
-    }
-
     fn follow_redirect(&self) -> PyResult<()> {
         self.inner.follow_redirect().map_err(error)
     }
@@ -684,15 +681,6 @@ impl PyRequest {
             hops.push(redirect_tuple(py, redirect));
         }
         hops
-    }
-
-    #[args(timeout = "None")]
-    fn wait_redirect(&self, py: Python, timeout: Option<f64>) -> PyResult<Option<PyRedirect>> {
-        let deadline = duration(timeout)?.unwrap_or_else(|| Duration::from_secs(86_400));
-        // The hop is taken without the GIL, then turned into Python objects with
-        // it: PyBytes cannot be built inside allow_threads.
-        let hop = py.allow_threads(|| self.inner.wait_for_redirect(deadline).map_err(error))?;
-        Ok(hop.map(|hop| redirect_tuple(py, hop)))
     }
 
     /// Blocks until the Core reports a deferred redirect or the response
@@ -772,7 +760,6 @@ impl PyRequest {
             Ok(PyResponse {
                 status_code: response.status_code,
                 headers: response.headers,
-                content: Vec::new(),
                 reason_phrase: response.reason_phrase,
                 header_fields: response
                     .header_fields
@@ -804,7 +791,6 @@ impl PyRequest {
             Ok(PyResponse {
                 status_code: response.status_code,
                 headers: response.headers,
-                content: Vec::new(),
                 reason_phrase: response.reason_phrase,
                 header_fields: response
                     .header_fields
@@ -827,8 +813,16 @@ impl PyRequest {
         })
     }
 
-    fn read_body(&self, py: Python) -> PyResult<Vec<u8>> {
-        py.allow_threads(|| {
+    /// Reads the rest of the body as a Python ``bytes``.
+    ///
+    /// The ``Vec<u8>`` return below is the modern crate's signature, and pyo3
+    /// 0.30 turns it into ``bytes``; pyo3 0.15 turned the same ``Vec<u8>`` into
+    /// a ``list[int]``, so the two wheels answered this one method with two
+    /// different types. The facade joins either shape, which is why nothing
+    /// noticed; a caller holding the native object saw the difference.
+    /// ``PyBytes`` is built here instead, so both extensions return ``bytes``.
+    fn read_body(&self, py: Python) -> PyResult<Py<PyBytes>> {
+        let body = py.allow_threads(|| {
             let mut stream = self.body_stream.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let stream = stream
                 .as_mut()
@@ -837,8 +831,9 @@ impl PyRequest {
             while let Some(chunk) = stream.blocking_next() {
                 body.extend_from_slice(&chunk.map_err(error)?);
             }
-            Ok(body)
-        })
+            Ok::<Vec<u8>, PyErr>(body)
+        })?;
+        Ok(PyBytes::new(py, &body).into())
     }
 
     #[args(batch = "true")]
@@ -886,11 +881,6 @@ impl PyRequest {
                 }
             });
         }));
-    }
-
-    fn poll_event(&self, py: Python) -> PyResult<Option<PyEvent>> {
-        self.notify_scheduled.store(false, Ordering::Release);
-        self.poll_one(py)
     }
 
     #[args(limit = "64")]

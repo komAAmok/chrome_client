@@ -567,12 +567,6 @@ impl Drop for RequestInner {
 pub struct Request(Arc<RequestInner>);
 
 impl Request {
-    /// The Core's handle, for the ABI getters that take one.
-    /// Public handle, for ABI calls a binding makes itself (ABI 16 wakeup tokens).
-    pub fn raw_handle(&self) -> *mut sys::mn_request_t {
-        self.raw()
-    }
-
     /// ABI 16: sets the opaque token this request reports through the engine's
     /// batch callback, or clears it with null.
     ///

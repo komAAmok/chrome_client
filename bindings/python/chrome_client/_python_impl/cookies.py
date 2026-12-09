@@ -1,21 +1,29 @@
 """Cookie storage.
 
-Two stores exist and they are not the same thing:
+One store exists.  ``session.cookies`` is a ``requests``-shaped view over it, not
+a second copy that has to be reconciled with it:
 
-* Chromium's ``CookieMonster`` inside the Core.  It parses ``Set-Cookie``,
-  applies domain/path/``SameSite``/``Secure`` policy, and attaches the ``Cookie``
-  header itself.  It is authoritative and, importantly, *overrides* any ``Cookie``
-  header the caller supplies once it holds a cookie for the target URL.  It is
-  also unreachable through ABI v8 -- nothing can read, write, or clear it.
-* This jar, a ``requests``-shaped ``RequestsCookieJar``.  It mirrors every
-  ``Set-Cookie`` the Core reports so ``session.cookies`` is readable, and it
-  supplies caller-set cookies on the way out.
+* Chromium's ``CookieMonster`` inside the Core.  It parses ``Set-Cookie``, applies
+  domain/path/``SameSite``/``Secure`` policy, and attaches the ``Cookie`` header
+  itself.  It is authoritative and, importantly, *overrides* any ``Cookie`` header
+  the caller supplies once it holds a cookie for the target URL.  ABI v9 exposes
+  it, so a binding can read it (``BaseSession._engine_cookies``) and write,
+  delete or clear it through the engine slot's own store
+  (``EngineSlot.cookies/set_cookie/delete_cookie/clear_cookies``).
+* This jar, a ``requests``-shaped ``RequestsCookieJar``.  Every mutation is pushed
+  into that one store through a *sink* -- ``write_cookie``, ``remove_cookie``,
+  ``clear_cookies`` -- so the jar cannot report a cookie the request path would
+  not send.  ``Set-Cookie`` lines the Core reports are extracted into the same
+  jar.  ``BaseSession._resolve_cookies`` says the same thing from the request
+  side: there is nothing left to reconcile.
 
-Because the Core wins ties, a caller mutation that conflicts with what the Core
-already stored can only be honoured by discarding that Core cookie store, which
-means rebuilding the Engine.  ``Session`` does that automatically, by comparing
-the ``Cookie`` line this jar would send against the one its engine mirror would
-send (``BaseSession._resolve_cookies``); no counter is involved.
+Write-through is why a caller mutation no longer costs an Engine rebuild, and why
+the comparison that used to trigger one (this jar's ``Cookie`` line against an
+engine mirror's) does not exist.  What the jar still owns is the part a view
+cannot express on its own: the store applies its own domain and path rules, so a
+write the store refuses must not stay in the jar, and a caller assignment must
+retire the scopes it supersedes -- then put them back if the store refuses the
+replacement.
 """
 
 import calendar
@@ -260,11 +268,11 @@ class RequestsCookieJar(cookielib.CookieJar, MutableMapping):
     """``cookielib.CookieJar`` with the dict interface requests exposes.
 
     ``revision`` counts mutations for callers that want to poll the jar.  It is
-    not what ``Session`` uses: the engine's cookie store is rebuilt when the
-    ``Cookie`` line this jar would send differs from the one the engine's mirror
-    would send (``BaseSession._resolve_cookies``).  Reading can move this counter,
-    because ``cookielib.add_cookie_header`` calls ``clear_expired_cookies`` and
-    that clears each expired cookie through ``clear()``.
+    not what ``Session`` uses: every mutation here is written through to the
+    engine's own store, so there is nothing to reconcile and no counter to poll
+    (``BaseSession._resolve_cookies``).  Reading can move this counter, because
+    ``cookielib.add_cookie_header`` calls ``clear_expired_cookies`` and that clears
+    each expired cookie through ``clear()``, which bumps it.
     """
 
     def __init__(self, policy=None, sink=None):
@@ -410,13 +418,21 @@ class RequestsCookieJar(cookielib.CookieJar, MutableMapping):
         """Clears the entries a *caller assignment* supersedes.
 
         Only ``set()`` and ``update()`` reach this. A server ``Set-Cookie`` goes
-        through :meth:`set_cookie`` and leaves every other scope intact, because
+        through :meth:`set_cookie` and leaves every other scope intact, because
         a store merges rather than assigns.
 
         Clearing happens before the insert because ``cookielib`` keys its store
         by ``(domain, path, name)``: clearing after would delete the cookie that
         was just added whenever the two triples match exactly.
+
+        Args:
+            cookie: The cookie about to be written.
+
+        Returns:
+            The entries that were retired, so a refused write can put them back
+            (:meth:`_restore_retired`).
         """
+        retired = []
         for existing in list(iter(self)):
             if existing.name != cookie.name:
                 continue
@@ -425,17 +441,75 @@ class RequestsCookieJar(cookielib.CookieJar, MutableMapping):
             cookielib.CookieJar.clear(self, existing.domain, existing.path,
                                       existing.name)
             # Retiring is a deletion too: the store must lose the old value
-            # before the replacement lands, or it would keep sending both.
+            # before the replacement lands, or it would keep sending both. The
+            # order is forced by the store's own key: a delete after the write
+            # would remove the replacement whenever the two triples match.
             self._delete_through(existing.domain, existing.path,
                                  existing.name)
+            retired.append(existing)
+        return retired
+
+    def _restore_retired(self, retired):
+        """Puts caller-superseded entries back after a refused write-through.
+
+        The counterpart of :meth:`_retire_replaced`: retirement deletes from the
+        jar *and* from the store, so undoing it has to touch both or the two
+        disagree about a cookie the caller never managed to change. Measured
+        before this existed: ``set("a", "1")`` followed by a rejected
+        ``set("a", "bad")`` left ``jar.items() == []`` -- the old value gone and
+        the new one never stored.
+
+        The store refused the *new* value, not the one being restored, so each
+        entry goes back through the same call that put it there the first time. A
+        source URL may have moved on since then (it comes from the last URL
+        served, :meth:`_source_for`); if the store refuses on that basis the
+        restore is still only the jar's best effort, and the refused write's own
+        exception stays the caller's error rather than being replaced by one from
+        the rollback.
+
+        Args:
+            retired: The entries :meth:`_retire_replaced` removed, in order.
+        """
+        for cookie in retired:
+            cookielib.CookieJar.set_cookie(self, cookie)
+            try:
+                self._write_through(cookie, self._source_for(cookie))
+            except Exception:
+                pass
 
     def clear(self, domain=None, path=None, name=None):
         """Removes cookies, writing the removal through to the sink.
 
-        ``cookielib.CookieJar.clear`` only drops one exact triple, so a partial
-        clear is widened here to "every entry this scope covers":
-        ``clear(domain="example.com")`` must also drop ``.example.com`` from the
-        store, or the store would keep sending a cookie the jar no longer has.
+        Each argument selects by exact string equality, which is what
+        ``cookielib.CookieJar.clear`` does -- it is not normalised through
+        :func:`_normalise_domain`. ``clear(domain="example.com")`` therefore
+        leaves an entry held for ``.example.com`` alone, and a triple that is not
+        in the jar raises ``KeyError``: the stdlib implements a domain-only
+        clear as ``del self._cookies[domain]`` and a name clear as
+        ``del self._cookies[domain][path][name]``. Both the no-op and the
+        exception are inherited on purpose. ``requests`` does not override
+        ``clear`` either, so its jar raises the same ``KeyError`` for the same
+        call (measured against requests 2.31.0), and swallowing it here would
+        make this jar diverge from the one it is shaped after.
+
+        What the stdlib does give a partial argument, this method keeps:
+        ``domain`` alone removes every path under that exact domain, and
+        ``domain`` plus ``path`` every name under that path. Every entry removed
+        that way is reported to the sink as one triple, because the store's
+        ``remove_cookie`` takes a single cookie rather than a scope.
+
+        Calling it with no arguments empties the jar and the store.
+
+        Args:
+            domain: Exact domain to match, or ``None`` for every domain.
+            path: Exact path to match, or ``None`` for every path.
+            name: Exact name to match, or ``None`` for every name.
+
+        Returns:
+            The stdlib's return value, ``None``.
+
+        Raises:
+            KeyError: No entry matches the exact triple named by the arguments.
         """
         self.revision += 1
         if domain is None and path is None and name is None:
@@ -457,8 +531,12 @@ class RequestsCookieJar(cookielib.CookieJar, MutableMapping):
         return result
 
     def clear_expired_cookies(self):
-        # Deliberately not a revision bump: `cookielib.add_cookie_header` calls
-        # this on every read, and expiry is not a caller mutation.
+        # This counts, and it does so through `clear()`: ``cookielib``'s
+        # implementation calls ``self.clear(domain, path, name)`` on every expired
+        # cookie, which is this class's ``clear`` and bumps ``revision`` once per
+        # cookie. So a *read* can move the counter -- ``add_cookie_header`` calls
+        # this before every request -- and that is the documented behaviour, not
+        # an oversight.
         return cookielib.CookieJar.clear_expired_cookies(self)
 
     def clear_session_cookies(self):
@@ -523,8 +601,16 @@ class RequestsCookieJar(cookielib.CookieJar, MutableMapping):
         # A caller assignment retires the scopes it covers; a server Set-Cookie
         # (which reaches set_cookie through extract_cookies) does not, because a
         # store merges rather than assigns. See set_cookie's docstring.
-        self._retire_replaced(cookie)
-        self.set_cookie(cookie)
+        retired = self._retire_replaced(cookie)
+        try:
+            self.set_cookie(cookie)
+        except Exception:
+            # The store refused the replacement, so the jar has to end up where
+            # it started: retirement already deleted the superseded entries from
+            # both the jar and the store, and letting the exception out without
+            # putting them back loses the old value without gaining the new one.
+            self._restore_retired(retired)
+            raise
         return cookie
     def iterkeys(self):
         for cookie in iter(self):
