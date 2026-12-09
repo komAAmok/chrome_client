@@ -79,9 +79,10 @@ jobs:
             python-version: "3.7"
             rustflags: '--cfg=py_sys_config="WITH_THREAD"'
             runner: ubuntu-24.04-arm
-          # 32-bit ARM, hard-float. Emulated, not native: no armv7 runner exists
-          # on GitHub-hosted infrastructure, so every step below runs under
-          # QEMU and the build is several times slower than the others.
+          # 32-bit ARM, hard-float. GitHub has no armv7 runner, so this row
+          # builds inside an armv7 Bullseye container under QEMU.  Keeping the
+          # whole userland armhf (rather than cross-compiling into a sysroot)
+          # gives auditwheel real armhf NSS libraries to audit and bundle.
           #
           # This row is deliberately the only place linux-armv7 appears in the
           # wheel pipeline. The platform is built and statically audited but has
@@ -91,7 +92,6 @@ jobs:
             core-target: linux-armv7
             binding: python
             manifest: bindings/python/Cargo.toml
-            interpreter: /opt/python/cp39-cp39/bin/python3.9
             python-version: "3.10"
 
     steps:
@@ -126,21 +126,18 @@ jobs:
           platforms: ${{ contains(matrix.target, 'armv7') && 'arm' || 'arm64,386' }}
 
       - name: Build manylinux2014 wheel
+        if: matrix.target != 'armv7-unknown-linux-gnueabihf'
         uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
           manylinux: "2014"
           maturin-version: ${{ matrix.maturin-version || 'latest' }}
-          # LTO level per row. Native rows keep the manifest's fat LTO because it
-          # is worth 11.9% of the extension (measured on linux-x86_64: 536,448 fat
-          # against 600,168 thin). The armv7 row is emulated end to end under QEMU
-          # and there fat buys nothing: on that target the same crate measured
-          # 482,232 bytes fat against 482,224 thin, while fat roughly doubles the
-          # emulated compile (33 s against 14 s cross-compiled here, multiplied by
-          # the emulator in CI). It is also the row that failed.
+          # Native rows keep the manifest's fat LTO because it is worth 11.9%
+          # of the extension (measured on linux-x86_64: 536,448 fat against
+          # 600,168 thin).
           docker-options: >-
             -e MINICRONET_REQUIRE_NATIVE=1
-            -e CARGO_PROFILE_RELEASE_LTO=${{ contains(matrix.target, 'armv7') && 'thin' || 'fat' }}
+            -e CARGO_PROFILE_RELEASE_LTO=fat
             -e RUSTFLAGS=${{ matrix.rustflags || '' }}
             -e LD_LIBRARY_PATH=${{ github.workspace }}/core/binaries/${{ matrix.core-target }}:/io/core/binaries/${{ matrix.core-target }}:/usr/lib64:/lib64:/usr/lib:/lib:/usr/lib/aarch64-linux-gnu
             -e AUDITWHEEL_LD_LIBRARY_PATH=${{ github.workspace }}/core/binaries/${{ matrix.core-target }}:/io/core/binaries/${{ matrix.core-target }}:/usr/lib64:/lib64:/usr/lib:/lib:/usr/lib/aarch64-linux-gnu
@@ -152,6 +149,46 @@ jobs:
             --manifest-path ${{ matrix.manifest }}
             --interpreter ${{ matrix.interpreter }}
             --out dist
+
+      # armv7 cannot use maturin-action here: its manylinux2014 armv7 image is
+      # a cross toolchain whose target CPython segfaults under qemu-arm.  Build
+      # in an armhf userspace instead so maturin and auditwheel see native ARM
+      # libraries, including the NSS libraries the Core links against.
+      - name: Build armv7 wheel in an armhf Bullseye container
+        if: matrix.target == 'armv7-unknown-linux-gnueabihf'
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --platform linux/arm/v7 \
+            -v "$PWD:/io" -w /io \
+            -e MINICRONET_REQUIRE_NATIVE=1 \
+            -e CARGO_PROFILE_RELEASE_LTO=thin \
+            arm32v7/python:3.9-bullseye \
+            bash -c '
+              set -euo pipefail
+              # The image predates the current bullseye-security archive and
+              # its stale package URLs return 404.  The base bullseye suite has
+              # the NSS, compiler and Python packages required here.
+              printf "deb http://deb.debian.org/debian bullseye main\n" > /etc/apt/sources.list
+              rm -f /etc/apt/sources.list.d/*
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                build-essential curl libnss3 libnspr4
+              # maturin requires patchelf >= 0.14; bullseye ships 0.12.
+              curl -fsSL https://github.com/NixOS/patchelf/releases/download/0.19.3/patchelf-0.19.3-armv7l.tar.gz -o /tmp/patchelf.tar.gz
+              mkdir -p /tmp/patchelf
+              tar -xzf /tmp/patchelf.tar.gz -C /tmp/patchelf
+              install -m 755 /tmp/patchelf/bin/patchelf /usr/local/bin/patchelf
+              patchelf --version
+              curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
+                | sh -s -- -y --profile minimal --default-toolchain stable
+              . "$HOME/.cargo/env"
+              python -m pip install --no-cache-dir "maturin==1.16.0"
+              python -m maturin build --release --locked \
+                --manifest-path bindings/python/Cargo.toml \
+                --interpreter python \
+                --out dist
+            '
 
       # armv7 only. Every other target here has a wheel that has been loaded at
       # least once on matching hardware; this one has not (docs/PLATFORM_SUPPORT.md,
@@ -171,10 +208,9 @@ jobs:
           wheel=$(ls dist/*.whl)
           echo "wheel: $wheel"
           # manylinux platform tags name the architecture and the glibc floor,
-          # never a bare `linux_` prefix: the shapes maturin emits are
-          # `manylinux2014_armv7l` and `manylinux_2_17_armv7l.manylinux2014_armv7l`.
-          # Matching on `linux_armv7l` never fired, so this asserts the
-          # architecture token and lets auditwheel judge the policy tag.
+          # never a bare `linux_` prefix.  The native Bullseye build emits
+          # `manylinux_2_31_armv7l`; the pattern only asserts the architecture
+          # token and lets auditwheel judge the policy tag.
           case "$wheel" in
             *_armv7l.whl|*_armv7l.*.whl) echo "platform tag carries armv7l" ;;
             *) echo "::error::$wheel does not carry the armv7l platform tag"; exit 1 ;;
@@ -184,14 +220,14 @@ jobs:
          
           abi = open("core/abi/ABI_VERSION").read().strip()
           names = zipfile.ZipFile(sys.argv[1]).namelist()
-          cores = [n for n in names if n.endswith("/libminicronet.so")]
+          cores = [n for n in names if n.startswith("chrome_client.libs/libminicronet") and n.endswith(".so")]
           assert cores, "wheel carries no libminicronet.so: %s" % names
           print("embedded Core:", cores[0], "ABI", abi)
           PY
-          # 32-bit ARM, hard-float: readelf reports "ELF32" and "ARM", and the
-          # wheel tag above proves the hard-float variant was selected.
-          unzip -o -q "$wheel" "*/libminicronet.so" -d /tmp/armv7check
-          f=$(find /tmp/armv7check -name libminicronet.so | head -1)
+          # auditwheel renames the Core to libminicronet-<hash>.so while
+          # repairing the wheel, so match the prefix rather than the bare name.
+          unzip -o -q "$wheel" "*/libminicronet*.so" -d /tmp/armv7check
+          f=$(find /tmp/armv7check -name 'libminicronet*.so' | head -1)
           file "$f" | tee /tmp/armv7.file
           grep -q "ELF 32-bit" /tmp/armv7.file
           grep -qi "ARM" /tmp/armv7.file
