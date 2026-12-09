@@ -220,14 +220,14 @@ jobs:
          
           abi = open("core/abi/ABI_VERSION").read().strip()
           names = zipfile.ZipFile(sys.argv[1]).namelist()
-          cores = [n for n in names if n.endswith("/libminicronet.so")]
+          cores = [n for n in names if n.startswith("chrome_client.libs/libminicronet") and n.endswith(".so")]
           assert cores, "wheel carries no libminicronet.so: %s" % names
           print("embedded Core:", cores[0], "ABI", abi)
           PY
-          # 32-bit ARM, hard-float: readelf reports "ELF32" and "ARM", and the
-          # wheel tag above proves the hard-float variant was selected.
-          unzip -o -q "$wheel" "*/libminicronet.so" -d /tmp/armv7check
-          f=$(find /tmp/armv7check -name libminicronet.so | head -1)
+          # auditwheel renames the Core to libminicronet-<hash>.so while
+          # repairing the wheel, so match the prefix rather than the bare name.
+          unzip -o -q "$wheel" "*/libminicronet*.so" -d /tmp/armv7check
+          f=$(find /tmp/armv7check -name 'libminicronet*.so' | head -1)
           file "$f" | tee /tmp/armv7.file
           grep -q "ELF 32-bit" /tmp/armv7.file
           grep -qi "ARM" /tmp/armv7.file
