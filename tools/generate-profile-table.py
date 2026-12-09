@@ -21,7 +21,7 @@ OUTPUT = ROOT / "core" / "source" / "minicronet" / "profile_table_generated.h"
 # inherited from chrome_99. Widening either end requires a wire-verified capture
 # set and a source-evidence entry for the release being added.
 FIRST_PROFILE_MAJOR = 86
-LAST_PROFILE_MAJOR = 158
+LAST_PROFILE_MAJOR = 159
 
 FEATURE_BITS = {
     "alps_for_http2": 1 << 0,

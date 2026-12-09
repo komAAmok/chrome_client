@@ -1,0 +1,129 @@
+{
+  "schema": "chrome_client.profile_samples.v1",
+  "profile_id": "chrome_159",
+  "protocol": "h3",
+  "target": "https://quic.tools.scrapfly.io/api/fp/quic",
+  "version": "159.0.8154.59",
+  "samples": [
+    {
+      "index": 1,
+      "capturedAt": "2026-12-09T08:30:59.077Z",
+      "durationMs": 5734,
+      "status": 200,
+      "checks": {
+        "ja4": "q13d0312h3_55b375c5d22e_178839b6cec1",
+        "ja4Hash": "c3ef06741e08",
+        "h3Hash": "ba909fc3dc41",
+        "h3Text": "1:65536;6:262144;7:100;51:1;GREASE|GREASE|984832|m,a,s,p",
+        "quicVersion": "QUICv1",
+        "tlsVersion": "TLS 1.3",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "clientRandom": "dea647725204b86967f062a0437282f210f1369f6a64e0e871ce58c52d725cbc",
+        "destinationConnectionId": "61713686b308ee9c",
+        "zeroRtt": false,
+        "resumed": false,
+        "fallback": false
+      }
+    },
+    {
+      "index": 2,
+      "capturedAt": "2026-12-09T08:30:59.328Z",
+      "durationMs": 5971,
+      "status": 200,
+      "checks": {
+        "ja4": "q13d0312h3_55b375c5d22e_178839b6cec1",
+        "ja4Hash": "c3ef06741e08",
+        "h3Hash": "ba909fc3dc41",
+        "h3Text": "1:65536;6:262144;7:100;51:1;GREASE|GREASE|984832|m,a,s,p",
+        "quicVersion": "QUICv1",
+        "tlsVersion": "TLS 1.3",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "clientRandom": "cc998ccd0e9f58cce1a4680443611e44459e6c5481cd2122a2d5253da944319e",
+        "destinationConnectionId": "f6d885809685bfcb",
+        "zeroRtt": false,
+        "resumed": false,
+        "fallback": false
+      }
+    },
+    {
+      "index": 3,
+      "capturedAt": "2026-12-09T08:30:59.382Z",
+      "durationMs": 6024,
+      "status": 200,
+      "checks": {
+        "ja4": "q13d0312h3_55b375c5d22e_178839b6cec1",
+        "ja4Hash": "c3ef06741e08",
+        "h3Hash": "ba909fc3dc41",
+        "h3Text": "1:65536;6:262144;7:100;51:1;GREASE|GREASE|984832|m,a,s,p",
+        "quicVersion": "QUICv1",
+        "tlsVersion": "TLS 1.3",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "clientRandom": "3d536e6f60e208150838ba35194e3f81ca85336ef9de6ee1a9d5a31db8dd807e",
+        "destinationConnectionId": "17e5b96ab3c81efe",
+        "zeroRtt": false,
+        "resumed": false,
+        "fallback": false
+      }
+    },
+    {
+      "index": 4,
+      "capturedAt": "2026-12-09T08:31:03.526Z",
+      "durationMs": 3521,
+      "status": 200,
+      "checks": {
+        "ja4": "q13d0312h3_55b375c5d22e_178839b6cec1",
+        "ja4Hash": "c3ef06741e08",
+        "h3Hash": "ba909fc3dc41",
+        "h3Text": "1:65536;6:262144;7:100;51:1;GREASE|GREASE|984832|m,a,s,p",
+        "quicVersion": "QUICv1",
+        "tlsVersion": "TLS 1.3",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "clientRandom": "061011548f894b31d559a12f1c3105031410cf1336b1f72de176421210480ba8",
+        "destinationConnectionId": "5570a2ed41e53719",
+        "zeroRtt": false,
+        "resumed": false,
+        "fallback": false
+      }
+    },
+    {
+      "index": 5,
+      "capturedAt": "2026-12-09T08:31:03.445Z",
+      "durationMs": 3407,
+      "status": 200,
+      "checks": {
+        "ja4": "q13d0312h3_55b375c5d22e_178839b6cec1",
+        "ja4Hash": "c3ef06741e08",
+        "h3Hash": "ba909fc3dc41",
+        "h3Text": "1:65536;6:262144;7:100;51:1;GREASE|GREASE|984832|m,a,s,p",
+        "quicVersion": "QUICv1",
+        "tlsVersion": "TLS 1.3",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "clientRandom": "f4efc858c588a6873f197be9e47db98ca851313a396579c3b1f054f7f7182c91",
+        "destinationConnectionId": "08f5612b0a220e9b",
+        "zeroRtt": false,
+        "resumed": false,
+        "fallback": false
+      }
+    },
+    {
+      "index": 6,
+      "capturedAt": "2026-12-09T08:31:04.323Z",
+      "durationMs": 4230,
+      "status": 200,
+      "checks": {
+        "ja4": "q13d0312h3_55b375c5d22e_178839b6cec1",
+        "ja4Hash": "c3ef06741e08",
+        "h3Hash": "ba909fc3dc41",
+        "h3Text": "1:65536;6:262144;7:100;51:1;GREASE|GREASE|984832|m,a,s,p",
+        "quicVersion": "QUICv1",
+        "tlsVersion": "TLS 1.3",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "clientRandom": "bcc61fc591f802f709ad950f6997a2cc81c2a5813c18874b88187261c1513f04",
+        "destinationConnectionId": "6eb4b4a069e73bc5",
+        "zeroRtt": false,
+        "resumed": false,
+        "fallback": false
+      }
+    }
+  ]
+}

@@ -6,8 +6,8 @@
   "target": "macos-x86_64",
   "triple": "x86_64-apple-darwin",
   "library": "libminicronet.dylib",
-  "sha256": "6c663cc2c1d08a28311239347c6715cc160c6554180d5bd3468c03016075aeae",
+  "sha256": "c971b81fbfc1daf46f90c7d7b874ecf10db8a2aa250d01bb4457758553e9c2a8",
   "size_bytes": 8144328,
   "runtime_dependencies": [],
-  "core_sources_sha256": "af5e2054808a33af8ba42f29e216051e76089ef222f1974c9d8078c1099607db"
+  "core_sources_sha256": "fa8913c076db32c50e2a11f623846eda0dbe00bb6a480847dab025fde56be482"
 }

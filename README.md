@@ -6,7 +6,7 @@
 
 **把 Chromium 网络栈直接编译成库的 HTTP/HTTPS/WebSocket 客户端。** 指纹不是模仿，是那一版 Chrome 本人：TLS ClientHello、HTTP/2 SETTINGS、QUIC 传输参数与请求头顺序都由 Chromium 自己发出。
 
-- **73 个 Chrome profile（86–158）**：`impersonate="chrome_155"` 拿到的就是那个版本的行为。
+- **74 个 Chrome profile（86–159）**：`impersonate="chrome_155"` 拿到的就是那个版本的行为。
 - **两套 API、同一个引擎**：`requests` 风格的 `Session`/`Response`/异常层次，加 `curl_cffi` 风格的 `impersonate`/`http_version`/`AsyncSession`/WebSocket。
 - **同步与 asyncio 都是一等公民**：同步调用释放 GIL 可直接进线程池；asyncio 路径不建请求线程池。
 - **失败可见**：无法用 Chromium 忠实实现的选项抛 `UnsupportedFeature` 或 `TypeError`，不静默降级。
@@ -41,7 +41,7 @@ Core 产物随包发布（九个目标，ABI 当前 v18）；扩展启动时按�
 | HTTP/1.1、HTTP/2、HTTP/3/QUIC | 默认由 Chromium 协商；`http_version="v1"/"v2"/"v3"` 强制 |
 | HTTPS/TLS、证书校验 | `verify=False` 跳过，`verify="/path/ca.pem"` 指定 CA |
 | mTLS 客户端证书 | `cert=("c.pem", "k.pem")` 或单个合并 PEM；只在服务端要求时出示 |
-| 浏览器指纹 | `impersonate="chrome_155"`，73 个 profile（86–158） |
+| 浏览器指纹 | `impersonate="chrome_155"`，74 个 profile（86–159） |
 | 平台身份 | `platform="windows"/"macos"/"linux"`：UA 组、`sec-ch-ua-platform`、`sec-ch-ua-mobile` 同源 |
 | 会话与 Cookie | `session.cookies` 是 `RequestsCookieJar`，读写都生效 |
 | 代理 | `proxies`、单次 `proxy`、`proxy_chain`、`trust_env`/`NO_PROXY` |
@@ -151,7 +151,7 @@ Chromium 原生规则语法（`http=h:p`、`http=h:p;https=h:p`、逗号分隔�
 ```python
 Session(impersonate="chrome_155")     # 或 curl_cffi 的 "chrome155"
 Session(impersonate="")               # 不要 profile，裸传输
-Session()                             # 本构建支持的最新 profile（当前 chrome_158）
+Session()                             # 本构建支持的最新 profile（当前 chrome_159）
 Session(platform="windows")           # Linux 主机上发 Windows 的 UA 组与 client hints
 ```
 

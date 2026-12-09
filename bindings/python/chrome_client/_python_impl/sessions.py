@@ -2745,7 +2745,7 @@ class BaseSession(object):
         """Configures defaults shared by requests made through this session.
 
         ``impersonate`` selects a pinned Chromium profile; omitted, it selects
-        the newest one this build ships (``chrome_158`` today), and
+        the newest one this build ships (``chrome_159`` today), and
         ``impersonate=""`` keeps the bare transport. ``http_version`` can
         pin ``v1``, ``v2`` or ``v3``, and ``proxy``/``proxies`` select the route.
         ``verify`` accepts a boolean or CA bundle path; ``timeout`` accepts one

@@ -1,0 +1,111 @@
+{
+  "schema": "chrome_client.profile_samples.v1",
+  "profile_id": "chrome_159",
+  "protocol": "h1",
+  "target": "https://tls.peet.ws/api/all",
+  "version": "159.0.8154.59",
+  "samples": [
+    {
+      "index": 1,
+      "capturedAt": "2026-12-09T07:18:21.457Z",
+      "durationMs": 3718,
+      "status": 200,
+      "checks": {
+        "ja3Hash": "698790a0473913ab3aa7fda9e3cbe77c",
+        "ja4": "t13d1516h1_8daaf6152771_5b37b36a67c0",
+        "peetprintHash": "ef6ad80369e05eafc24ad4e83ac0e28d",
+        "httpVersion": "HTTP/1.1",
+        "sessionId": "8771ebbb24ce3bb8f3860474defec3bd5686c42d6c197a00d032980ea66b3e60",
+        "clientRandom": "d11a1459c38eedc35071d8f8078ca561aaf6902756d47b6c0a25ccb47890bd40",
+        "resumed": false,
+        "headerCount": 14,
+        "authHeaders": false
+      }
+    },
+    {
+      "index": 2,
+      "capturedAt": "2026-12-09T07:18:20.705Z",
+      "durationMs": 2967,
+      "status": 200,
+      "checks": {
+        "ja3Hash": "6ad0fc548ffa93d4514043e0817ec856",
+        "ja4": "t13d1516h1_8daaf6152771_5b37b36a67c0",
+        "peetprintHash": "ef6ad80369e05eafc24ad4e83ac0e28d",
+        "httpVersion": "HTTP/1.1",
+        "sessionId": "c4d2ddfe09eb5d35ca24c4053df5c16368a6de6db473fa92fad34a638e71165e",
+        "clientRandom": "12a88a9669367a5edfe400873a6b60ac85e7c161c9dfc18795a0652cc5162c23",
+        "resumed": false,
+        "headerCount": 14,
+        "authHeaders": false
+      }
+    },
+    {
+      "index": 3,
+      "capturedAt": "2026-12-09T07:18:21.457Z",
+      "durationMs": 3718,
+      "status": 200,
+      "checks": {
+        "ja3Hash": "b4327c1f294416f00b971541d5871088",
+        "ja4": "t13d1516h1_8daaf6152771_5b37b36a67c0",
+        "peetprintHash": "ef6ad80369e05eafc24ad4e83ac0e28d",
+        "httpVersion": "HTTP/1.1",
+        "sessionId": "839bf46d50190e1b13fa77b9f7ed432ba862a9a2c3edbfcc696bd30080fa88ac",
+        "clientRandom": "8991e14240b2fc98fb111363e5bdebce936e5226fc17923f871b578d83b05d9e",
+        "resumed": false,
+        "headerCount": 14,
+        "authHeaders": false
+      }
+    },
+    {
+      "index": 4,
+      "capturedAt": "2026-12-09T07:18:23.305Z",
+      "durationMs": 2270,
+      "status": 200,
+      "checks": {
+        "ja3Hash": "3944f33ab3201c8fb54c0b20549f633a",
+        "ja4": "t13d1516h1_8daaf6152771_5b37b36a67c0",
+        "peetprintHash": "ef6ad80369e05eafc24ad4e83ac0e28d",
+        "httpVersion": "HTTP/1.1",
+        "sessionId": "ee510862e38cf07679dd347c82379416f87e050dd4ff020243d432647e310e9a",
+        "clientRandom": "aa3a21ff26babbd03115789002090f07fe22645fb58cdb312268a725de5b5016",
+        "resumed": false,
+        "headerCount": 14,
+        "authHeaders": false
+      }
+    },
+    {
+      "index": 5,
+      "capturedAt": "2026-12-09T07:18:24.182Z",
+      "durationMs": 2260,
+      "status": 200,
+      "checks": {
+        "ja3Hash": "d8638e77439ff0db69f3b6b077654d66",
+        "ja4": "t13d1516h1_8daaf6152771_5b37b36a67c0",
+        "peetprintHash": "ef6ad80369e05eafc24ad4e83ac0e28d",
+        "httpVersion": "HTTP/1.1",
+        "sessionId": "72ea98f03527284bb61052d077b4fdb35bb94307c091eb1985febf02809878a6",
+        "clientRandom": "29d01970b442e486e59720ae3ecb87b8700a16cd5404aa772c8a82b7a775895b",
+        "resumed": false,
+        "headerCount": 14,
+        "authHeaders": false
+      }
+    },
+    {
+      "index": 6,
+      "capturedAt": "2026-12-09T07:18:24.183Z",
+      "durationMs": 2171,
+      "status": 200,
+      "checks": {
+        "ja3Hash": "cb8cd9255e731c29fe36e568074f3d1e",
+        "ja4": "t13d1516h1_8daaf6152771_5b37b36a67c0",
+        "peetprintHash": "ef6ad80369e05eafc24ad4e83ac0e28d",
+        "httpVersion": "HTTP/1.1",
+        "sessionId": "90270b7a39d750701906cbb07719106a0606ad082c2c81b0c161fa5c7df16c18",
+        "clientRandom": "bf2d5468bd1d9a27eb7cb6ed1025c81b9ff5d5363cd265a0f661e0df3890f415",
+        "resumed": false,
+        "headerCount": 14,
+        "authHeaders": false
+      }
+    }
+  ]
+}

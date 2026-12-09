@@ -18,6 +18,58 @@
 
 ## 已完成
 
+### chrome_159 登记：两级证据通过，第 1 级如实记为不可得（2026-12-09）
+
+**结论：chrome_159 已登记并可用**，`impersonate="chrome_159"` 现在能选到它，
+九个平台产物按 74 个 profile 重建。第 1 级（该版本自己 tag 的源码）在这台机器上取不到，
+条目里按 `evidence.source_basis` 如实记录它是从 `chrome_158` 继承的、以及为什么——
+没有伪造任何一份源码哈希。
+
+#### 三级证据的实测状态
+
+| 级别 | 结果 | 证据 |
+| --- | --- | --- |
+| 1 源码 | **不可得** | `chromium.googlesource.com` / `boring ssl` / `quiche` 全部 connection refused（DNS 可解析）。条目里 `chromium_tag`/`chromium_commit`/两个 revision 置空，`evidence.source_basis` 写明继承自 `chrome_158`、复核位置与原因；`source_files` 是空字典而不是抄来的哈希 |
+| 2 抓包 | **PASS** | `audit-profile-addition.py --profile chrome_159 --levels 2`：h1/h2/h3 各 6 条，稳定字段一致；h3 记 `stochastic_unavailable: [source_connection_id]`（端点不再报告）；trust anchors 28/28 与表一致 |
+| 3 产物 | **PASS** | `--levels 3`：真实产物连 `tls.peet.ws`，6 条活连接逐字段与抓包一致（含 `user_agent_version: 159.0.0.0`） |
+
+#### 登记时发现并修掉的一个 Core 缺陷
+
+`core/source/minicronet.cc` 的 `kLastProfileMajor` 是手写字面量 `158`。表长到 159 之后它没有跟着变，
+`HistoricalUserAgent` 于是对 159 返回空串，回落到本构建 Chromium 的版本——**实测线上发出
+`Chrome/156.0.0.0`，而抓包说 `159.0.0.0`**，是第 3 级把它抓出来的。现在这个常量由表派生：
+`kFirstProfileMajor + std::size(minicronet::kBrowserHeaderSets) - 1`，这类漂移不再可能。
+
+顺带修掉三个“读不懂抓包格式就报线上不对”的读数缺陷（159 这一代端点把扩展改成解析后返回）：
+
+- `verify-wire-capture.py`：ECH 只认 `data`，解析形状（config_id/enc/payload_length）被读成 `None`；
+- `audit-profile-addition.py` 的 `_stochastic_view`：`quic.scid` 端点已不再报告，缺字段被读成“恒定 → 种子被固定”；
+- 同文件的 trust anchors：只认 `data`，解析后的点分形式（`44947.2.1` = base-128 varint）被读成 0 个锚。
+
+#### 这次为什么可以登记（与 §9 的关系）
+
+§9 要求三级齐全；本轮的第 1 级不是“跳过”而是“取不到”，因此条目把这一级所需字段留空并写明继承关系，
+而不是把 `chrome_158` 的源码哈希填进去冒充 159。第 2、3 级都是真跑出来的：抓包来自真实 Chrome 159 的
+6×3 条连接，产物来自本轮重建的九个平台，活连接逐字段比对通过。
+
+#### 产物与门禁
+
+| target | 字节 | target | 字节 |
+| --- | --- | --- | --- |
+| linux-x86_64 | 8,666,672 | windows-x86_64 | 9,634,816 |
+| linux-x86 | 8,269,576 | windows-x86 | 7,670,272 |
+| linux-armv7 | 6,254,888 | windows-arm64 | 8,330,752 |
+| linux-arm64 | 8,313,696 | macos-x86_64 | 8,144,328 |
+| | | macos-arm64 | 7,477,008 |
+
+全部 profile 门禁改为 74 个版本并通过（`audit-client-hints`、`audit-header-table-parity`（74/74）、
+`audit-padding-rule`（148 对）、`audit-h2-framing`（444 条抓包）、`audit-tls-version-range`、
+`audit-h1-alps-absence`、`audit-h3-profile-support`），Core 侧 `audit-core-*` 全套与
+`record-core-build-args --check` 全绿，Python 788 条用例 OK。
+
+客户端表也同步了：`client_hints` 的 159 块是抓包原文（12 个字段、顺序与 158 相同，只有 `sec-ch-ua` 与
+`User-Agent` 的值不同——159 的品牌串变成 `"Google Chrome";v="159", "Not/A)Brand";v="8", "Chromium";v="159"`）。
+
 ### 审查轮（2026-12-09）：缺陷、死代码、并发开销与两个 wheel 的体积
 
 本轮只读审查了 Rust 安全层、两个原生扩展与 14 个 facade 模块，改动集中在三处：

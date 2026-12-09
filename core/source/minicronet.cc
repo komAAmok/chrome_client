@@ -212,7 +212,16 @@ std::string HistoricalUserAgent(const minicronet::ProfileContext& profile,
     }
   }
   constexpr int kFirstProfileMajor = 86;
-  constexpr int kLastProfileMajor = 158;
+  // Derived from the generated table, not restated: every profile in
+  // profiles/normalized_profiles.json emits exactly one header set, so the
+  // count IS the range. The literal that used to sit here still said 158 after
+  // the table had grown to 159, and nothing caught it: chrome_159 then fell
+  // through to this Chromium build's own version and sent Chrome/156.0.0.0
+  // where its capture says 159.0.0.0 (measured by
+  // tools/audit-profile-addition.py --levels 3, six connections).
+  constexpr int kLastProfileMajor =
+      kFirstProfileMajor +
+      static_cast<int>(std::size(minicronet::kBrowserHeaderSets)) - 1;
   // User-Agent Reduction: from this major Chrome sends <major>.0.0.0.
   constexpr int kReducedUserAgentFirstMajor = 105;
   static_assert(std::size(kFullVersions) ==

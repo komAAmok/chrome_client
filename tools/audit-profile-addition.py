@@ -281,6 +281,52 @@ def decode_trust_anchors(payload_hex):
     return ids
 
 
+def _varint_bytes(text):
+    """The bytes a dotted component names, base-128 big-endian varint.
+
+    The newer capture endpoint reports a trust anchor id as an OID-like dotted
+    string ("44947.2.1") instead of raw bytes. Each component is a base-128
+    varint: 44947 -> 82 df 13, so the example is 82df130201, the same five-byte
+    id the older endpoint put in the payload.
+    """
+    out = bytearray()
+    for part in text.split("."):
+        value = int(part)
+        groups = [value & 0x7F]
+        value >>= 7
+        while value:
+            groups.append(value & 0x7F)
+            value >>= 7
+        groups.reverse()
+        for index, group in enumerate(groups):
+            out.append(group | (0x80 if index < len(groups) - 1 else 0))
+    return bytes(out)
+
+
+def wire_trust_anchor_ids(extension):
+    """The trust_anchors ids a capture reports, in either reported shape.
+
+    The endpoint used to hand out the extension payload as hex: a u16 total
+    length followed by one-byte-length-prefixed ids. Newer captures report the
+    same thing parsed, as dotted base-128 varints, with no "data" key at all
+    (chrome_159: 28 ids that way in all six h2 records). Reading only "data"
+    made those captures look like zero anchors and failed the set comparison
+    against the table -- the reader not knowing a shape, reported as a capture
+    defect. A third shape is a hard error rather than an empty set.
+    """
+    payload = extension.get("data")
+    if payload:
+        return [identifier.hex() if isinstance(identifier, bytes) else identifier
+                for identifier in decode_trust_anchors(payload)]
+    dotted = extension.get("trust_anchors")
+    if dotted:
+        return [_varint_bytes(item).hex() for item in dotted]
+    raise SystemExit(
+        "trust_anchors (51764) is present but carries neither a data payload "
+        "nor the parsed list; teach wire_trust_anchor_ids this shape instead of "
+        "reading it as absent. Keys: " + str(sorted(extension)))
+
+
 def table_trust_anchors(entry):
     """The IDs the profile table stores for this release, in stored order."""
     encoded = (entry.get("tls") or {}).get("trust_anchor_ids_encoded")
@@ -426,7 +472,8 @@ def level_wire(major, entry=None):
                 if extension is None:
                     wire_sets.append(None)
                 else:
-                    wire_sets.append(frozenset(decode_trust_anchors(extension.get("data"))))
+                    wire_sets.append(
+                        frozenset(wire_trust_anchor_ids(extension)))
             present = [s for s in wire_sets if s is not None]
             table_ids = frozenset(table_trust_anchors(entry))
             if present:
@@ -535,13 +582,33 @@ def h3_settings(record):
     return None
 
 
+def _extension_ids(record):
+    """Sorted non-GREASE extension ids from a capture record.
+
+    The display name is the endpoint's spelling and changes between capture
+    epochs: extension 51764 is "Unknown extension 51764" in the 158 set and
+    "trust_anchors (51764)" in the 159 one. Comparing names reported a
+    difference where the wire had none, which is why level 3 failed on 158 as
+    well. The id is what the ClientHello actually carries.
+    """
+    ids = []
+    for extension in (record.get("tls") or {}).get("extensions") or []:
+        name = extension.get("name")
+        if is_grease(name):
+            continue
+        identifier = pc.extension_id(name or "")
+        if identifier is not None:
+            ids.append(identifier)
+    return sorted(ids)
+
+
 def _stable_view(record, protocol):
     if protocol == "h3":
         tls = record.get("tls") or {}
         quic = record.get("quic") or {}
         return {
             "ciphers": tls.get("cipher_suites"),
-            "extensions": sorted(n for n in (e.get("name") for e in (tls.get("extensions") or [])) if not is_grease(n)),
+            "extensions": _extension_ids(record),
             "selected_version": tls.get("selected_version"),
             "quic_version": quic.get("version"),
             "transport_parameters": quic.get("transport_parameters"),
@@ -558,7 +625,7 @@ def _stable_view(record, protocol):
     tls = record.get("tls") or {}
     return {
         "ciphers": degrease(tls.get("ciphers")),
-        "extensions": sorted(n for n in (e.get("name") for e in (tls.get("extensions") or [])) if not is_grease(n)),
+        "extensions": _extension_ids(record),
         "supported_versions": degrease(pc.supported_versions(record)),
         "http2_settings": _http2_settings(record),
         "user_agent_version": pc.user_agent_chrome_version(record),

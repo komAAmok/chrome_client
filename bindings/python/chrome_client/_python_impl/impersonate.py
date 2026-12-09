@@ -1,7 +1,7 @@
 """Impersonation and protocol selection.
 
 The Core registers one profile per pinned Chromium major (``chrome_86`` through
-``chrome_158``).  Everything about the TLS ClientHello, the HTTP/2 SETTINGS and
+``chrome_159``).  Everything about the TLS ClientHello, the HTTP/2 SETTINGS and
 priority frames, and the HTTP/3 transport parameters lives inside that profile;
 there is no knob to bend one profile into another.
 
@@ -40,7 +40,7 @@ from .exceptions import ImpersonateError, UnsupportedFeature
 #: must not offer a name the engine will reject, and must not hide one it can
 #: serve. Raising it needs a rebuilt Core, which is why it moves with the
 #: artifact rather than with the capture set.
-LATEST_CHROME = 158
+LATEST_CHROME = 159
 OLDEST_CHROME = 86
 
 

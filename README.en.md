@@ -6,7 +6,7 @@
 
 **An HTTP/HTTPS/WebSocket client built by compiling Chromium's network stack into a library.** The fingerprint is not imitated, it is that Chrome release itself: the TLS ClientHello, the HTTP/2 SETTINGS, the QUIC transport parameters and the request-header order are all emitted by Chromium.
 
-- **73 Chrome profiles (86–158)**: `impersonate="chrome_155"` gives you that release's behaviour.
+- **74 Chrome profiles (86–159)**: `impersonate="chrome_155"` gives you that release's behaviour.
 - **Two APIs, one engine**: the `requests` shape (`Session`/`Response`/the exception hierarchy) plus the `curl_cffi` shape (`impersonate`/`http_version`/`AsyncSession`/WebSocket).
 - **Sync and asyncio are both first-class**: blocking calls release the GIL and drop straight into a thread pool; the asyncio path allocates no request thread pool.
 - **Failures are visible**: an option Chromium cannot honour raises `UnsupportedFeature` or `TypeError` instead of degrading silently.
@@ -41,7 +41,7 @@ The Core artifacts ship inside the wheel (nine targets, ABI is v18); the extensi
 | HTTP/1.1, HTTP/2, HTTP/3/QUIC | negotiated by Chromium; force one with `http_version="v1"/"v2"/"v3"` |
 | HTTPS/TLS, certificate checks | `verify=False` to skip, `verify="/path/ca.pem"` for a private CA |
 | mTLS client certificates | `cert=("c.pem", "k.pem")` or one combined PEM; presented only when the server asks |
-| Browser fingerprint | `impersonate="chrome_155"`, 73 profiles (86–158) |
+| Browser fingerprint | `impersonate="chrome_155"`, 74 profiles (86–159) |
 | Platform identity | `platform="windows"/"macos"/"linux"`: UA group, `sec-ch-ua-platform` and `sec-ch-ua-mobile` stay consistent |
 | Session and cookies | `session.cookies` is a `RequestsCookieJar`; reads and writes both take effect |
 | Proxies | `proxies`, per-call `proxy`, `proxy_chain`, `trust_env`/`NO_PROXY` |
@@ -156,7 +156,7 @@ least the pool size or every request rebuilds its context.
 ```python
 Session(impersonate="chrome_155")     # or the curl_cffi spelling "chrome155"
 Session(impersonate="")               # no profile, bare transport
-Session()                             # the newest profile this build has (chrome_158 today)
+Session()                             # the newest profile this build has (chrome_159 today)
 Session(platform="windows")           # Windows UA group and client hints from a Linux host
 ```
 
