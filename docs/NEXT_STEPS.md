@@ -893,7 +893,7 @@ ECH 只暴露状态（第 2.5 节）：桌面端 Chromium 的 `EchMode` 恒为 `
 
 **仍然开放的一项**：`mn_request_read_into`（ABI 18）。原判断是「大 body 的差距在整段 copy，
 所以它比读缓冲更重要」——本轮的实测**推翻了那个排序**（投递次数就是主要成本），但它本身仍然成立：
-非流式路径把 body 复制进 Rust `Vec`、`PyResponse.content` 再 clone 一次给 Python（`docs/ABI.md:400-404`）。
+非流式路径把 body 复制进 Rust `Vec`，再由 pyo3 把它变成一个 `bytes` 对象交给 Python（`docs/ABI.md` 的「为什么最终不做」一节）。这条账原本记在 `PyResponse.content` 的 getter 上，本轮实测那个 getter 恒为 `b""` 并已删除，所以只剩这一处复制。
 下一轮做它时不需要再论证收益，只需要论证 ABI 形状。
 
 ## 提案：两项性能 ABI 改动（合并首包等待 / 批量唤醒投递）
@@ -1530,3 +1530,117 @@ Chromium 侧 0.564 ms 不可改（改它就是换实现），我们的 0.347 ms 
 1. **真机运行**：macOS / Windows / ARM64 三个平台没有可运行的目标机，README 的 ✓ 只覆盖构建与审计，不覆盖一次真实请求。
 2. **`review-before-tag.py` 归档**：`concurrency` 与 `leaks` 两组依赖本机跑，结果要写进 `docs/review-<version>/`。
 3. **profile 证据链的网络级**：`audit-profile-addition.py --levels 1` 与 `audit-v9-profile-fields.py --evidence-dir` 需要网络与 19 MiB 抓包，本机未跑。
+
+## 待办：chrome_159 —— 抓包已入库，三级证据缺两级（2026-12-09）
+
+**结论先说：chrome_159 没有被写进 `normalized_profiles.json`、生成表或 README 的支持列表，
+也没有任何产物按 159 重建。** 按 AGENTS §9，缺任一级证据这个版本就不存在；这里的实际情况是
+三级里只有第 2 级能在这台机器上做，而它只过了 h1/h2。
+
+### 已具备的证据
+
+`<参考抓包目录>/` 下是三份抓包（`tls-results.json` h2、`tls-results-h1.json` h1、
+`tls-results-h3.json` h3），每份 6 个样本，`status` 为 `collected: 6, total: 6, complete: true,
+distinctSessions: 6, freshSessions: true`，版本 `159.0.8154.59`。
+
+导入命令（**必须带 `--keep-old`**）：
+
+```bash
+python3 tools/import-reference-captures.py --reference "<参考抓包目录>" \
+  --majors 159 --keep-old
+```
+
+不带 `--keep-old` 时它会 "removed 73 superseded directories"：实测删掉 652 个受版本控制的
+文件，只能 `git checkout -- profiles/` 恢复。`--majors` 限定的是"这一轮要求哪些版本存在"，
+不是"只保留这些版本"。
+
+### 第 2 级（线上抓包）：h1 / h2 / h3 全过
+
+第一次导入的 h3 抓包没过，重抓之后过了。用项目自己的 gate 跑
+（`level_wire(159, None)`，`entry=None` 时跳过需要登记项的 trust anchor 比对）：
+
+```text
+status: PASS   failures: []
+h1  captures 6  stochastic_unavailable []
+h2  captures 6  stochastic_unavailable []
+h3  captures 6  stochastic_unavailable [source_connection_id]
+```
+
+第一次那批 h3 的两处问题（留档，说明重抓不是多余的）：
+
+1. **六条里第 3 条（index 2）不一样。** 它的 `h3_text` 是
+   `1:65536;6:262144;7:100;51:1;GREASE|GREASE|m,a,s,p`，另外五条是
+   `…|GREASE|984832|m,a,s,p`——同一个值 `984832` 五条有、一条没有，`h3_hash` 因此是
+   `ba909fc3dc41` ×5 与 `ef273fff11bc` ×1。重抓的六条全是 `ba909fc3dc41`，`h3_text` 逐字符相同。
+2. **`quic.scid` 在两批里都不存在**（chrome_158 的六条都有）。这不是抓包缺陷：端点**停止报告**
+   源连接 ID 了——新文件里 `"scid"` 出现 0 次，`profiles/chrome_158/h3/captures.json` 里出现 12 次，
+   新的 h3 响应把 `quic` 收窄成 `dcid`/`dcid_length`/`version`/`transport_parameters`/
+   `initial_packets`。处理方式见下面第 2 条工具修复。
+
+顺带一条不是缺陷的差异：159 的 `h3_text` 相对 158 多了 `|GREASE|984832|` 这一段，那是端点
+把 HTTP/3 的设置项也报出来的格式变化，不是 Chrome 的线上差异。
+
+### 第 1 级与第 3 级：这台机器没有网
+
+实测（都是 `curl`，DNS 能解析，TLS 全部被拒）：
+
+| 目标 | 结果 |
+| --- | --- |
+| `chromium.googlesource.com` / `boring ssl.googlesource.com` / `quiche.googlesource.com` | connection refused |
+| `github.com` / `raw.githubusercontent.com` / `cdn.jsdelivr.net` | connection refused |
+| `tls.peet.ws` / `quic.tools.scrapfly.io`（第 3 级要连的端点） | 不可达 |
+| `mirrors.tuna.tsinghua.edu.cn`（apt 源）、`gitee.com` | 200 |
+
+第 1 级要求"该大版本自己 tag 的官方源码"，`docs/BUILD.md` 与 §9 都写明不得用本地 Chromium
+检出代替；本机检出只有一个 commit、且是 Chrome 156，更不可能冒充 159。镜像站能下载到的东西
+无法证明与官方 tag 同字节，按 §9 属于"取不到就是没通过"。
+
+### 网络恢复后按这个顺序做完
+
+```bash
+# 1. 第 1 级：官方 tag 的九个文件 + DEPS 里的 BoringSSL/QUICHE revision
+python3 tools/collect-profile-evidence.py --version 159.0.8154.59 \
+  --out docs/profile-evidence-chrome-159.json --sources-out /tmp/src159
+python3 tools/audit-profile-addition.py --profile chrome_159 --levels 1
+
+# 2. 第 2 级：先补 h3（重抓六条，要求 scid 存在且六条的 h3_text 一致）
+python3 tools/import-reference-captures.py --reference <新的159目录> --majors 159 --keep-old
+
+# 3. 登记 + 重新生成两张表 + 重建九个产物
+tools/build-profile-entry.py --profile chrome_159 --template chrome_158 ...  # 见该脚本 --help
+python3 tools/generate-profile-table.py && python3 tools/generate-client-hints.py
+for t in linux-x86_64 linux-x86 linux-armv7 linux-arm64 windows-x86_64 windows-x86 windows-arm64 macos-x86_64 macos-arm64; do
+  tools/build-core-$t.sh; done
+python3 tools/install-core-binaries.py && python3 tools/audit-core-size-ceilings.py
+
+# 4. 第 3 级：真实产物连真实端点
+python3 tools/audit-profile-addition.py --profile chrome_159 --levels 3
+```
+
+`generate-profile-table.py` 的 `LAST_PROFILE_MAJOR = 158` 与 `impersonate.py` 的
+`LATEST_CHROME = 158` 都要在登记时改成 159（后者在 `tools/audit-layer-ownership.py` 的 KNOWN
+里登记，改值不影响门禁）。
+
+### 顺带修掉的两个工具缺陷（与 159 是否上线无关）
+
+两条是同一类错误：**读数的人不认识格式，却把结论报成「线上不随机」**。
+
+1. `tools/verify-wire-capture.py` 原来只从 ECH 扩展的 `data` 字段取载荷。159 这一代端点改成返回
+   **解析后的**结构（`type`/`kdf`/`aead`/`config_id`/`enc`/`payload_length`，没有 `data`），于是六条
+   各不相同的载荷被读成同一个 `None`，报告 `ech_digest: 1 distinct NEED >= 3`。现在两种形状都认
+   （`data` 原样用；解析形状按 `config_id|enc|payload_length` 规范化），第三种形状 `SystemExit`
+   而不是静默 `None`。实测 `chrome_158` 与 `chrome_159` 的 h2 都是 `ech_digest: 6 unique`、
+   `wire_verified: True`。
+2. `tools/audit-profile-addition.py` 的 `_stochastic_view` 把 `quic.scid` 读成 `None`，于是「端点不再
+   报告这个字段」被报成「`source_connection_id` 恒定 → RNG 被固定」。现在只在记录**确实带**
+   `scid` 时才把它纳入判定，缺的字段写进 `facts[...].stochastic_unavailable`；同时加了覆盖下限：
+   `client_random` / `session_id` / `destination_connection_id` 里至少两个必须存在，否则直接失败——
+   不然「端点什么都不报」也能过。负向验证：伪造六条 `scid` 恒定的记录，`source_connection_id` 仍被判红；
+   只给 `client_random` 时覆盖数 = 1，触发下限。
+
+### 这批抓包当前的存放位置
+
+`profiles/chrome_159/` 已经移到 `<暂存目录>/chrome_159`：五条按目录发现 profile 的
+门禁（`audit-client-hints`、`audit-padding-rule`、`audit-h2-framing`、`audit-tls-version-range`、
+`audit-h1-alps-absence`）在"磁盘上有 159、表里没有"时会直接红，这是它们该做的。证据本身没有丢，
+一条导入命令即可复现。

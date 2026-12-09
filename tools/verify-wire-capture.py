@@ -87,6 +87,45 @@ def extension(record, wanted):
     return {}
 
 
+def ech_payload(record):
+    """The ECH GREASE extension payload, in either shape the endpoint reports.
+
+    The capture endpoint has returned extension 65037 two ways: as the raw
+    payload hex in a ``data`` field (every set imported up to chrome_158), and
+    — from the 159-era endpoint — as the *parsed* handshake fields
+    (``type``/``kdf``/``aead``/``config_id``/``enc``/``payload_length``) with no
+    ``data`` at all.
+
+    Reading only ``data`` made the second shape None on every connection, and
+    the stochastic check then reported "ech_digest: 1 distinct" — failing a
+    valid capture set as if its RNG were seeded, and blaming the wire for a
+    reader that did not know the format. Measured on the chrome_159 set: six
+    connections whose ``enc`` values are all different (17db…, d8f6…, ff31…,
+    89d5…, ef55…, d11f…) were reported as one.
+
+    A third shape is a hard error rather than a silent None, because "the
+    extension is absent" and "this reader does not understand it" must not
+    look alike.
+    """
+    item = extension(record, 65037)
+    if not item:
+        return None
+    raw = item.get("data")
+    if raw:
+        return raw
+    if all(key in item for key in ("config_id", "enc", "payload_length")):
+        # Canonical re-encoding of the parsed form. Only two properties are
+        # compared downstream -- present/absent, and whether six connections
+        # differ -- so the fields that make a GREASE payload unique are enough.
+        return "|".join(str(item.get(key)) for key in
+                        ("config_id", "enc", "payload_length"))
+    raise SystemExit(
+        "tls extension 65037 is present but carries neither a data payload "
+        "nor the parsed fields (config_id/enc/payload_length): cannot tell "
+        "whether the six connections agree. Teach describe() this endpoint's "
+        "shape instead of reading it as absent. Keys: " + str(sorted(item)))
+
+
 def describe(record):
     tls = record["tls"]
     ids = [extension_id(e["name"]) for e in tls["extensions"]]
@@ -105,7 +144,7 @@ def describe(record):
         # None, not a digest of None: "this release does not send the
         # extension" and "this release sent a fixed payload" must not hash to
         # the same value, or a release without ECH looks seeded.
-        "ech_digest": (digest(extension(record, 65037).get("data"))
+        "ech_digest": (digest(ech_payload(record))
                        if extension(record, 65037) else None),
         "trust_anchors_payload": extension(record, 51764).get("data"),
         "http2_fingerprint": record.get("http2", {}).get("akamai_fingerprint"),

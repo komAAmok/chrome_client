@@ -379,6 +379,15 @@ def level_wire(major, entry=None):
         #     is not constant -- a fixed GREASE would be the seeded case.
         UNIQUE_REQUIRED = {"client_random", "session_id",
                            "destination_connection_id", "source_connection_id"}
+        # What this protocol could report at all, so "unavailable" names only
+        # fields this endpoint was ever asked for. h1/h2 have no QUIC connection
+        # ids and h3 has no TLS session id.
+        EXPECTED = {
+            "h3": {"client_random", "destination_connection_id",
+                   "source_connection_id"},
+            "h1": {"client_random", "session_id"},
+            "h2": {"client_random", "session_id"},
+        }[protocol]
         fixed = []
         for name, values in stochastic.items():
             if name in UNIQUE_REQUIRED:
@@ -386,6 +395,19 @@ def level_wire(major, entry=None):
                     fixed.append(name)
             elif len(values) < 2:
                 fixed.append(name + " (constant)")
+        # A field the endpoint stopped reporting must not be silently dropped
+        # from the evidence, and dropping them all must not pass: the
+        # distinctness of these fields is what distinguishes a live client from
+        # a seeded one, so at least two of them have to be present.
+        present = [name for name in UNIQUE_REQUIRED
+                   if name in stochastic and name in EXPECTED]
+        unavailable = sorted(EXPECTED - set(present))
+        if len(present) < 2:
+            failures.append(
+                f"{protocol}: {len(present)} of the fields whose distinctness "
+                f"proves a live RNG are present in this capture ({present}); "
+                f"the set cannot tell a seeded client from an endpoint that "
+                f"stopped reporting them")
         if fixed:
             failures.append(
                 f"{protocol}: stochastic fields do not vary as they must, which "
@@ -451,6 +473,7 @@ def level_wire(major, entry=None):
 
         facts[protocol] = {
             "captures": len(records),
+            "stochastic_unavailable": unavailable,
             "status": "CAPTURED",
             "stable_fields": sorted(stable),
             "stochastic_fields": sorted(stochastic),
@@ -546,11 +569,23 @@ def _stochastic_view(record, protocol):
     if protocol == "h3":
         tls = record.get("tls") or {}
         quic = record.get("quic") or {}
-        return {
+        view = {
             "client_random": tls.get("random"),
             "destination_connection_id": quic.get("dcid"),
-            "source_connection_id": quic.get("scid"),
         }
+        # The capture endpoint stopped reporting the connection ids the same
+        # way: chrome_158's six h3 records carry quic.scid and quic.scid_length,
+        # the 159-era endpoint carries only dcid/dcid_length (measured: the
+        # string "scid" appears 12 times in profiles/chrome_158/h3/captures.json
+        # and zero times in the 159 set). Reading the missing key as None made
+        # every such capture look like a seeded RNG -- "source_connection_id
+        # (constant)" -- which is an accusation about the wire for a field the
+        # report never contained. It is asserted only when the record has it;
+        # level_wire names it under stochastic_unavailable so the lost coverage
+        # is visible rather than silent.
+        if "scid" in quic:
+            view["source_connection_id"] = quic.get("scid")
+        return view
     tls = record.get("tls") or {}
     return {
         "client_random": tls.get("client_random"),
