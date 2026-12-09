@@ -401,16 +401,19 @@ fn websocket_event(event: WebSocketEvent) -> PyWebSocketEvent {
             final_fragment,
             data,
         } => {
-            // A continuation frame is reported as the type of the message it
-            // continues, which the Core has already resolved: it maps a
-            // continuation onto TEXT or BINARY before calling the ABI
-            // (net/websockets/websocket_channel.cc:837-843). Labelling it
-            // "binary" because the enum value is CONTINUATION was a bug here,
-            // not a Core decision -- measured, the tail of a text message came
-            // back tagged "binary".
+            // The Core resolves a continuation onto the message it continues
+            // (core/source/websocket.cc, OnMessage): Chromium rewrites the
+            // opcode only for the first frame of a fragmented message
+            // (net/websockets/websocket_channel.cc:834-841), so every later
+            // frame would otherwise arrive as CONTINUATION and each binding
+            // would have to guess. Guessing is what shipped: this crate called
+            // the tail of a text message "binary" and the cp36 crate called the
+            // tail of a binary message "text". The Continuation arm is now
+            // unreachable for traffic from this Core and exists only because
+            // the ABI enum still holds the value.
             let kind = match message_type {
-                MessageType::Text | MessageType::Continuation => "text",
                 MessageType::Binary => "binary",
+                MessageType::Text | MessageType::Continuation => "text",
             };
             (kind.into(), data, None, None, final_fragment)
         }

@@ -187,7 +187,8 @@ class WebSocket(object):
 
     def __init__(self, socket=None, url=None, session=None, impersonate=None,
                  proxy=None, proxies=None, verify=None, origin="", headers=None,
-                 timeout=None, protocols=None, await_open=False):
+                 timeout=None, protocols=None, await_open=False,
+                 max_send_queue_bytes=None, close_timeout=None):
         self._socket = None
         self._owned_session = None
         self._opened = False
@@ -209,6 +210,11 @@ class WebSocket(object):
             "headers": headers,
             "timeout": timeout,
             "protocols": protocols,
+            # ABI 18. Kept in the defaults dict, not as direct arguments to
+            # connect(): the two-step spelling re-runs connect() with overrides,
+            # and a value passed to the constructor has to survive that call.
+            "max_send_queue_bytes": max_send_queue_bytes,
+            "close_timeout": close_timeout,
         }
         if socket is not None:
             self._socket = socket
@@ -241,6 +247,11 @@ class WebSocket(object):
         headers = options.pop("headers", None)
         timeout = options.pop("timeout", None)
         protocols = options.pop("protocols", None)
+        # ABI 18. Popped here like the rest so an unknown keyword still raises
+        # the TypeError below; without these two the constructor spelling simply
+        # could not use the send bound at all.
+        max_send_queue_bytes = options.pop("max_send_queue_bytes", None)
+        close_timeout = options.pop("close_timeout", None)
         if options:
             raise TypeError("unexpected WebSocket.connect() options: %s"
                             % ", ".join(sorted(options)))
@@ -250,7 +261,9 @@ class WebSocket(object):
                                     proxies=proxies, verify=verify)
         try:
             inner = session.websocket(url, origin, headers, timeout, proxy,
-                                      proxies, impersonate, protocols, verify)
+                                      proxies, impersonate, protocols, verify,
+                                      max_send_queue_bytes=max_send_queue_bytes,
+                                      close_timeout=close_timeout)
         except BaseException:
             if owned:
                 session.close()
@@ -647,7 +660,8 @@ class AsyncWebSocket(object):
                 proxies=None, verify=None, origin="", headers=None,
                 timeout=None, protocols=None,
                 max_queue_events=MAX_QUEUED_EVENTS,
-                max_queue_bytes=MAX_QUEUED_BYTES):
+                max_queue_bytes=MAX_QUEUED_BYTES,
+                max_send_queue_bytes=None, close_timeout=None):
         """Creates a lazy connector for ``url``.
 
         Both spellings work::
@@ -661,7 +675,8 @@ class AsyncWebSocket(object):
         return AsyncWebSocketConnector(
             lambda: cls._connect(url, session, impersonate, proxy, proxies,
                                  verify, origin, headers, timeout, protocols,
-                                 max_queue_events, max_queue_bytes))
+                                 max_queue_events, max_queue_bytes,
+                                 max_send_queue_bytes, close_timeout))
 
     @classmethod
     async def _from_session(cls, session, url, origin="", headers=None,

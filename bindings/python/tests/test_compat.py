@@ -2225,9 +2225,11 @@ class WebSocketTests(unittest.TestCase):
     def test_fragment_reports_the_message_type_not_the_continuation(self):
         """A continuation frame carries the type of the message it continues.
 
-        The Core resolves this before the ABI (websocket_channel.cc:837-843
-        maps a continuation onto TEXT/BINARY), so labelling the tail "binary"
-        was a defect in this layer, not a Core decision.
+        Chromium rewrites the opcode only for the FIRST frame of a fragmented
+        message (websocket_channel.cc:834-841); later frames reach the ABI as
+        CONTINUATION. The Core therefore resolves a continuation onto the
+        message it continues, and this layer must not guess: it labelled text
+        tails "text" while the cp36 extension labelled the same frame "binary".
         """
         server = WebSocketServer(frames=[
             (0x1, b"Hel", False),
@@ -2243,6 +2245,29 @@ class WebSocketTests(unittest.TestCase):
                 socket_.terminate()
         self.assertEqual((first, second), (b"Hel", b"lo"))
         self.assertEqual((kind_first, kind_second), ("text", "text"))
+
+    def test_binary_fragments_report_binary_on_both_frames(self):
+        """The same rule for the other direction.
+
+        This is the arm that used to be unreachable: CONTINUATION was mapped to
+        "text" here, so the tail of a binary message came back labelled text.
+        recv() hid it because it keys on the first frame's type; recv_fragment()
+        is where a caller sees the per-frame label.
+        """
+        server = WebSocketServer(frames=[
+            (0x2, b"\x00\xff", False),
+            (0x0, b"\x01\x02", True),
+        ])
+        self.addCleanup(server.close)
+        with chrome_client.Session() as session:
+            socket_ = session.websocket(server.url)
+            try:
+                first, kind_first = socket_.recv_fragment(timeout=5)
+                second, kind_second = socket_.recv_fragment(timeout=5)
+            finally:
+                socket_.terminate()
+        self.assertEqual((first, second), (b"\x00\xff", b"\x01\x02"))
+        self.assertEqual((kind_first, kind_second), ("binary", "binary"))
 
     def test_async_fragmented_message_is_reassembled(self):
         """The async path shares the contract: one message in, one out."""
@@ -2272,6 +2297,55 @@ class WebSocketTests(unittest.TestCase):
                 self.assertEqual(socket_.recv(timeout=5), b"\x00\xff\x01\x02")
             finally:
                 socket_.terminate()
+
+    def test_websocket_constructor_accepts_the_send_bound(self):
+        """The public WebSocket class must expose the ABI 18 options.
+
+        Session.websocket() gained them, but the constructor spelling went
+        through a separate **kwargs path that popped only the old option names,
+        so WebSocket(url=..., max_send_queue_bytes=...) raised TypeError and the
+        bound was unreachable from this class.
+        """
+        server = WebSocketServer(stall=True)
+        self.addCleanup(server.close)
+        chunk = b"z" * (64 * 1024)
+        socket_ = chrome_client.WebSocket(url=server.url,
+                                          max_send_queue_bytes=1024 * 1024)
+        self.addCleanup(socket_.terminate)
+        rejected = 0
+        for _ in range(400):
+            try:
+                socket_.send_bytes(chunk)
+            except chrome_client.WebSocketBackpressure:
+                rejected += 1
+        self.assertGreater(rejected, 0,
+                           "the constructor did not pass the bound through")
+
+    def test_async_websocket_connect_accepts_the_send_bound(self):
+        """AsyncWebSocket.connect() has the same gap as the constructor."""
+        server = WebSocketServer(stall=True)
+        self.addCleanup(server.close)
+        chunk = b"z" * (64 * 1024)
+
+        async def run():
+            socket_ = await chrome_client.AsyncWebSocket.connect(
+                server.url, max_send_queue_bytes=1024 * 1024)
+            rejected = 0
+            try:
+                for _ in range(400):
+                    try:
+                        await socket_.send_bytes(chunk)
+                    except chrome_client.WebSocketBackpressure:
+                        rejected += 1
+            finally:
+                try:
+                    await socket_.close()
+                except chrome_client.RequestException:
+                    pass
+            return rejected
+
+        self.assertGreater(self.run_async(run()), 0,
+                           "connect() did not pass the bound through")
 
     def test_websocket_url_does_not_leak_a_session(self):
         """``WebSocket(url=...)`` owns a Session, so it must release it."""

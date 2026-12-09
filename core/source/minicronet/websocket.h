@@ -88,13 +88,23 @@ class WebSocket final : public base::RefCountedThreadSafe<WebSocket> {
   std::atomic_bool closing_{false};
   std::atomic_bool terminal_{false};
   std::atomic_uint32_t pending_data_{0};
+  // Which kind of message the frame stream is currently inside. Chromium only
+  // rewrites a continuation onto TEXT/BINARY for the FIRST frame of a
+  // fragmented message (net/websockets/websocket_channel.cc:834-841); every
+  // later frame reaches the ABI as CONTINUATION. Resolving it here is what
+  // keeps each binding from having to remember, which is where the two
+  // shipped extensions disagreed: the modern one called a tail "text" and the
+  // 3.6 one called it "binary". Network thread only.
+  mn_websocket_message_type_t current_message_type_ =
+      MN_WEBSOCKET_MESSAGE_BINARY;
   // ABI 18 send queue accounting. bytes_sent_to_core_ counts every byte
   // accepted by Send(); bytes_written_ counts what Chromium reports as written.
   // The queue depth is the difference, and it is derived rather than tracked so
   // no callback has to know whether it fired "for the last batch" or "for a
-  // batch": OnSendDataFrameDone fires once per completed write, not once when
-  // the queue reaches empty (net/websockets/websocket_channel.cc:583-598), so a
-  // counter that reset there lost the frames still queued behind it.
+  // batch": OnSendDataFrameDone fires on the write that completes with nothing
+  // queued behind it, not once per completed write
+  // (net/websockets/websocket_channel.cc:589-598), so a counter that reset
+  // there lost the frames accepted after that point.
   //
   // Both are atomic: accepted is touched on the calling thread, written on the
   // network thread. max_send_queue_bytes_ is 0 when unbounded, which keeps the

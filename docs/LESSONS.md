@@ -3345,3 +3345,96 @@ profile 的 UA 版本冲突会被 Core 拒绝（`ProfileConflict`），所以显
 `test_per_call_impersonate` 把「裸会话」改用 `impersonate=""`，保留 per-call 覆盖的
 原意；`test_compat` 新增自定义 UA 不触发 `ProfileConflict`。README 里两处「裸
 `chrome` 解析到最新」的旧说法一并改正——运行时从来是拒绝的，测试也一直这么断言。
+
+
+## 101. 比了名字没比形状：两个 wheel 装的是一份 facade，返回的元组却不一样长
+
+**现象**：ABI 18 给 `PyWebSocketEvent` 末尾追加了帧的 FIN 位（4 → 5 元组），只改了
+`bindings/python/src/lib.rs`。facade 里 `kind, data, code, error, _final = event` 一行
+没动，于是 `chrome_client_native36`（cp36 wheel 里的那个扩展）在每个 WebSocket 事件上
+抛 `ValueError: not enough values to unpack`。同一个提交还让 facade 无条件把
+`max_send_queue_bytes` / `close_timeout` 传给 `PyEngine.websocket`，而 cp36 crate 的
+签名里没有这两个参数，所以那个 wheel 上的**每一次** WebSocket 调用都是 `TypeError`，
+连不设上限的默认用法也一样。`tools/audit-binding-surface.py` 当时是绿的。
+
+**根因**：那个门禁比的是**名字**——`PyEngine` 的方法名、`#[pyo3(get)]` 的属性名、
+模块级函数名。名字一个都没变，变的是它的**形状**：元组从 4 个元素变成 5 个，方法多了
+两个关键字参数。名字和形状是两种承诺，只查一种就等于把另一种交给运气。这和 #90 是
+同一个包、两个扩展的老问题，但 #90 那次变的是名字，所以被门禁接住了；这次变的是形状，
+门禁看不见。
+
+**规则**：判断"两边一样"时，要问清楚比的是哪一维。一个 pyclass 的名字、一个元组的
+**arity**、一个函数的**参数名序列**，是三个独立的事实，缺一个就是一条没被守住的缝。
+反过来说，元组只能追加在末尾、参数只能追加在后面，因为 facade 是按位置解包的——
+这条约束现在写在 `bindings/python/src/lib.rs` 的类型别名注释里。
+
+**门禁**：`audit-binding-surface.py` 新增两项比较：两个 crate 里同名 `type X = (..)`
+别名的 arity（当前 6 个共享别名），以及同名 `PyEngine` 方法的参数名序列（跳过 pyo3
+注入的 `py`、剥掉参数表里的注释）。变异测试两条：把 `PyWebSocketEvent` 改回 4 元组
+→ `tuple PyWebSocketEvent differs -- modern has 5 element(s), legacy has 4`；删掉 cp36
+`websocket()` 的两个新参数 → `PyEngine.websocket parameters differ`。
+另外 `audit-python36-artifact.py` 加了一条真实 WebSocket：HTTP 那条路径看不见这两个
+缺陷中的任何一个。
+
+## 102. 引用源码只引了一半，于是两个绑定猜出了相反答案
+
+**现象**：同一个 continuation 帧，现代扩展标成 `"text"`，cp36 扩展标成 `"binary"`。
+两条注释都声称自己有依据，其中一条还写了行号。
+
+**根因**：`net/websockets/websocket_channel.cc` 确实会把 continuation 改写成
+TEXT/BINARY，但**只在`!initial_frame_forwarded_` 时**，也就是分帧消息的首帧
+（834-841 行）。后续每一帧都以 `kOpCodeContinuation` 送到 `OnDataFrame`。引用了这段
+源码却漏掉那个条件，于是"Core 已经解析好了"这句话只对首帧成立；两个绑定各自按枚举值
+补了一个猜测，猜的方向正好相反。原先那条测试的 docstring 里写的也是这个错误前提——
+测试是绿的，因为绿是由另一层的猜测提供的。
+
+**规则**：引用源码要连它的**守卫条件**一起引。一条 `if` 里的行为不是行为的一部分，
+它**就是**那个行为。跨语言要一致的解析结论必须落在 Core：按 §1.1 的主判据问一遍，
+"continuation 属于哪条消息"换成 Go 也要重写一遍，且答案需要回源码才能确定，所以它属于
+Core，不属于任何一个绑定。
+
+**门禁**：`WebSocket::OnMessage` 记住当前消息的类型，continuation 直接用它的类型
+（`core/source/websocket.cc`）；ABI 头文件写明 `MN_WEBSOCKET_MESSAGE_CONTINUATION`
+不会出现在回调的 `type` 上。测试 `test_binary_fragments_report_binary_on_both_frames`
+断言二进制分帧的两帧都报 `binary`——这条在修复前是红的（尾帧报 `text`），撤掉 Core
+里的解析会再红一次。
+
+## 103. 「修一个没人能观察到的竞态」也是一种虚构
+
+**现象**：审查时注意到 `Send()` 在调用线程上记账、`SendOnNetworkThread` 可能在帧被写出
+之前早退，于是加了一个 `ReturnSendBytes()` 把字节退回去，还在注释里写了它的后果：
+"否则队列欠账越积越多，socket 会永远报 BACKPRESSURE"。
+
+**根因**：那句话不成立。早退的四个条件（`!opened_` / `closing_` / `terminal_` /
+`!channel_`）与 `Send()` 自己的第一道门是同一组，而且都是单调的：一旦早退条件成立，
+调用方下一次 `Send()` 拿到的是 `INVALID_STATE`，根本走不到深度比较那一行。计数偏高
+只存在于一个已经死掉的 socket 上，之后再没有读者。所以那 20 行 CAS 逻辑修的是一个
+**不可观察**的偏差——它让一个不变量更好看，却没有任何调用方能看到差别。
+
+**规则**：判"这是缺陷"之后还要判"谁能看见"。收益为 0 的修改要撤掉而不是留下，因为它
+的注释会变成下一个人相信的前提。同理，注释里描述 Chromium 行为的每一句都要回源码核
+一遍：同一次审查里，`websocket.h` 的成员注释把 `OnSendDataFrameDone` 说成"每次写完
+都触发"，而它在 `OnWriteDone` 里只在 `data_to_send_next_` 为空（队列排空）时触发
+（589-598 行），跟成员注释说的正好相反。
+
+**门禁**：`ReturnSendBytes` 与它的调用点被删除，早退分支留下一句说明"为什么不退"；
+`OnSendDataFrameDone` 的成员注释改成它真实的触发条件。没有新增测试——一条覆盖不可
+观察行为的测试本身就是虚构。
+
+## 104. 门禁钉住了 header，却没读那句话
+
+**现象**：ABI 18 落地后，`README.md` 与 `README.en.md` 仍写着"ABI 当前 v16"、"稳定
+C ABI v16"，`docs/PROJECT_STATUS.md` 写着 v17，而全部门禁是绿的。
+
+**根因**：`audit-abi.sh` 把 header、`core/abi/ABI_VERSION`、FFI crate 与三份导出表钉
+在一起，唯独没有把**对外介绍**纳入集合。这和 #1 的版本号漂移是同一条缝隙，只是那次
+漏的是 Core 自己的 `kVersion`，这次漏的是 README 里的一句话。
+
+**规则**：一条事实有几个载体，门禁就要有几个扫描点。加守卫前先问"这句话还有别的地方
+在讲吗"，答案通常不止一处。
+
+**门禁**：`tools/audit-readme-abi-version.py`（由 `audit-readme.sh` 调用）只认"当前"
+的写法——`ABI 当前 v<N>`、`稳定 C ABI v<N>`、`ABI is v<N>`、`the current ABI is v<N>`、
+`Stable C ABI v<N>`——并要求每个文件至少命中一次，否则报"这项检查什么都没扫到"。
+历史陈述（"ABI v11 只有一个期限"）必须留在它讲述的那个版本上，所以规则不能写成
+"所有 ABI vN 都等于 header"。变异：把 README.md 改回 v16 → 非零退出并打印行号。

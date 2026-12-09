@@ -100,7 +100,7 @@ requests/curl_cffi 的 API 形状（`session.cookies` 是可变的 jar、`stream
 
 ## 2. ABI 规则
 
-- `core/abi/minicronet.h` 是**唯一** ABI 来源。当前 ABI v17，**35** 个导出符号
+- `core/abi/minicronet.h` 是**唯一** ABI 来源。当前 ABI v18，**35** 个导出符号
   （v11 只追加了 `mn_engine_config_t.max_sockets_per_group`，没有增删符号；
   v12 追加了 `mn_request_negotiated_protocol` 与 `mn_request_ech_status` 两个 getter，28 → 29；
   v13 追加了 `mn_engine_capabilities` 与 `mn_capability_t`，29 → 30；
@@ -117,6 +117,15 @@ requests/curl_cffi 的 API 形状（`session.cookies` 是可变的 jar、`stream
   `SETTABLE|DROPPED` 收紧为 `DROPPED`：固定 body 加调用方 TE 会同时写出 `Content-Length`
   与 `Transfer-Encoding`，那是 RFC 9112 §6.1 要求拒绝、真 Chrome 产生不出的组合。
   能力位只报告 ABI **能兑现**的能力：位 1 是保留的，因为 `proxy_chain` 存不出多跳链。
+  v18 不增删符号，在 `mn_websocket_config_t` 末尾追加 `max_send_queue_bytes` 与
+  `close_timeout_ms`（两个 u32，x86_64 上 136 → 144 字节，距偏移 136/140），并新增
+  `MN_ERROR_BACKPRESSURE = 16`。两者默认 0，等于 v17 的行为。契约也写进头文件：
+  `MN_WEBSOCKET_MESSAGE_CONTINUATION` **不会**出现在 `mn_websocket_message_fn` 的
+  `type` 上——Core 把 continuation 解析成它所延续的那条消息的类型，因为 Chromium 只对
+  分帧消息的**首帧**改写 opcode（`net/websockets/websocket_channel.cc:834-841`），
+  绑定层按枚举猜过一次，两个扩展猜出了相反答案。
+  32 位下该结构体为 88 字节（由 x86_64 布局去掉 4 个指针宽度推得），**没有**用 i686
+  工具链实测过，改动它之前先实测。
 - 结构体变更必须同时更新：头文件、`crates/minicronet-sys/src/lib.rs` 的 `#[repr(C)]`
   声明与布局测试、`core/exports/minicronet.{def,exports,lds}`。
 - 每个 config 结构体以 `size` + `version` 开头，两者都要校验。
@@ -168,6 +177,11 @@ tools/audit-readme.sh
 # ARMv7 ended up documented as having a wheel in Chinese and not existing in
 # English.
 tools/audit-pypi-metadata.sh
+# 版本号门禁曾扫 README 却不扫 docs/PROJECT_STATUS.md，那里漂移了两版；同一条缝隙在
+# ABI 版本上又开了一次：audit-abi.sh 把 header、ABI_VERSION、FFI crate 与三份导出表
+# 钉在一起，却没人读 README 里那句"ABI 当前 v16"，于是两个 README 落后两版而全部门禁
+# 是绿的。它只认"当前"的说法（"ABI 当前 v<N>"、"稳定 C ABI v<N>"、"ABI is v<N>"），
+# 历史陈述如"ABI v11 只有一个期限"必须留在它讲述的那个版本上。
 python3 tools/audit-python-stubs.py
 # The facade's docstrings contain executable examples, and nothing ran them: the
 # abi_version() example documented "8" for two releases after the header said 10,

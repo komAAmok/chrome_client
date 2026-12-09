@@ -19,9 +19,15 @@ What the artifact has to be true of, and what this script measures:
    rather than hard-coded here, so a v9 bump cannot leave this gate passing.
 3. It is a real abi3 build: no libpython dependency, and none of the private
    symbols that would pin it to one interpreter.
-4. It can drive the shared facade for one real request. The facade in
-   bindings/python is the only Python surface there is -- this wheel ships it
-   unchanged -- so an extension that imports but cannot serve is not a wheel.
+4. It can drive the shared facade for one real request AND one real WebSocket.
+   The facade in bindings/python is the only Python surface there is -- this
+   wheel ships it unchanged -- so an extension that imports but cannot serve is
+   not a wheel. The WebSocket leg was added because the request leg could not
+   see either ABI 18 defect on this crate: the facade passes
+   max_send_queue_bytes and close_timeout to PyEngine.websocket on EVERY call,
+   so a crate that did not declare them raised TypeError for every socket, and
+   the event tuple it returned had four elements where the facade unpacks five.
+   Both were green here for a round, because this check drove HTTP only.
 5. When a wheel is present, the facade INSIDE the wheel imports on this
    interpreter. This is not the same check as (1) or (4): the bare .so can be
    perfect while the packaged facade refuses to ask for its module name. That
@@ -237,6 +243,8 @@ def check_drives_the_facade(module) -> None:
                 fail("the profile's captured header set never reached the request; "
                      "the extension may be missing PyEngine.platform_identity")
 
+        drive_one_websocket(base)
+
         async def one_async_get():
             async with chrome_client.AsyncSession() as session:
                 return await session.get(base + "/")
@@ -255,6 +263,100 @@ def check_drives_the_facade(module) -> None:
              "%s. bindings/python36/src/lib.rs must accept every argument the "
              "shared facade passes -- see bindings/python/src/lib.rs for the "
              "signatures it mirrors." % error)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _websocket_handshake(handler):
+    """Answers the opening handshake and sends one fragmented message."""
+    import base64
+    import hashlib
+
+    key = handler.headers.get("Sec-WebSocket-Key")
+    if not key:
+        handler.send_response(400)
+        handler.send_header("Content-Length", "0")
+        handler.end_headers()
+        return
+    accept = base64.b64encode(
+        hashlib.sha1(
+            (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")
+        ).digest()
+    ).decode("ascii")
+    handler.send_response(101, "Switching Protocols")
+    handler.send_header("Upgrade", "websocket")
+    handler.send_header("Connection", "Upgrade")
+    handler.send_header("Sec-WebSocket-Accept", accept)
+    handler.end_headers()
+    handler.wfile.flush()
+
+    def frame(opcode, payload, final):
+        header = bytearray([(0x80 if final else 0x00) | opcode])
+        length = len(payload)
+        if length < 126:
+            header.append(length)
+        else:
+            header.append(126)
+            header.extend(length.to_bytes(2, "big"))
+        return bytes(header) + payload
+
+    # Two frames, one message: RFC 6455 5.4. The second one only reaches the
+    # facade as a separate frame if the fifth element of the event tuple exists,
+    # so a recv() that returns "Hello" proves the arity AND the FIN plumbing.
+    handler.wfile.write(frame(0x1, b"Hel", False))
+    handler.wfile.flush()
+    handler.wfile.write(frame(0x0, b"lo", True))
+    handler.wfile.flush()
+
+
+def drive_one_websocket(base) -> None:
+    """One WebSocket through the legacy extension, fragmented on the wire.
+
+    Two defects on this crate were invisible to the HTTP leg: PyEngine.websocket
+    rejected the two ABI 18 keywords the facade passes unconditionally, and
+    PyWebSocketEvent had four elements where the facade unpacks five. The second
+    only shows up on a frame, so a fragmented message is sent and reassembled.
+    """
+    import http.server
+    import socketserver
+
+    import chrome_client
+
+    class WsHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            _websocket_handshake(self)
+
+        def log_message(self, *_args):
+            pass
+
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), WsHandler)
+    server.daemon_threads = True
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = "ws://127.0.0.1:%d/" % port
+    try:
+        with chrome_client.Session() as session:
+            # The kwargs are explicit here on purpose: the facade passes them on
+            # every call anyway, so the default spelling is the same test.
+            socket_ = session.websocket(url, max_send_queue_bytes=1 << 20,
+                                        close_timeout=1)
+            try:
+                message = socket_.recv(timeout=5)
+            finally:
+                socket_.terminate()
+        if message != "Hello":
+            fail("a fragmented WebSocket message through the legacy extension "
+                 "returned %r; the event tuple the facade unpacks must have five "
+                 "elements (kind, data, code, error, final)" % (message,))
+    except TypeError as error:
+        fail("the legacy extension cannot open the WebSocket the facade asks "
+             "for: %s. PyEngine.websocket must declare max_send_queue_bytes and "
+             "close_timeout, because the facade passes both on every call."
+             % error)
     finally:
         server.shutdown()
         server.server_close()
@@ -339,8 +441,9 @@ def main() -> int:
     if wheel is not None:
         wheel_note = check_wheel_imports_the_facade(wheel)
 
-    print("python36 artifact audit passed: %s, abi %d, abi3, sync/redirect/async "
-          "through the shared facade; %s" % (path.name, expected, wheel_note))
+    print("python36 artifact audit passed: %s, abi %d, abi3, "
+          "sync/redirect/async/websocket through the shared facade; %s"
+          % (path.name, expected, wheel_note))
     return 0
 
 

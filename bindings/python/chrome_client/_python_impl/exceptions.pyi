@@ -247,7 +247,15 @@ class WebSocketClosed(WebSocketError):
         message: str = ...,
         code: Optional[int] = ...,
         reason: Optional[str] = ...,
-    ) -> None: ...
+    ) -> None:
+        """Records the close code and reason alongside the message.
+
+        Args:
+            message: The exception text.
+            code: The close code, when one was exchanged.
+            reason: The close reason, decoded as UTF-8.
+        """
+        ...
 
 
 class WebSocketTimeout(WebSocketError, Timeout):

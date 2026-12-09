@@ -240,6 +240,14 @@ mn_result_t WebSocket::Send(mn_websocket_message_type_t type,
     if (queued + data.size() > max_send_queue_bytes_) {
       return MN_ERROR_BACKPRESSURE;
     }
+    // The bytes are counted here, before the post, because this is the only
+    // point that knows the frame was admitted. SendOnNetworkThread cannot do
+    // it: that runs later and early-returns when the socket has closed in the
+    // meantime, and a count added there would silently vanish. Counting here
+    // has the opposite failure -- a frame admitted while the socket was
+    // closing is counted but never written -- which is harmless because the
+    // same four flags gate Send() itself, so a socket that dropped a frame
+    // reports INVALID_STATE before it can report BACKPRESSURE.
     bytes_sent_to_core_.fetch_add(data.size(), std::memory_order_acq_rel);
   } else {
     // Unbounded: no accounting, so the v17 path pays nothing.
@@ -331,6 +339,12 @@ void WebSocket::TimeoutOnNetworkThread() {
 void WebSocket::SendOnNetworkThread(mn_websocket_message_type_t type,
                                     std::vector<uint8_t> data) {
   if (!opened_.load() || closing_.load() || terminal_.load() || !channel_) {
+    // The frame was admitted and counted by Send() but will never be written.
+    // The count is deliberately NOT returned here: every one of these four
+    // conditions is also the first gate in Send() (see above), so once this
+    // branch is taken the caller's next Send() reports INVALID_STATE and never
+    // reaches the depth comparison. An over-counted dead socket is therefore
+    // unobservable, and the counter is not read again after terminal_.
     return;
   }
   size_t size = data.size();
@@ -424,6 +438,20 @@ void WebSocket::OnMessage(bool final,
                           base::span<const char> payload) {
   if (terminal_.load()) {
     return;
+  }
+  // Chromium only rewrites a continuation onto TEXT or BINARY for the first
+  // frame of a fragmented message; every later frame arrives as CONTINUATION
+  // (net/websockets/websocket_channel.cc:834-841). The type of the message
+  // being continued is therefore remembered here rather than guessed in each
+  // binding -- the two shipped Python extensions made opposite guesses, so the
+  // tail of a binary message was labelled "text" on one wheel and the tail of
+  // a text message "binary" on the other. A leading continuation never
+  // reaches this point: Chromium fails the channel first ("Unexpected
+  // continuation"), which is why the initial value is unobservable.
+  if (type == MN_WEBSOCKET_MESSAGE_CONTINUATION) {
+    type = current_message_type_;
+  } else {
+    current_message_type_ = static_cast<mn_websocket_message_type_t>(type);
   }
   pending_data_.fetch_add(1, std::memory_order_acq_rel);
   std::vector<uint8_t> data(payload.begin(), payload.end());

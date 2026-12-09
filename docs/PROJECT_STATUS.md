@@ -8,7 +8,7 @@
 用真实 Chromium 网络栈实现的 HTTP/WebSocket 客户端，提供 requests / curl-cffi 风格
 的 Python API，同时让 TLS 指纹、HTTP/2 SETTINGS、QUIC 参数与真实 Chrome 一致。
 
-分层：`libminicronet`（Chromium C++，唯一协议实现）→ C ABI v17（35 个导出符号）→
+分层：`libminicronet`（Chromium C++，唯一协议实现）→ C ABI v18（35 个导出符号）→
 `minicronet-sys`（手写 FFI 声明）→ `minicronet`（Rust 安全层）→ 各语言薄绑定。
 
 - Chromium revision：`58bcc148f76b8975bbe59f1a6012d4ae409d62a9`（Chrome 156.0.8078.31 stable）
@@ -1071,7 +1071,7 @@ ABI 侧不变：`MN_HEADER_POLICY_REJECT = 0` 仍是零值，`drop` 才传 `MN_H
 新增 `mn_header_disposition` 一个符号（32 → 33），并在 `mn_request_config_t` 末尾追加
 `header_policy`。结构体大小不变——该字段落进
 `strip_authorization_on_cross_origin_redirect` 之后的既有 padding，x86_64 仍是 152
-字节、i686 仍是 100 字节，`audit-abi-layout.py` 核对 8 个结构体 105 个字段。
+字节、i686 仍是 100 字节，`audit-abi-layout.py` 核对 8 个结构体 107 个字段。
 
 **规则只有一份**：`mn_request_create` 按 `header_policy` 拒绝（REJECT）或移除（DROP）
 表里的名字，`mn_websocket_create` 用同一张表的 WS 作用域，绑定层通过
@@ -1378,23 +1378,23 @@ Core 的 `Request::OnAuthRequired` 一次都不执行。逐层证据与调用点
 
 | 检查 | 状态 | 在 CI |
 | --- | --- | --- |
-| `tools/audit-abi.sh` | 35 个符号（ABI v17），header / FFI / Core / 三份导出表一致；注释掉的声明不算声明 | 是 |
-| `tools/audit-abi-layout.py` | 8 个结构体、105 个字段：用 C 编译器取头文件真实的 `offsetof`/`sizeof`，与 Rust `#[repr(C)]` 声明逐字段比对 | 是 |
+| `tools/audit-abi.sh` | 35 个符号（ABI v18），header / FFI / Core / 三份导出表一致；注释掉的声明不算声明 | 是 |
+| `tools/audit-abi-layout.py` | 8 个结构体、107 个字段：用 C 编译器取头文件真实的 `offsetof`/`sizeof`，与 Rust `#[repr(C)]` 声明逐字段比对 | 是 |
 | `tools/audit-core-binaries.sh` | 9 个平台通过；比对 manifest 的 `chromium_revision` 与 `CHROMIUM_REVISION`，并**从产物字节里断言含 `chrome_86` 与 `chrome_158`**，所以「只重建了一个平台」不再通过 | 是 |
 | `tools/audit-core-payloads.py` | 27 个 artifact/载荷对、9 个平台产物逐字节嵌入生成头里的 profile 载荷（572 字节逐字节相同） | 是 |
 | `tools/audit-core-size-ceilings.py` | 三档 `MAX_BYTES` 必须等于「该平台最大产物 × 1.02，向上取整到 1 万」。实测 Linux 8,850,000 / Windows 9,830,000 / macOS 8,310,000 全部满足；**新增 profile 使产物变大时，上限必须同批重算**，否则这里失败 | 是 |
 | `tools/audit-net-error-names.py` | `_NET_ERRORS` 的 69 行逐条与 `net_error_list.h` 比对：0 处错标、0 处陈旧、**0 个未映射的代理类错误**。注释掉的 `// NET_ERROR(...)` 不算定义（17 个已移除码因此不会被误认为当前码） | 是，CI 只拉 pinned `net_error_list.h` |
-| `tools/audit-readme.sh` | 通过 | 是 |
+| `tools/audit-readme.sh` | 通过；它还调 `audit-readme-tables.py`（中英能力表行列与架构名逐项比对）与 `audit-readme-abi-version.py`（两个 README 里"当前 ABI"的写法必须等于 header 的 `MN_ABI_VERSION`，历史陈述如"ABI v11"不跟随） | 是 |
 | `cargo fmt` / `clippy -D warnings` | 通过 | 是 |
 | `cargo test --workspace` | 25 个单元测试通过（`request.rs` 15、`websocket.rs` 6、`minicronet-sys/lib.rs` 4）；含 panic 不穿越 FFI 边界、丢弃 body stream 不搁死请求、`Some(Duration::ZERO)` 仍是真实 deadline 三项 | 是 |
-| Python 套件 | 738 个用例通过，0 skip；WebSocket 同步/异步数据帧（含本地 WSS）使用本地 echo，不再依赖外部 WS/WSS 端点 | 是 |
+| Python 套件 | 760 个用例通过，1 skip（`test_unreachable_host_is_a_connection_error`：本机 `/etc/resolv.conf` 的解析器对 `.invalid` 也作答，测试自己声明跳过）；WebSocket 同步/异步数据帧（含本地 WSS）使用本地 echo，不再依赖外部 WS/WSS 端点 | 是 |
 | `tools/audit-client-hints.py` | 73 个 profile 的请求头表从 `profiles/chrome_<major>/h1/captures.json` 重新推导；另断言每条抓包的 UA 版本串等于 Core 的 `kFullVersions`、`sec-ch-ua-platform` 只出现在抓包有的版本上。变异测试四条（改值/换序/删 profile/凭空加 hint）全部非零退出 | 是 |
-| `tools/audit-python-stubs.py` | 19 个 stub 模块，0 错；含 prose 版本区间与裸交叉引用两项扫描（都有空转守卫） | 是 |
+| `tools/audit-python-stubs.py` | 20 个 stub 模块，**4 错（已知基线）**：`WebSocketClosed.__init__` 缺 docstring，`AsyncWebSocketConnector` 的 `__await__`/`__aenter__`/`__aexit__` 在运行时没有对应物。含 prose 版本区间与裸交叉引用两项扫描（都有空转守卫）；本轮把 ABI 18 的两个新参数补进了 `websockets.pyi`（补之前是 8 错） | 是 |
 | `tools/audit-python-typing.py` | mypy 检查存根与消费者，两者都干净；**缺 mypy 时非零退出**（`--optional` 是显式逃生门，CI 与门禁清单都不传），不再静默跳过 | 是 |
 | Core manifest 与 `CHROMIUM_REVISION` 一致 | 9 个平台通过 | 是 |
 | `tools/audit-pypi-metadata.sh` 的扩展分界断言 | `abi3-py3N`（N=9）== facade 的 `(3, M)`（M=9），另断言 py36 仍 `=0.15.1`+`abi3-py36`、现代 crate 不得用 `abi3-py37/38`、pyo3 必须 `=` pin | 是 |
 | 真 Python 3.9 上安装并实发一次请求 | `build-wheels.yml` 的 `python39-smoke`；已进 `publish.needs`，装不上的轮子无法发布 | 是（需要构建产物） |
-| 扩展可 import 且能发一次真实请求 | 通过 | 是 |
+| 扩展可 import 且能发一次真实请求与一次真实 WebSocket | 通过。ABI 18 起这一项多发一条分帧 WebSocket：HTTP 一条路径看不见 `PyEngine.websocket` 少了两个必传关键字，也看不见事件元组只有 4 个元素 | 是 |
 | `tools/audit-core-linux.sh` | 通过（体积上限 8,850,000；Linux 四目标最大 8,666,672） | 否，需 Chromium 树 |
 | 9 个平台构建 | 全部通过 | 否，需 Chromium 树与交叉工具链 |
 | `tools/generate-profile-table.py` | 重新生成与已提交表逐字节一致 | 否，未接入 |
@@ -1483,3 +1483,43 @@ strip 与提交产物逐字节相同）。门禁与泄漏全部复跑：
   （同步与异步），并断言空串仍是四个字段；`test_per_call_impersonate` 的裸会话改用
   空串，保留 per-call 覆盖原意。
 - **验收**：`bindings/python/tests` 674 用例 OK（skip 9）；相关门禁复跑 PASS。
+
+
+## 审查修复（2026-12-09，ABI 18 落地后的通读）
+
+ABI 18（`7c60af0`，已在 `origin/main`）把两个 WebSocket 字段送出了 ABI，但调用方拿不到：
+一次对已提交代码的通读找到五个真缺陷，其中两个在**已发布**的版本里就让 cp36 wheel 上的
+WebSocket 完全不可用。
+
+- **缺陷 1/2（绑定层）**：`WebSocket.__init__` 的选项字典只 pop 旧字段名，
+  `WebSocket(url=..., max_send_queue_bytes=...)` 抛 `TypeError`；`AsyncWebSocket.connect`
+  的形参表与 `_connector` 的 lambda 都没有这两个名字。三处一起补，新增
+  `test_websocket_constructor_accepts_the_send_bound` 与
+  `test_async_websocket_connect_accepts_the_send_bound`；分别撤掉修复后两条都红。
+- **缺陷 3（cp36 扩展）**：`PyWebSocketEvent` 只改了现代 crate（4 → 5 元组），facade 按
+  5 个解包，于是 cp36 wheel 上每个 WS 事件抛 `ValueError`。
+- **缺陷 4（cp36 扩展）**：`PyEngine.websocket` 缺 `max_send_queue_bytes` /
+  `close_timeout`，而 facade 无条件传它们，于是 cp36 wheel 上**每次** WS 调用抛
+  `TypeError`，连不设上限的默认用法也一样。
+- **缺陷 5（Core）**：continuation 帧的类型由绑定层按枚举猜，现代标 `text`、cp36 标
+  `binary`。根因是引用了 `websocket_channel.cc` 却漏掉「只对**首帧**改写 opcode」
+  （834-841 行）。修复下沉到 Core（`WebSocket::OnMessage` 记住当前消息类型），ABI 头文件
+  写明 `CONTINUATION` 不会出现在回调的 `type` 上；新增
+  `test_binary_fragments_report_binary_on_both_frames`（修复前尾帧报 `text`，红）。
+- **被撤回的"修复"**：`ReturnSendBytes()` 修的是一个不可观察的偏差——早退的四个条件与
+  `Send()` 的第一道门相同且单调，调用方下一次拿到的是 `INVALID_STATE`，永远走不到深度
+  比较。按「收益低则不改动」删除；同时改正 `websocket.h` 里把 `OnSendDataFrameDone`
+  说成「每次写完都触发」的反向注释（它在队列排空时才触发，589-598 行）。
+- **文档漂移**：两个 README 的「ABI 当前 v16」（落后两版）、`PROJECT_STATUS` 的 v17 与
+  「105 个字段」（实际 107）、「19 个 stub 模块，0 错」（实际 20 个 / HEAD 上 7 错）、
+  `NEXT_STEPS` 里 ABI 17 的当前时陈述——全部按代码改对；`bindings/python36/README.md`
+  重新同步。
+- **门禁补强**（四项，都做了变异测试，细节见 `docs/ABI_V18_PROPOSAL.md` §11.4）：
+  `audit-binding-surface.py` 增加元组 arity 与 `PyEngine` 方法参数名比较；
+  `audit-python36-artifact.py` 增加一条真实分帧 WebSocket；新增
+  `audit-readme-abi-version.py`（由 `audit-readme.sh` 调用）；`audit-python-stubs.py`
+  跟随类别名，HEAD 上的 7 错降到 0。
+- **验收**：九平台产物全量重建并安装，`audit-core-source-fingerprint.py` 9/9 同源；
+  `bindings/python/tests` 760 通过 / 1 skip（`test_unreachable_host_is_a_connection_error`
+  ——本机解析器对 `.invalid` 也作答）；`cargo test --workspace` 全绿；两个 crate 的
+  clippy 均 `-D warnings` 干净；cp36 wheel 重建后 artifact 门禁通过。

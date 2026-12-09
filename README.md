@@ -19,7 +19,7 @@ with Session(impersonate="chrome_155") as session:
     response = session.get("https://example.com")
 ```
 
-九个平台的 Core 产物随仓库提交（Linux x86/x86_64/ARM64、Windows x86/x86_64/ARM64、macOS x86_64/ARM64），每份带 ABI 版本、Chromium revision 与 SHA-256；ABI 当前 v16。行为边界见 [兼容边界](https://github.com/komAAmok/chrome_client/blob/main/docs/COMPATIBILITY_BOUNDARY.md)。
+九个平台的 Core 产物随仓库提交（Linux x86/x86_64/ARM64、Windows x86/x86_64/ARM64、macOS x86_64/ARM64），每份带 ABI 版本、Chromium revision 与 SHA-256；ABI 当前 v18。行为边界见 [兼容边界](https://github.com/komAAmok/chrome_client/blob/main/docs/COMPATIBILITY_BOUNDARY.md)。
 
 [English README](https://github.com/komAAmok/chrome_client/blob/main/README.en.md) · [构建说明](https://github.com/komAAmok/chrome_client/blob/main/docs/BUILD.md) · [兼容边界](https://github.com/komAAmok/chrome_client/blob/main/docs/COMPATIBILITY_BOUNDARY.md) · [第三方许可](https://github.com/komAAmok/chrome_client/blob/main/THIRD_PARTY_NOTICES.md)
 
@@ -36,7 +36,7 @@ with Session(impersonate="chrome_155") as session:
 
 
 每个 Core 产物位于 `core/binaries/<target>/`，带 ABI 版本、Chromium revision、
-SHA-256 和依赖清单。ABI 当前为 v16。
+SHA-256 和依赖清单。ABI 当前为 v18。
 
 ### Chrome profile
 
@@ -583,7 +583,24 @@ async def main():
   `AsyncWebSocket.connect(..., max_queue_events=..., max_queue_bytes=...)` 或
   `AsyncWebSocket.open(socket, timeout=..., max_queue_events=..., max_queue_bytes=...)`
   上调整；超出后连接以错误关闭。Core 没有暴露
-  per-message `max_size`，因此不提供该参数。
+  per-message `max_size`，因此不提供该参数。这是**接收**侧的上限。
+- 发送队列上限（ABI 18）：`max_send_queue_bytes` 限制「已被 Core 接受、但还没写进
+  socket」的字节数，超出的 `send()` 抛 `WebSocketBackpressure`——不关连接，队列排空
+  后可以重试。默认 0 表示不设上限，也就是 v17 的行为，同时也是 Chromium 自己的行为：
+  写操作进行中时新帧堆进 `data_to_send_next_` 且没有上限（`websocket_channel.cc:941-948`），
+  对端不读时实测 8000 × 256 KiB 全部被收下、RSS 涨到 254,752 KiB 且一次都没报错。设
+  1 MiB 后同一场景只留 1.00 MiB 队列深度（已接受 4.44 MiB 减去已写出 3.44 MiB，
+  后者是内核 socket 缓冲），RSS 2,412 KiB（−99.1%），其余 3927 次发送得到
+  `BACKPRESSURE`。三处都能传：`Session.websocket(...)`、
+  `WebSocket(url=...)` / `connect(...)`、`AsyncSession.websocket(...)` /
+  `AsyncWebSocket.connect(...)`。
+- 关闭握手期限（ABI 18）：`close_timeout` 是 `close()` 之后等待对端 close 帧的秒数。
+  默认用 Chromium 自己的 60 s：`close()` 立刻返回，但 TCP 连接要到握手结束才消失，
+  对端不回时实测连接在 +60.1 s 才断；传 `close_timeout=1` 后实测 1.00 s。
+- 分帧消息：`recv()` 把 FIN=0 加后续 continuation 的多帧拼成一条完整消息
+  （RFC 6455 5.4），`recv_fragment()` 仍逐帧返回。continuation 帧的类型由 Core 解析成
+  它所延续的那条消息的类型（Chromium 只对**首帧**改写 opcode，
+  `websocket_channel.cc:834-841`），所以二进制消息的尾帧也报 `binary`。
 
 握手头有两条 Chromium 规则：
 
@@ -678,7 +695,7 @@ Core 体积在 6.1–9.4 MB 之间（Linux ARMv7 最小，Windows x86_64 最大�
 
 | 路径 | 内容 |
 | --- | --- |
-| `core/abi/` | 稳定 C ABI v16 |
+| `core/abi/` | 稳定 C ABI v18 |
 | `core/binaries/` | 9 个已审计平台 Core |
 | `crates/minicronet/` | Rust 安全层、流和生命周期 |
 | `bindings/python/` | Python 3.9–3.15 绑定与共享 facade |

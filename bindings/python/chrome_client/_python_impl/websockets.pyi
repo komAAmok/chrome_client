@@ -133,6 +133,8 @@ class WebSocket:
         timeout: Timeout = None,
         protocols: Optional[Sequence[str]] = None,
         await_open: bool = False,
+        max_send_queue_bytes: Optional[int] = None,
+        close_timeout: Optional[float] = None,
     ) -> None:
         """Connects, or wraps an already-connected native socket.
 
@@ -158,6 +160,12 @@ class WebSocket:
             protocols: Subprotocols to offer in ``Sec-WebSocket-Protocol``.
             await_open: Accepted for source compatibility. The handshake is
                 always awaited here; passing ``True`` simply states the intent.
+            max_send_queue_bytes: Cap on bytes admitted but not yet written to
+                the socket. ``send`` raises ``WebSocketBackpressure`` instead
+                of queueing past it. ``None`` and ``0`` both disable the bound,
+                which is the pre-ABI-18 behaviour.
+            close_timeout: Seconds to wait for the peer's close frame before the
+                connection is torn down. ``None`` keeps the Core default.
 
         Raises:
             UnsupportedFeature: A forbidden handshake header was supplied.
@@ -179,6 +187,8 @@ class WebSocket:
         headers: Optional[HeadersLike] = ...,
         timeout: Timeout = ...,
         protocols: Optional[Sequence[str]] = ...,
+        max_send_queue_bytes: Optional[int] = None,
+        close_timeout: Optional[float] = None,
     ) -> "WebSocket":
         """Connects an unconnected socket, or returns this socket.
 
@@ -198,6 +208,8 @@ class WebSocket:
             headers: Extra handshake headers.
             timeout: Handshake deadline.
             protocols: Subprotocols to offer.
+            max_send_queue_bytes: Cap on bytes admitted but not yet written.
+            close_timeout: Seconds to wait for the peer's close frame.
 
         Returns:
             The connected socket.
@@ -610,6 +622,8 @@ class AsyncWebSocket:
         protocols: Optional[Sequence[str]] = ...,
         max_queue_events: int = ...,
         max_queue_bytes: int = ...,
+        max_send_queue_bytes: Optional[int] = None,
+        close_timeout: Optional[float] = None,
     ) -> "AsyncWebSocketConnector":
         """Creates a lazy connector for ``url``.
 
@@ -633,6 +647,9 @@ class AsyncWebSocket:
             max_queue_events: Maximum queued events before the socket errors.
             max_queue_bytes: Maximum queued payload bytes before the socket
                 errors.
+            max_send_queue_bytes: Cap on bytes admitted but not yet written to
+                the socket; sending past it raises ``WebSocketBackpressure``.
+            close_timeout: Seconds to wait for the peer's close frame.
 
         Returns:
             A connector that is both awaitable and an async context manager.

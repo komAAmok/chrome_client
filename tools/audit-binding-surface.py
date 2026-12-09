@@ -33,9 +33,22 @@ What this gate reads, per crate:
               table, so the facade cannot keep a copy), and the facade's only
               way to reach it is this module-level name; the PyEngine scan above
               would never have noticed it going missing from one crate.
+  tuples      every `type X = (..)` alias present in both crates, by arity.
+              A name and a shape are two different promises: ABI 18 appended
+              the frame FIN bit to PyWebSocketEvent in the modern crate only,
+              so the facade's five-way unpack raised ValueError on the first
+              frame of every WebSocket on the cp36 wheel while this gate was
+              green -- it compared names, and the name had not changed.
+  parameters  the parameter names of each PyEngine method present in both
+              crates. A caller reaches the extension by keyword, so a method
+              that gained an option in one crate rejected it as an unexpected
+              keyword in the other: every WebSocket call on the cp36 wheel went
+              through a facade that passes max_send_queue_bytes on every call.
 
-Exit 0 when each crate declares what the facade uses and the attribute sets of
-the shared classes agree, 1 otherwise, naming the crate that is missing what.
+Exit 0 when each crate declares what the facade uses, the attribute sets of the
+shared classes agree, the shared tuple aliases have the same arity and the
+shared PyEngine methods take the same parameter names; 1 otherwise, naming the
+crate that is missing what.
 """
 
 from __future__ import annotations
@@ -85,6 +98,51 @@ def _block(text, open_brace):
             depth -= 1
         index += 1
     return text[open_brace + 1 : index], index
+
+
+def _balanced(text, index):
+    """(contents, end) of the bracket group that opens at *index*."""
+    pairs = {"(": ")", "[": "]", "{": "}", "<": ">"}
+    opener = text[index]
+    closer = pairs[opener]
+    depth, cursor = 0, index
+    while cursor < len(text):
+        if text[cursor] == opener:
+            depth += 1
+        elif text[cursor] == closer:
+            depth -= 1
+            if depth == 0:
+                return text[index + 1 : cursor], cursor + 1
+        cursor += 1
+    raise SystemExit("audit-binding-surface: unbalanced %r" % opener)
+
+
+def _split_top_level(body, separator=","):
+    """Split *body* on *separator* where it is not inside any bracket."""
+    parts, depth, current = [], 0, []
+    for char in body:
+        if char in "([{<":
+            depth += 1
+        elif char in ")]}>":
+            depth -= 1
+        if char == separator and depth == 0:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+    parts.append("".join(current))
+    return [part.strip() for part in parts if part.strip()]
+
+
+def tuple_aliases(path):
+    """{alias name: arity} for every `type Name = (..)` in one crate."""
+    text = path.read_text(encoding="utf-8")
+    aliases = {}
+    for match in re.finditer(r"^type\s+([A-Za-z_]\w*)\s*=\s*\(", text, re.M):
+        body, _end = _balanced(text, text.index("(", match.end() - 1))
+        # A trailing comma is punctuation, not an element.
+        aliases[match.group(1)] = len(_split_top_level(body))
+    return aliases
 
 
 def module_surface(path):
@@ -143,6 +201,38 @@ def declared_by_crate(path):
         if getters:
             attributes.setdefault(name, set()).update(getters)
     return methods, attributes
+
+
+def engine_parameters(path):
+    """{PyEngine method name: [parameter name, ...]} for one crate.
+
+    Read from the signature rather than from the `#[args(...)]` attribute: the
+    attribute only spells out the ones with a non-default default, and pyo3
+    0.15 and 0.30 accept the parameters positionally either way.
+    """
+    text = path.read_text(encoding="utf-8")
+    engine_block, _ = _block(text, text.index("impl PyEngine {"))
+    end = engine_block.find("\n}\n")
+    if end != -1:
+        engine_block = engine_block[: end + 3]
+    found = {}
+    for match in re.finditer(r"\bfn\s+([A-Za-z_]\w*)\s*\(", engine_block):
+        body, _stop = _balanced(engine_block, engine_block.index("(", match.end() - 1))
+        # A comment inside the parameter list is not a parameter; the modern
+        # crate documents the ABI 18 options between two of them.
+        body = re.sub(r"//[^\n]*", "", body)
+        names = []
+        for part in _split_top_level(body):
+            head = part.split(":", 1)[0].strip()
+            if head in ("self", "&self", "&mut self", "mut self"):
+                continue
+            # `py: Python` is injected by pyo3, not supplied by the caller, and
+            # whether a crate names it is a pyo3-version detail.
+            if head == "py":
+                continue
+            names.append(head.replace("mut ", "").replace("&", "").strip())
+        found[match.group(1)] = names
+    return found
 
 
 def main():
@@ -239,6 +329,62 @@ def main():
                 "both extensions",
                 ", ".join(sorted(set().union(*surfaces.values()))),
             )
+        )
+    # Tuple arity. The names agreed while the shape did not, which is exactly
+    # the hole PyWebSocketEvent fell through in ABI 18.
+    aliases = {label: tuple_aliases(path) for label, path in CRATES.items()}
+    labels_by_alias = list(aliases)
+    for index, left in enumerate(labels_by_alias):
+        for right in labels_by_alias[index + 1 :]:
+            shared = sorted(set(aliases[left]) & set(aliases[right]))
+            for name in shared:
+                if aliases[left][name] != aliases[right][name]:
+                    failed = True
+                    print(
+                        "audit-binding-surface: tuple %s differs -- %s has %d "
+                        "element(s), %s has %d"
+                        % (
+                            name,
+                            left,
+                            aliases[left][name],
+                            right,
+                            aliases[right][name],
+                        ),
+                        file=sys.stderr,
+                    )
+    all_shared = sorted(
+        set(tuple_aliases(CRATES[labels_by_alias[0]])) & set(
+            tuple_aliases(CRATES[labels_by_alias[1]])
+        )
+    )
+    if all_shared and not failed:
+        print(
+            "both extensions: %d shared tuple alias(es) have the same arity (%s)"
+            % (len(all_shared), ", ".join(all_shared))
+        )
+
+    # PyEngine parameter names. A keyword the facade passes on every call is
+    # not optional just because the other crate marked it as one.
+    parameters = {label: engine_parameters(path) for label, path in CRATES.items()}
+    labels_by_parameter = list(parameters)
+    for index, left in enumerate(labels_by_parameter):
+        for right in labels_by_parameter[index + 1 :]:
+            for method in sorted(
+                set(parameters[left]) & set(parameters[right])
+            ):
+                a = parameters[left][method]
+                b = parameters[right][method]
+                if a != b:
+                    failed = True
+                    print(
+                        "audit-binding-surface: PyEngine.%s parameters differ "
+                        "-- %s has %s, %s has %s"
+                        % (method, left, a, right, b),
+                        file=sys.stderr,
+                    )
+    if not failed:
+        print(
+            "both extensions: shared PyEngine method(s) take the same parameters"
         )
     return 1 if failed else 0
 

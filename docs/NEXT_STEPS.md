@@ -1016,7 +1016,8 @@ TLS/H2/H3 参数来自 M156。所有命名 profile 不受影响——它们从 p
 修复后实测：`impersonate=""`（即 `chromium_current`）的线上 UA 从
 `Chrome/157.0.0.0` 变为 `Chrome/156.0.0.0`，与 `manifest.json` 记录的
 M156.0.8078.31 一致。命名 profile（`chrome_86`..`chrome_158`）不受影响，
-它们从 profile 表拿 UA。九平台产物已全量重建，ABI 仍为 17 / 35 符号。
+它们从 profile 表拿 UA。九平台产物已全量重建（当时 ABI 17 / 35 符号；ABI 18 那次重建在
+`docs/ABI_V18_PROPOSAL.md` 里，符号数不变）。
 
 ---
 

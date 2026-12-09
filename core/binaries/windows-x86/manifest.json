@@ -7,9 +7,9 @@
   "triple": "i686-pc-windows-msvc",
   "library": "minicronet.dll",
   "import_library": "minicronet.lib",
-  "sha256": "54f1d2a250c84e33775b0be2e2457afe551e5dd4b9691deeb844222ce06fb7c9",
+  "sha256": "43ea888cf90fac82888e4b2fe448983bc6391b7000e6f66ccb27bf9a1cb7d1c4",
   "import_library_sha256": "bb2057d762de355deaeb6e1ca576674e98b9c89efb93141042a17756d1c465a6",
   "size_bytes": 7669760,
   "runtime_dependencies": [],
-  "core_sources_sha256": "c4ade30634c4e963eede0f98ed1871a5b41eee8f74cec875e83f499a20257870"
+  "core_sources_sha256": "af5e2054808a33af8ba42f29e216051e76089ef222f1974c9d8078c1099607db"
 }

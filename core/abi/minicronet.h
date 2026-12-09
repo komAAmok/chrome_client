@@ -860,6 +860,16 @@ typedef enum mn_ech_status {
 MN_EXPORT mn_result_t MN_CALL mn_request_ech_status(mn_request_t *request,
                                                     mn_ech_status_t *out_status);
 
+/* The value the Core passes to mn_websocket_message_fn. CONTINUATION is
+ * accepted in mn_websocket_send (it is rejected there like any value that is
+ * not TEXT or BINARY) and is never delivered to a callback: the Core resolves
+ * a continuation frame onto the type of the message it continues, because
+ * Chromium only rewrites the opcode for the first frame of a fragmented
+ * message (net/websockets/websocket_channel.cc:834-841). A binding that wants
+ * to reassemble must therefore key on the `final` argument alone, not on
+ * seeing CONTINUATION -- and must not infer the type of a tail from the enum,
+ * which is how the 3.6 extension came to label binary tails as text while the
+ * modern one labelled text tails as binary. */
 typedef enum mn_websocket_message_type {
   MN_WEBSOCKET_MESSAGE_CONTINUATION = 0,
   MN_WEBSOCKET_MESSAGE_TEXT = 1,

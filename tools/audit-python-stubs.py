@@ -175,6 +175,13 @@ class Module:
         self.attrs: dict[str, set[str]] = {}
         self.classes: dict[str, ast.ClassDef] = {}
         self.bases: dict[str, list[str]] = {}
+        # Module-level `Public = _Private` renames. A class published under a
+        # second name is still one class: _AsyncWebSocketConnector owns
+        # __await__/__aenter__/__aexit__ and AsyncWebSocketConnector is the same
+        # object, so without this the stub's three dunders were reported as
+        # having no runtime counterpart -- three false errors that made the gate
+        # red at HEAD and hid whatever real error came next.
+        self.aliases: dict[str, str] = {}
         for node in self.tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 self.calls.setdefault(node.name, []).append(node)
@@ -193,22 +200,50 @@ class Module:
                             if isinstance(target, ast.Name):
                                 self.attrs.setdefault(node.name, set()).add(target.id)
 
+        # Second pass: an alias can point forward, so the classes are all known
+        # by now. Only a bare `Name = Name` is followed; `X = factory()` says
+        # nothing about what X is. The alias is NOT added to `classes`: that set
+        # means "declared here", and the class check below would then demand a
+        # stub declaration for the second name of a class that already has one.
+        for node in self.tree.body:
+            if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+                continue
+            target = node.targets[0]
+            if not (isinstance(target, ast.Name) and isinstance(node.value, ast.Name)):
+                continue
+            if node.value.id not in self.classes:
+                continue
+            self.aliases[target.id] = node.value.id
+
+    def canonical(self, key: str) -> str:
+        """The key with a module-level class alias resolved to its real name."""
+        owner, sep, member = key.partition(".")
+        if not sep:
+            return key
+        seen: set[str] = set()
+        while owner in self.aliases and owner not in seen:
+            seen.add(owner)
+            owner = self.aliases[owner]
+        return f"{owner}.{member}"
+
     def primary(self, key: str) -> ast.AST | None:
         """The form that describes callers: the implementation, not an overload."""
-        nodes = self.calls.get(key)
+        nodes = self.calls.get(self.canonical(key))
         if not nodes:
             return None
         concrete = [node for node in nodes if not is_overload(node)]
         return (concrete or nodes)[0]
 
     def documented(self, key: str) -> bool:
-        nodes = [node for node in self.calls.get(key, []) if not is_overload(node)]
-        return any(docstring(node) for node in (nodes or self.calls.get(key, [])))
+        resolved = self.canonical(key)
+        nodes = [node for node in self.calls.get(resolved, []) if not is_overload(node)]
+        return any(docstring(node) for node in (nodes or self.calls.get(resolved, [])))
 
     def declares(self, key: str) -> bool:
-        if key in self.calls:
+        resolved = self.canonical(key)
+        if resolved in self.calls:
             return True
-        owner, _, member = key.partition(".")
+        owner, _, member = resolved.partition(".")
         return bool(owner) and member in self.attrs.get(owner, set())
 
     def inherits(self, class_name: str, member: str) -> bool:
@@ -353,7 +388,7 @@ def check_module(module: str, verbose: bool) -> None:
         check_parameters(f"_python_impl/{module}.pyi: {key}", impl.primary(key), nodes[0])
 
     for key in stub.public_keys():
-        if key in impl.calls or impl.declares(key):
+        if impl.declares(key):
             continue
         owner, _, member = key.partition(".")
         # A module-level name has no dot, so member is empty. Skipping those

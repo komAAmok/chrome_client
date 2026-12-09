@@ -19,7 +19,7 @@ with Session(impersonate="chrome_155") as session:
     response = session.get("https://example.com")
 ```
 
-Core artifacts for nine platforms ship in the repository (Linux x86/x86_64/ARM64, Windows x86/x86_64/ARM64, macOS x86_64/ARM64), each with its ABI version, Chromium revision and SHA-256. ABI is v16. See the [compatibility boundary](https://github.com/komAAmok/chrome_client/blob/main/docs/COMPATIBILITY_BOUNDARY.md).
+Core artifacts for nine platforms ship in the repository (Linux x86/x86_64/ARM64, Windows x86/x86_64/ARM64, macOS x86_64/ARM64), each with its ABI version, Chromium revision and SHA-256. ABI is v18. See the [compatibility boundary](https://github.com/komAAmok/chrome_client/blob/main/docs/COMPATIBILITY_BOUNDARY.md).
 
 [中文 README](https://github.com/komAAmok/chrome_client/blob/main/README.md) · [Build guide](https://github.com/komAAmok/chrome_client/blob/main/docs/BUILD.md) · [Compatibility boundary](https://github.com/komAAmok/chrome_client/blob/main/docs/COMPATIBILITY_BOUNDARY.md) · [Third-party notices](https://github.com/komAAmok/chrome_client/blob/main/THIRD_PARTY_NOTICES.md)
 
@@ -37,7 +37,7 @@ Core artifacts for nine platforms ship in the repository (Linux x86/x86_64/ARM64
 
 Core artifacts are in `core/binaries/<target>/`. Each artifact records the ABI
 version, Chromium revision, SHA-256 and runtime dependencies. The current ABI is
-v16.
+v18.
 
 ### Chrome profiles
 
@@ -590,7 +590,31 @@ Connection metadata and timeouts:
   `AsyncWebSocket.connect(..., ...)` or
   `AsyncWebSocket.open(socket, timeout=..., ...)`; exceeding
   them closes the socket with an error. The Core exposes no per-message
-  `max_size`, so that option is not offered.
+  `max_size`, so that option is not offered. These are the **receive** limits.
+- Send-queue bound (ABI 18): `max_send_queue_bytes` caps the bytes the Core has
+  accepted but not yet written to the socket. A `send()` past it raises
+  `WebSocketBackpressure` instead of closing the socket; retry once the queue
+  drains. The default of 0 means unbounded, which is the v17 behaviour and also
+  Chromium's own: while a write is in flight new frames pile into
+  `data_to_send_next_` with no ceiling (`websocket_channel.cc:941-948`), and
+  against a peer that never reads, 8000 x 256 KiB were all accepted with RSS at
+  254,752 KiB and no error at all. With a 1 MiB bound the same run holds 1.00 MiB
+  of queue depth (4.44 MiB accepted minus 3.44 MiB written; the latter is the
+  kernel socket buffer) at 2,412 KiB RSS (-99.1%), and the remaining 3927 sends
+  report `BACKPRESSURE`. Pass it to `Session.websocket(...)`,
+  `WebSocket(url=...)` / `connect(...)`, `AsyncSession.websocket(...)` or
+  `AsyncWebSocket.connect(...)`.
+- Closing-handshake deadline (ABI 18): `close_timeout` is how long `close()`
+  waits for the peer's close frame. The default is Chromium's own 60 s:
+  `close()` returns immediately but the TCP connection survives until the
+  handshake completes, measured at +60.1 s against a peer that never answers;
+  `close_timeout=1` closes at 1.00 s.
+- Fragmented messages: `recv()` joins a FIN=0 frame with the continuations that
+  follow it into one message (RFC 6455 5.4); `recv_fragment()` still returns one
+  frame at a time. A continuation's type is resolved by the Core onto the message
+  it continues (Chromium rewrites the opcode only for the **first** frame,
+  `websocket_channel.cc:834-841`), so the tail of a binary message reports
+  `binary` too.
 
 Two Chromium rules govern the handshake headers:
 
@@ -692,7 +716,7 @@ size ceiling, so a regression fails the build.
 
 | Path | Contents |
 | --- | --- |
-| `core/abi/` | Stable C ABI v16 |
+| `core/abi/` | Stable C ABI v18 |
 | `core/binaries/` | Nine audited Core targets |
 | `crates/minicronet/` | Rust safety layer, streams and lifetimes |
 | `bindings/python/` | Python 3.9–3.15 binding and the shared facade |

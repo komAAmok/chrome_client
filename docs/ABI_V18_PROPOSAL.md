@@ -710,3 +710,67 @@ ReleasePublicOwnership 的引用计数交接（websocket.cc:511-513），泄漏�
 
     P0 基线校准 → P1 WS 缺陷修复 → P2 ABI 落地（a/b 并行）
       → P3 资源收敛 → P4 绑定接线 → P5 九平台重建与归档
+
+---
+
+## 11. 落地之后的 review（2026-12-09）：五个真缺陷、一个撤回的修复
+
+这一节记录 ABI 18 提交（`7c60af0`）之后对已提交代码的一次通读结果。它不属于提案，
+但属于这份提案的验收：字段落地了，不等于调用方拿得到。
+
+### 11.1 五个缺陷
+
+| # | 位置 | 现象 | 为什么不报错 |
+| --- | --- | --- | --- |
+| 1 | `_python_impl/websockets.py` `WebSocket.__init__` | `WebSocket(url=..., max_send_queue_bytes=...)` 抛 `TypeError` | 构造函数的选项字典只 pop 旧字段名，新字段落进「unexpected options」分支 |
+| 2 | 同上 `AsyncWebSocket.connect` | 同样的 `TypeError` | 类方法的形参表没有这两个名字，`_connector` 的 lambda 也没有 |
+| 3 | `bindings/python36/src/lib.rs` `PyWebSocketEvent` | cp36 wheel 上每个 WS 事件都抛 `ValueError: not enough values to unpack` | 元组只改了现代 crate（4 → 5），facade 按 5 个解包；`audit-binding-surface.py` 比的是**名字** |
+| 4 | 同上 `PyEngine.websocket` | cp36 wheel 上**每次** WS 调用都抛 `TypeError` | facade 无条件传两个新关键字；门禁同样只比名字，不比参数表 |
+| 5 | `core/source/websocket.cc` + 两个 crate | continuation 帧的类型靠枚举猜：现代标 `text`、cp36 标 `binary` | 两条注释都引了 `websocket_channel.cc`，但漏掉「只对首帧改写 opcode」那个条件；测试的绿是由另一层的猜测提供的 |
+
+缺陷 3 和 4 是**已发布**的那一版（`7c60af0` 在 `origin/main` 上）就有的：cp36 wheel
+上的 WebSocket 完全不能用，而当时 284 个 Python 用例、35 符号 ABI 检查、九平台产物
+门禁全绿。
+
+### 11.2 修复落在哪一层
+
+- 1、2 属于绑定层（参数名的表达方式，Go 也要重写一遍）。
+- 3、4 属于绑定层与 Core 之间的**接线**：Core 侧早已正确，缺的是另一方跟上。
+- 5 属于 **Core**：按 §1.1 的主判据问一遍，「continuation 属于哪条消息」换成任何
+  语言都要重写，且答案需要回 Chromium 源码才能确定。所以 `OnMessage` 记住当前消息
+  类型，continuation 直接用它；ABI 头文件写明 `MN_WEBSOCKET_MESSAGE_CONTINUATION`
+  不会出现在回调的 `type` 上，两个 crate 的映射随之对齐。
+
+### 11.3 被撤回的一个"修复"
+
+审查中一度加了 `WebSocket::ReturnSendBytes()`，用来把「`Send()` 已记账但
+`SendOnNetworkThread` 早退没写出去」的字节退回去，注释写的理由是「否则队列欠账越积
+越多，socket 会永远报 BACKPRESSURE」。这句话不成立：早退的四个条件与 `Send()` 自己的
+第一道门是同一组且都单调，一旦早退条件成立，调用方下一次 `Send()` 拿到的是
+`INVALID_STATE`，永远走不到深度比较那一行。计数偏高只存在于一个已经死掉的 socket 上。
+
+结论：这 20 行 CAS 逻辑修的是一个**不可观察**的偏差，按「修改收益低则不改动」撤回。
+同一次审查里还发现 `websocket.h` 的成员注释把 `OnSendDataFrameDone` 说成「每次写完
+都触发」，而它在 `OnWriteDone` 里只在队列排空时触发
+（`net/websockets/websocket_channel.cc:589-598`）——注释已按事实改正。
+
+### 11.4 门禁的补强（都做了变异测试）
+
+| 门禁 | 新增比较 | 变异测试 |
+| --- | --- | --- |
+| `tools/audit-binding-surface.py` | 两个 crate 里同名 `type X = (..)` 别名的 **arity**（6 个共享别名）；同名 `PyEngine` 方法的**参数名序列** | 元组改回 4 元素 → 红；删掉 cp36 `websocket()` 的两个新参数 → 红 |
+| `tools/audit-python36-artifact.py` | HTTP 之外再加一条**真实分帧 WebSocket**（握手 + FIN=0/1 两帧） | 用 `HEAD` 版本的 crate 构建 → 报 `PyEngine.websocket() got an unexpected keyword argument`；把 FIN 恒置 true → 报「返回了 'Hel'」 |
+| `tools/audit-readme-abi-version.py`（新） | 两个 README 里"当前 ABI"的写法必须等于 header 的 `MN_ABI_VERSION`；历史陈述不受约束；每个文件必须至少命中一次 | README 改回 v16 → 非零退出并打印行号 |
+| `tools/audit-python-stubs.py` | 跟随 `Public = _Private` 类别名（`AsyncWebSocketConnector` 是 `_AsyncWebSocketConnector` 的别名，三个 dunder 因此被误报为「无运行时对应物」） | 把别名类的 `__aexit__` 改名 → 红；给 stub 加一个不存在的方法 → 红 |
+
+补强前 `audit-python-stubs.py` 在 HEAD 上是 7 错（其中 3 个是别名误报），现在 0 错。
+
+### 11.5 交付数字
+
+- 九平台产物全量重建并安装，`targets.json abi_version=18`，
+  `audit-core-source-fingerprint.py` 9/9 源于同一份 22 文件的源码
+  （`af5e2054808a33af8ba42f29e216051e76089ef222f1974c9d8078c1099607db`）；
+  linux-x86_64 8,666,672 字节、sha256 `6a6b71869cad59ea`，与重建前逐字节相同（可复现构建）。
+- `bindings/python/tests` 760 通过 / 1 skip；`cargo test --workspace` 全绿；
+  `cargo clippy` 两个 crate 均 `-D warnings` 干净。
+- cp36 wheel 重建后通过 artifact 门禁（abi 18、abi3、sync/redirect/async/websocket 四条路径）。

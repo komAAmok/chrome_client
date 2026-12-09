@@ -89,4 +89,10 @@ done
 # two gates a caller has to remember are one gate that nobody runs.
 python3 "$ROOT/tools/audit-readme-tables.py"
 
+# The ABI version the README states is a claim about core/abi/minicronet.h, and
+# audit-abi.sh pins that header to the FFI crate and the export lists but not to
+# the published introduction. Measured at ABI 18: both READMEs said v16 with
+# every gate green, because nothing read the sentence.
+python3 "$ROOT/tools/audit-readme-abi-version.py"
+
 printf 'README audit passed: PyPI description matches README.md for both wheels.\n'
