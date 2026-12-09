@@ -131,8 +131,16 @@ jobs:
           target: ${{ matrix.target }}
           manylinux: "2014"
           maturin-version: ${{ matrix.maturin-version || 'latest' }}
+          # LTO level per row. Native rows keep the manifest's fat LTO because it
+          # is worth 11.9% of the extension (measured on linux-x86_64: 536,448 fat
+          # against 600,168 thin). The armv7 row is emulated end to end under QEMU
+          # and there fat buys nothing: on that target the same crate measured
+          # 482,232 bytes fat against 482,224 thin, while fat roughly doubles the
+          # emulated compile (33 s against 14 s cross-compiled here, multiplied by
+          # the emulator in CI). It is also the row that failed.
           docker-options: >-
             -e MINICRONET_REQUIRE_NATIVE=1
+            -e CARGO_PROFILE_RELEASE_LTO=${{ contains(matrix.target, 'armv7') && 'thin' || 'fat' }}
             -e RUSTFLAGS=${{ matrix.rustflags || '' }}
             -e LD_LIBRARY_PATH=${{ github.workspace }}/core/binaries/${{ matrix.core-target }}:/io/core/binaries/${{ matrix.core-target }}:/usr/lib64:/lib64:/usr/lib:/lib:/usr/lib/aarch64-linux-gnu
             -e AUDITWHEEL_LD_LIBRARY_PATH=${{ github.workspace }}/core/binaries/${{ matrix.core-target }}:/io/core/binaries/${{ matrix.core-target }}:/usr/lib64:/lib64:/usr/lib:/lib:/usr/lib/aarch64-linux-gnu
@@ -193,6 +201,26 @@ jobs:
         run: |
           python3 -m pip install --disable-pip-version-check auditwheel
           auditwheel show dist/*.whl
+
+      # Runs only when something above failed, so the next failure is readable
+      # without downloading logs: a build killed for memory looks exactly like a
+      # compile error until the kernel log says "Killed process".
+      - name: Dump failure state
+        if: failure()
+        shell: bash
+        run: |
+          echo "::group::disk"
+          df -h || true
+          echo "::endgroup::"
+          echo "::group::memory"
+          free -m || true
+          echo "::endgroup::"
+          echo "::group::kernel (OOM killers)"
+          dmesg 2>/dev/null | tail -30 || echo "dmesg not readable"
+          echo "::endgroup::"
+          echo "::group::dist"
+          ls -la dist 2>/dev/null || echo "no dist"
+          echo "::endgroup::"
 
       - uses: actions/upload-artifact@v4
         with:
