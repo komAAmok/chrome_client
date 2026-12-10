@@ -59,13 +59,20 @@ PROBE_PROTOCOL = {"h1": "h1", "h2": "native", "h3": "h3"}
 
 # GREASE is per-connection by design.  The stable comparison removes it; the
 # stochastic check (not this matrix) is the place that asserts it was present.
-GREASE_HEX = {format(v, "x") for v in range(0x0A0A, 0xFAFA + 1, 0x1010)}
+# Supported groups are integers, so a hex-only test misses 19018/47802/... and
+# makes every capture look self-inconsistent.
+GREASE_VALUES = {0x0A0A + 0x1010 * index for index in range(16)}
+GREASE_HEX = {format(value, "x") for value in GREASE_VALUES}
 
 
 def is_grease(value) -> bool:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value in GREASE_VALUES
     text = str(value)
     if "GREASE" in text.upper():
         return True
+    if text.isdigit():
+        return int(text) in GREASE_VALUES
     return text.startswith("0x") and text[2:].lower() in GREASE_HEX
 
 
@@ -86,6 +93,8 @@ def value_id(value):
     """
     if isinstance(value, dict):
         return value.get("id") if value.get("id") is not None else value.get("name")
+    if isinstance(value, int):
+        return value
     text = str(value)
     match = re.search(r"\((?:0x)?([0-9a-fA-F]+)\)\s*$", text)
     if match:

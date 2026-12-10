@@ -82,6 +82,18 @@ class H3ComparisonTests(unittest.TestCase):
         self.assertEqual(matrix.h3_settings(record), matrix.h3_settings(with_grease))
 
 
+class GreaseTests(unittest.TestCase):
+    def test_numeric_grease_supported_group_is_removed(self):
+        # 19018 is 0x4A4A, one of the GREASE values Chrome rotates per
+        # connection.  A hex-only check leaves it in and makes every capture
+        # look like it disagrees with itself.
+        self.assertTrue(matrix.is_grease(19018))
+        self.assertEqual(matrix.degrease([19018, 29, 23, 24]), [29, 23, 24])
+        self.assertEqual(
+            matrix.tls_view(first_record(116, "h1"))["supported_groups"],
+            [29, 23, 24])
+
+
 class H2ComparisonTests(unittest.TestCase):
     def test_http2_settings_change_is_a_failure(self):
         reference = first_record(116, "h2")
