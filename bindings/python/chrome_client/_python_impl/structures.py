@@ -120,6 +120,51 @@ class Headers(CaseInsensitiveDict):
                 name, value = entry
                 self.add(name, value)
 
+    @classmethod
+    def _from_pairs(cls, pairs, encoding=None, deleted=()):
+        """Builds a :class:`Headers` from pairs already known to be strings.
+
+        ``Headers(pairs)`` replays every field through :meth:`add`, which runs
+        ``_text`` and ``lower`` on values that the Core, a cached plan or a
+        previous response already produced as strings.  This performs the same
+        appends -- duplicates join with ``, `` exactly as ``_store_add`` does --
+        without that round trip.
+
+        The encoding matters only for values that are not ``str``; callers that
+        pass anything else still get it converted, so this is a fast path, not
+        a different contract.  ``None`` values are not accepted: a removal is
+        spelled by :meth:`_remove`, and every caller here iterates fields that
+        exist.
+
+        Args:
+            pairs: An iterable of ``(name, value)`` pairs.
+            encoding: The encoding used for non-``str`` values.
+            deleted: Lower-cased names this object records as removed.
+
+        Returns:
+            A new :class:`Headers`.
+        """
+        clone = cls.__new__(cls)
+        clone._list = []
+        clone._deleted = list(deleted)
+        clone.encoding = encoding or "utf-8"
+        clone._store = OrderedDict()
+        append = clone._list.append
+        store = clone._store
+        for name, value in pairs:
+            if type(name) is not str:
+                name = _text(name)
+            if type(value) is not str:
+                value = _text(value, clone.encoding)
+            lowered = name.lower()
+            append((lowered, name, value))
+            existing = store.get(lowered)
+            if existing is None:
+                store[lowered] = (name, value)
+            else:
+                store[lowered] = (existing[0], existing[1] + ", " + value)
+        return clone
+
     def _store_add(self, lowered, name, value):
         """Appends one field to the joined value of *lowered* in ``_store``.
 

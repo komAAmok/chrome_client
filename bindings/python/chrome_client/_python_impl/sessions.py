@@ -22,7 +22,7 @@ import threading
 import time
 import warnings
 import weakref
-from collections import deque
+from collections import OrderedDict, deque
 from urllib.parse import unquote, urljoin, urlsplit
 
 try:
@@ -69,6 +69,12 @@ from .utils import (default_headers as _default_headers, get_netrc_auth,
 #: nothing, because the queue is empty (not the ceiling) when a single-response
 #: drain ends.  See docs/NEXT_STEPS.md, "提案 2：批量唤醒投递".
 ASYNC_POLL_BATCH = 64
+
+#: Compiled header sets a session keeps.  A crawler presents the same profile,
+#: the same field values and a handful of origins, so the entries that matter
+#: are few; the ceiling exists to bound memory when a caller varies a field
+#: per request, where every entry would miss anyway.
+_HEADER_CACHE_SIZE = 512
 
 #: Hops Chromium follows inside one ``URLRequest``, from
 #: ``net::URLRequest::kMaxRedirects`` (net/url_request/url_request.h:110:
@@ -2376,6 +2382,28 @@ class _AsyncState(object):
             self.future.cancel()
 
 
+def _data_body(request):
+    """True when the body is form-encoded, the plan's signal for ``Origin``.
+
+    ``data_body`` is not "some bytes exist".  A raw string/bytes body and a
+    streamed upload have no form Content-Type; treating them as form data made
+    the plan assert ``application/x-www-form-urlencoded`` for a body that never
+    had it.
+
+    Args:
+        request: The caller's :class:`Request`.
+
+    Returns:
+        ``True`` when ``data=`` produced a form-encoded body.
+    """
+    data = getattr(request, "data", None)
+    return bool(data) \
+        and getattr(request, "json", None) is None \
+        and not getattr(request, "files", None) \
+        and not isinstance(data, (str, bytes, bytearray, memoryview)) \
+        and not _multipart.is_stream_body(data)
+
+
 class _RequestExecution(object):
     """One prepared request on a pinned lease, shared by both drivers.
 
@@ -2901,6 +2929,10 @@ class BaseSession(object):
         #: gains over the capture, so it is opt-in and reported by header_allow.
         self._header_allow = _normalize_header_allow(header_allow)
         self._dropped_headers = {}
+        #: Compiled header results, keyed by everything that decides them.
+        #: See :meth:`_header_cache_key`; the value is ``(pairs, deleted,
+        #: header_order)`` so no ``Headers`` object is shared across requests.
+        self._header_cache = OrderedDict()
         if headers:
             self.headers.update(headers)
         self.cookies = cookiejar_from_dict(cookies) \
@@ -3226,7 +3258,113 @@ class BaseSession(object):
         self._flush_pending_store_cookies()
         return prepared
 
+    def _header_cache_key(self, request, prepared, data_body):
+        """Returns the identity of a compiled header set, or ``None``.
+
+        Every input :meth:`_browser_headers_uncached` reads is in the key,
+        including the caller's *values* and the request's origin.  A key built
+        from field names alone would let one request's ``Referer``/``Origin``
+        reach another: ``build_plan`` copies caller values into its output
+        (header_plan.py, ``set_value``), so a value is part of the result and
+        not decoration.
+
+        Args:
+            request: The caller's :class:`Request`.
+            prepared: The :class:`PreparedRequest` being built.
+            data_body: Whether the body is form-encoded, already computed.
+
+        Returns:
+            A hashable tuple, or ``None`` when an input is not a string -- the
+            caller then takes the uncached path.
+        """
+        headers = request.headers
+        if headers is None:
+            caller_pairs = ()
+            caller_deleted = ()
+        elif isinstance(headers, Headers):
+            caller_pairs = tuple(headers.multi_items())
+            caller_deleted = tuple(sorted(headers.deleted_names))
+        else:
+            try:
+                items = headers.items()
+            except AttributeError:
+                return None
+            pairs = []
+            for name, value in items:
+                if type(name) is not str:
+                    return None
+                if value is not None and type(value) is not str:
+                    return None
+                pairs.append((name, value))
+            caller_pairs = tuple(pairs)
+            caller_deleted = tuple(sorted(self._deleted_headers(headers)))
+        session_headers = self.headers
+        if not isinstance(session_headers, Headers):
+            return None
+        request_context = getattr(request, "request_context", None)
+        if request_context is not None and type(request_context) is not str:
+            return None
+        key = (
+            self.impersonate,
+            bool(self.default_headers),
+            self.accept_language,
+            self.platform,
+            session_headers.deleted_names,
+            tuple(session_headers.multi_items()),
+            getattr(request, "impersonate", None),
+            bool(getattr(request, "_profile_explicit", False)),
+            prepared.header_order,
+            request.method.upper() if request.method else "GET",
+            self._absolute_url(request.url),
+            request_context,
+            caller_pairs,
+            caller_deleted,
+            getattr(request, "json", None) is not None,
+            data_body,
+        )
+        try:
+            hash(key)
+        except TypeError:
+            # A caller-supplied ``header_order`` or ``request_context`` that is
+            # not hashable cannot key a cache; the uncached path still serves it.
+            return None
+        return key
+
     def _browser_headers(self, request, prepared):
+        """Returns the header set this request puts on the wire.
+
+        The compiled result is reused while every input that decides it is
+        unchanged (see :meth:`_header_cache_key`).  What is stored is the pair
+        list and the resulting ``header_order``, not a ``Headers`` object, so
+        the object handed to ``PreparedRequest.prepare`` is never shared
+        between requests.
+
+        Args:
+            request: The caller's :class:`Request`.
+            prepared: The :class:`PreparedRequest` being built.
+
+        Returns:
+            The merged :class:`Headers`.
+        """
+        data_body = _data_body(request)
+        key = self._header_cache_key(request, prepared, data_body)
+        cache = self._header_cache
+        if key is not None:
+            cached = cache.get(key)
+            if cached is not None:
+                pairs, deleted, order = cached
+                prepared.header_order = order
+                return Headers._from_pairs(pairs, deleted=deleted)
+        headers = self._browser_headers_uncached(request, prepared, data_body)
+        if key is not None and headers is not None:
+            if len(cache) >= _HEADER_CACHE_SIZE:
+                cache.popitem(last=False)
+            cache[key] = (tuple(headers.multi_items()),
+                          tuple(headers.deleted_names),
+                          prepared.header_order)
+        return headers
+
+    def _browser_headers_uncached(self, request, prepared, data_body):
         """Merges the profile's captured header set under the caller's headers.
 
         ``impersonate=`` used to own only the ``User-Agent`` version string, so a
@@ -3256,6 +3394,8 @@ class BaseSession(object):
             prepared: The :class:`PreparedRequest` being built; its
                 ``header_order`` is set from the profile when the caller did not
                 pick an order of its own.
+            data_body: Whether ``data=`` produced a form-encoded body; see
+                :func:`_data_body`.
 
         Returns:
             The merged :class:`Headers`.
@@ -3294,16 +3434,6 @@ class BaseSession(object):
         # navigation capture path below; a plan is only used when a capture of
         # the same release exists.
         caller_pairs = caller.multi_items() if caller is not None else ()
-        data = getattr(request, "data", None)
-        # ``data_body`` is the plan's signal for a form-encoded body, not just
-        # "some bytes exist".  A raw string/bytes body and a streamed upload
-        # have no form Content-Type; treating them as form data made the plan
-        # assert application/x-www-form-urlencoded for a body that never had it.
-        data_body = bool(data) \
-            and getattr(request, "json", None) is None \
-            and not getattr(request, "files", None) \
-            and not isinstance(data, (str, bytes, bytearray, memoryview)) \
-            and not _multipart.is_stream_body(data)
         context = infer_context(
             (request.method or "GET").upper(), self._absolute_url(request.url),
             getattr(request, "request_context", None),
@@ -3321,9 +3451,9 @@ class BaseSession(object):
                        "transfer-encoding"}
         has_owned = any(name.lower() in owned_names for name, _ in caller_pairs)
         if plan is not None and not prepared.header_order and not has_owned:
-            ordered = Headers()
-            for name, value in plan:
-                ordered.add(name, value)
+            # The plan is an ordered list of string pairs already; going through
+            # add() would re-run _text and lower on each name and value.
+            ordered = Headers._from_pairs(plan)
             if caller is not None:
                 for name in caller.deleted_names:
                     ordered._remove(name)
@@ -4561,10 +4691,9 @@ class BaseSession(object):
         if header_fields is not None:
             # The Core already split the block; building Headers from it is a
             # copy, not a parse. That is the point of the ABI change: Chromium
-            # owns the grammar once, for every binding.
-            headers = Headers()
-            for name, value in header_fields:
-                headers.add(name, value)
+            # owns the grammar once, for every binding.  The fields are strings
+            # by construction, so the fast constructor applies.
+            headers = Headers._from_pairs(header_fields)
             status_line = compose_status_line(status_code, reason_phrase)
         else:
             # Only for a hop the Core never saw: a redirect assembled from the

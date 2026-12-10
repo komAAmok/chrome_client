@@ -357,6 +357,24 @@ def get_environ_proxies(url, no_proxy=None):
     return proxies
 
 
+#: ``(stamp, map)``, replaced as one tuple: a reader that loaded the module
+#: global cannot observe a new stamp beside an old map.
+_proxy_map_cache = None
+
+
+def _proxy_stamp():
+    """Returns the current values of the eight proxy variables.
+
+    Both spellings are read because the mapping is case-insensitive on Windows
+    but not on POSIX, where ``requests`` honours either case.
+    """
+    environ = os.environ
+    get = environ.get
+    return (get("http_proxy"), get("https_proxy"), get("all_proxy"),
+            get("no_proxy"), get("HTTP_PROXY"), get("HTTPS_PROXY"),
+            get("ALL_PROXY"), get("NO_PROXY"))
+
+
 def environ_proxy_map():
     """Every ``*_proxy`` environment variable, keyed by scheme.
 
@@ -371,6 +389,12 @@ def environ_proxy_map():
     ``HTTP_PROXY`` becomes ``http`` because the suffix is stripped after
     lower-casing, exactly as ``requests`` does it.
 
+    The result is cached and invalidated by reading the eight proxy variables:
+    a process that never touches them pays eight lookups instead of a scan.
+    ``os.environ`` is the only source, so an assignment through it -- the only
+    spelling that updates it -- is seen.  Callers must treat the returned dict
+    as read-only; :func:`resolve_proxies` already does.
+
     Returns:
         ``{scheme: url}``, or ``None`` when no proxy variable carries a value.
 
@@ -378,6 +402,18 @@ def environ_proxy_map():
         >>> environ_proxy_map()      # doctest: +SKIP
         {'http': 'http://127.0.0.1:8080'}
     """
+    global _proxy_map_cache
+    stamp = _proxy_stamp()
+    cached = _proxy_map_cache
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    found = _environ_proxy_map_uncached()
+    _proxy_map_cache = (stamp, found)
+    return found
+
+
+def _environ_proxy_map_uncached():
+    """Scans the environment once.  Called only when the stamp changed."""
     found = None
     # os.environ is a live view over a dict of encoded keys, and its iterator
     # decodes every one of them to build each name: 78 bytes.decode calls per
