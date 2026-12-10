@@ -103,8 +103,15 @@ and 300 KB responses will flip-flop; the remedy is an explicit
 
 ## 6. Not done
 
-- No branch has been compiled, imported or tested. The first CI run is the
-  real gate, in particular for PR2 (Rust) and PR4 (new constructor argument).
+- Update 2026-12-10: `Rust structure CI` passed on the whole chain (PR4 at
+  309adf4, 7m36s: `check` 1m04s, `python-regression` 4m22s). That covers the
+  compile and the Python regression suite, closed and async; it says nothing
+  about speed, and no benchmark has run.
+- The first CI run failed on `audit-python-stubs.py`: PR4 added a constructor
+  keyword and did not add it to `sessions.pyi`, and `api.pyi`'s
+  `session()`/`async_session()` needed the same keyword. Fixed in the same
+  commit with `tools/expand-verb-signatures.py`. Every other branch in the
+  chain inherits the fix because they are stacked.
 - The A/B gate has never been dispatched, so the 5% threshold is a guess.
 - `PySession.fetch`, `fetch_many`, and folding the async completion events
   from three to one are described in the plan and not implemented.
