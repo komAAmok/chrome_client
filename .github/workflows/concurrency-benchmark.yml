@@ -1,0 +1,129 @@
+name: Concurrency benchmark (CPython 3.10)
+
+# The comparison the project could not make before: same interpreter, same
+# machine, same endpoint, chrome_client against cycronet, sync against async.
+#
+# Nothing here builds locally. The wheel path is not reused because the
+# benchmark only needs the extension importable, and building it against the
+# committed Core is two minutes instead of an hour of manylinux.
+on:
+  workflow_dispatch:
+    inputs:
+      requests:
+        description: Requests per local scenario
+        default: "600"
+      concurrency:
+        description: In-flight requests for the first profile
+        default: "32"
+  push:
+    branches:
+      - test/concurrency-stress
+    paths:
+      - "tools/bench-concurrency.py"
+      - ".github/workflows/concurrency-benchmark.yml"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  MINICRONET_REQUIRE_NATIVE: "1"
+
+jobs:
+  bench:
+    name: py3.10 / chrome_client vs cycronet
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          # The user asked for 3.10 specifically; pinning the minor keeps the
+          # two libraries on the same interpreter across reruns.
+          python-version: "3.10"
+
+      - name: Install Core runtime dependencies
+        # The Core links NSS for the system trust store; the remote scenario
+        # needs it even though the loopback one does not.
+        run: sudo apt-get update && sudo apt-get install -y libnss3
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build the native extension against the committed Core
+        run: cargo build --release -p chrome-client-python
+        env:
+          MINICRONET_CORE_DIR: ${{ github.workspace }}/core/binaries/linux-x86_64
+
+      - name: Import chrome_client and record the interpreter
+        run: |
+          python -VV
+          python -c "import chrome_client; print('chrome_client', chrome_client.__version__, chrome_client.core_version())"
+        env:
+          PYTHONPATH: ${{ github.workspace }}/bindings/python:${{ github.workspace }}/target/release
+          MINICRONET_CORE_DIR: ${{ github.workspace }}/core/binaries/linux-x86_64
+          LD_LIBRARY_PATH: ${{ github.workspace }}/core/binaries/linux-x86_64
+
+      - name: Install cycronet
+        # Optional on purpose: if the wheel cannot load on this runner the
+        # benchmark still reports the project's own numbers and marks the
+        # competitor unavailable, rather than turning a missing wheel into a
+        # red build with no data.
+        continue-on-error: true
+        run: |
+          python -m pip install --disable-pip-version-check cycronet
+          python -c "import cycronet; print('cycronet', getattr(cycronet, '__version__', '?'))"
+
+      - name: Benchmark, 600 requests / 32 in flight
+        run: |
+          python tools/bench-concurrency.py \
+            --requests ${{ github.event.inputs.requests || 600 }} \
+            --concurrency ${{ github.event.inputs.concurrency || 32 }} \
+            --json-out bench-32.json \
+            --markdown-out bench-32.md
+        env:
+          PYTHONPATH: ${{ github.workspace }}/bindings/python:${{ github.workspace }}/target/release
+          MINICRONET_CORE_DIR: ${{ github.workspace }}/core/binaries/linux-x86_64
+          LD_LIBRARY_PATH: ${{ github.workspace }}/core/binaries/linux-x86_64
+
+      - name: Benchmark, 1200 requests / 128 in flight
+        # The second profile is where the two bindings separate: per-request
+        # Python overhead and per-connection cost both show up at 128 in flight.
+        run: |
+          python tools/bench-concurrency.py \
+            --requests 1200 --concurrency 128 \
+            --json-out bench-128.json \
+            --markdown-out bench-128.md
+        env:
+          PYTHONPATH: ${{ github.workspace }}/bindings/python:${{ github.workspace }}/target/release
+          MINICRONET_CORE_DIR: ${{ github.workspace }}/core/binaries/linux-x86_64
+          LD_LIBRARY_PATH: ${{ github.workspace }}/core/binaries/linux-x86_64
+
+      - name: Summarise
+        run: |
+          echo "### 32 in flight" >> "$GITHUB_STEP_SUMMARY"
+          cat bench-32.md >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "### 128 in flight" >> "$GITHUB_STEP_SUMMARY"
+          cat bench-128.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: concurrency-bench-py310
+          path: |
+            bench-32.json
+            bench-32.md
+            bench-128.json
+            bench-128.md
+          if-no-files-found: error
+
+      - name: Run the new stress suite on this interpreter
+        # Same file the regression job runs on 3.12, here on 3.10 so the
+        # benchmark's interpreter is not the one place it never ran. It runs
+        # after the artifacts are uploaded so a regression here still leaves
+        # the measurements behind.
+        run: python -m unittest discover -s bindings/python/tests -p "test_concurrency_stress.py" -v
+        env:
+          PYTHONPATH: ${{ github.workspace }}/bindings/python:${{ github.workspace }}/target/release
+          MINICRONET_CORE_DIR: ${{ github.workspace }}/core/binaries/linux-x86_64
+          LD_LIBRARY_PATH: ${{ github.workspace }}/core/binaries/linux-x86_64
