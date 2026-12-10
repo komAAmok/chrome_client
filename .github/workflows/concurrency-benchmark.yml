@@ -86,10 +86,16 @@ jobs:
           certutil -N -d "sql:$HOME/.local/share/pki/nssdb" --empty-password || true
 
       - name: Benchmark, 600 requests / 32 in flight
+        # Remote is skipped: tls.peet.ws throttles a runner that opens 24 h2
+        # streams (chrome_client saw a 5.3 s median, cycronet got
+        # ERR_HTTP2_SERVER_REFUSED_STREAM on 105 of 120 requests), so those
+        # numbers measure the endpoint's rate limiter, not the binding. The
+        # --remote-url path stays for manual runs against a cooperative host.
         run: |
           python tools/bench-concurrency.py \
             --requests ${{ github.event.inputs.requests || 600 }} \
             --concurrency ${{ github.event.inputs.concurrency || 32 }} \
+            --skip-remote \
             --json-out bench-32.json \
             --markdown-out bench-32.md
         env:

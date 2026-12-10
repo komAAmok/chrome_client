@@ -417,11 +417,10 @@ def _cell_main(argv):
 
 def _spawn(library, scenario, mode, args, url, timeout_s, requests=None, concurrency=None):
     out_path = tempfile.mktemp(suffix=".json")
-    if requests is None or concurrency is None:
-        if scenario == "local":
-            requests, concurrency = args.requests, args.concurrency
-        else:
-            requests, concurrency = args.remote_requests, args.remote_concurrency
+    if requests is None:
+        requests = args.requests if scenario == "local" else args.remote_requests
+    if concurrency is None:
+        concurrency = args.concurrency if scenario == "local" else args.remote_concurrency
     command = [
         sys.executable, os.path.abspath(__file__), "--cell",
         library, scenario, mode, out_path,
