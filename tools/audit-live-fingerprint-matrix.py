@@ -191,18 +191,31 @@ def stable_json(value):
     return json.dumps(value, ensure_ascii=True, sort_keys=True)
 
 
-def field_check(name, reference, actual, getter):
+def field_check(name, reference, actual, getter, allowed=None):
+    actual_values = {stable_json(getter(record)) for record in actual}
+    if allowed is not None:
+        # A known conditional field: every actual value must be one of the
+        # values the reference era permits.  This is a narrowed exception, not
+        # a general "anything in the reference passes" rule.
+        outside = actual_values - allowed
+        return {
+            "field": name,
+            "status": "PASS" if not outside else "FAIL",
+            "expected": [json.loads(value) for value in sorted(allowed)],
+            "actual": [json.loads(value) for value in sorted(actual_values)],
+            "detail": "conditional padding era: the extension and its length "
+                      "move together with the ECH GREASE payload",
+        }
     expected_values = {stable_json(getter(record)) for record in reference}
     if len(expected_values) != 1:
         return {
             "field": name,
             "status": "REFERENCE_UNSTABLE",
             "expected": sorted(expected_values),
-            "actual": sorted({stable_json(getter(record)) for record in actual}),
+            "actual": sorted(actual_values),
             "detail": "the captured reference disagrees with itself",
         }
     expected = next(iter(expected_values))
-    actual_values = {stable_json(getter(record)) for record in actual}
     if actual_values == {expected}:
         return {
             "field": name,
@@ -217,6 +230,28 @@ def field_check(name, reference, actual, getter):
         "actual": [json.loads(value) for value in sorted(actual_values)],
         "detail": "stable field differs from the captured reference",
     }
+
+
+# Chrome 119..123 pads conditionally: the padding extension appears only when
+# the per-connection ECH GREASE payload leaves the ClientHello inside the
+# 256..511 byte window.  The existing align-live-fingerprint tool documents the
+# same rule; without it, a reference that contains both variants looks
+# self-inconsistent and every comparison in that era is a false FAIL.
+CONDITIONAL_PADDING_ERA = range(119, 124)
+CONDITIONAL_PADDING_WIDTH = {"h1": 52, "h2": 28}
+
+
+def conditional_padding_allowed(major, protocol, field, reference):
+    if protocol not in CONDITIONAL_PADDING_WIDTH:
+        return None
+    if major not in CONDITIONAL_PADDING_ERA:
+        return None
+    if field == "padding_data_length":
+        return {stable_json(None), stable_json(CONDITIONAL_PADDING_WIDTH[protocol])}
+    if field == "extension_ids":
+        return {stable_json(tls_view(record)["extension_ids"])
+                for record in reference}
+    return None
 
 
 TLS_FIELDS = (
@@ -367,10 +402,24 @@ def blocked_network(protocol, issuer):
     }
 
 
-def compare_h2(reference, records):
+def compare_h2(major, reference, records):
     """Stable-field checks for records that actually negotiated HTTP/2."""
-    return [field_check(name, reference, records, getter)
-            for name, getter in H2_FIELDS]
+    checks = []
+    for name, getter in H2_FIELDS:
+        checks.append(field_check(
+            name, reference, records, getter,
+            conditional_padding_allowed(major, "h2", name, reference)))
+    return checks
+
+
+def compare_h1(major, reference, records):
+    """Stable-field checks for a forced HTTP/1.1 ClientHello."""
+    checks = []
+    for name, getter in TLS_FIELDS:
+        checks.append(field_check(
+            name, reference, records, getter,
+            conditional_padding_allowed(major, "h1", name, reference)))
+    return checks
 
 
 def check_h2(major, profile, issuer, repeat, delay, retry):
@@ -438,7 +487,7 @@ def check_h2(major, profile, issuer, repeat, delay, retry):
             },
         }
 
-    checks = compare_h2(reference, http2_records)
+    checks = compare_h2(major, reference, http2_records)
     return {
         "protocol": "h2",
         "status": classify_checks(checks),
@@ -486,8 +535,7 @@ def check_h1(major, profile, issuer, repeat, delay, retry):
             }],
             "facts": {"errors": errors},
         }
-    checks = [field_check(name, reference, records, getter)
-              for name, getter in TLS_FIELDS]
+    checks = compare_h1(major, reference, records)
     return {
         "protocol": "h1",
         "status": classify_checks(checks),

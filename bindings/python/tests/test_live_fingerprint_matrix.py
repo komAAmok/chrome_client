@@ -27,6 +27,12 @@ def first_record(major, protocol):
     return json.loads(lines[0])
 
 
+def all_records(major, protocol):
+    path = PROFILES / ("chrome_%d" % major) / protocol / "captures.json"
+    return [json.loads(line) for line in path.read_text().splitlines()
+            if line.strip()]
+
+
 class H3ComparisonTests(unittest.TestCase):
     def test_exact_capture_is_a_pass(self):
         reference = first_record(116, "h3")
@@ -94,6 +100,19 @@ class GreaseTests(unittest.TestCase):
             [29, 23, 24])
 
 
+class ConditionalPaddingTests(unittest.TestCase):
+    def test_reference_variants_are_both_allowed_in_119_to_123(self):
+        # Chrome 119..123 pads only when the ECH GREASE payload leaves the
+        # ClientHello in the 256..511 byte window.  A reference with both
+        # variants is valid data, not a broken comparator input.
+        for protocol, comparator in (("h1", matrix.compare_h1),
+                                     ("h2", matrix.compare_h2)):
+            records = all_records(119, protocol)
+            statuses = {check["status"]
+                        for check in comparator(119, records, records)}
+            self.assertEqual(statuses, {"PASS"}, protocol)
+
+
 class H2ComparisonTests(unittest.TestCase):
     def test_http2_settings_change_is_a_failure(self):
         reference = first_record(116, "h2")
@@ -103,7 +122,7 @@ class H2ComparisonTests(unittest.TestCase):
                 frame["settings"][0] = "HEADER_TABLE_SIZE = 1"
                 break
         checks = {check["field"]: check["status"]
-                  for check in matrix.compare_h2([reference], [actual])}
+                  for check in matrix.compare_h2(116, [reference], [actual])}
         self.assertEqual(checks["http2_settings"], "FAIL")
 
 
