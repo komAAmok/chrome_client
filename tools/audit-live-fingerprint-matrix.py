@@ -62,7 +62,7 @@ PROBE_PROTOCOL = {"h1": "h1", "h2": "native", "h3": "h3"}
 # Supported groups are integers, so a hex-only test misses 19018/47802/... and
 # makes every capture look self-inconsistent.
 GREASE_VALUES = {0x0A0A + 0x1010 * index for index in range(16)}
-GREASE_HEX = {format(value, "x") for value in GREASE_VALUES}
+GREASE_HEX = {f"{value:04x}" for value in GREASE_VALUES}
 
 
 def is_grease(value) -> bool:

@@ -99,6 +99,16 @@ class GreaseTests(unittest.TestCase):
             matrix.tls_view(first_record(116, "h1"))["supported_groups"],
             [29, 23, 24])
 
+    def test_zero_padded_grease_hex_is_removed(self):
+        # 0x0A0A is the only GREASE value whose shortest hex form, "a0a",
+        # differs from the four-digit form that captures use.  Both spellings
+        # must be filtered.
+        self.assertTrue(matrix.is_grease("0x0a0a"))
+        self.assertTrue(matrix.is_grease("0xa0a"))
+        self.assertEqual(
+            matrix.degrease(["0x0a0a", "0x4a4a", "X25519 (29)"]),
+            ["X25519 (29)"])
+
 
 class ConditionalPaddingTests(unittest.TestCase):
     def test_reference_variants_are_both_allowed_in_119_to_123(self):
