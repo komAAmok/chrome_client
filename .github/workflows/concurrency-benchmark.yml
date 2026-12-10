@@ -112,6 +112,19 @@ jobs:
           MINICRONET_CORE_DIR: ${{ github.workspace }}/core/binaries/linux-x86_64
           LD_LIBRARY_PATH: ${{ github.workspace }}/core/binaries/linux-x86_64
 
+      - name: Benchmark, scaling sweep 1 to 128 in flight
+        # One point says which library is faster; the curve says where each one
+        # stops scaling, which is the part a caller has to plan around.
+        run: |
+          python tools/bench-concurrency.py \
+            --requests 800 --sweep 1,8,32,64,128 \
+            --json-out bench-sweep.json \
+            --markdown-out bench-sweep.md
+        env:
+          PYTHONPATH: ${{ github.workspace }}/bindings/python:${{ github.workspace }}/target/release
+          MINICRONET_CORE_DIR: ${{ github.workspace }}/core/binaries/linux-x86_64
+          LD_LIBRARY_PATH: ${{ github.workspace }}/core/binaries/linux-x86_64
+
       - name: Summarise
         run: |
           echo "### 32 in flight" >> "$GITHUB_STEP_SUMMARY"
@@ -119,6 +132,9 @@ jobs:
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "### 128 in flight" >> "$GITHUB_STEP_SUMMARY"
           cat bench-128.md >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Scaling sweep" >> "$GITHUB_STEP_SUMMARY"
+          cat bench-sweep.md >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -128,6 +144,8 @@ jobs:
             bench-32.md
             bench-128.json
             bench-128.md
+            bench-sweep.json
+            bench-sweep.md
           if-no-files-found: error
 
       - name: Run the new stress suite on this interpreter

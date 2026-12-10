@@ -39,6 +39,10 @@ response removes the fixture as the bottleneck.
 ``cycronet`` is optional: when its wheel is missing or does not import, the cell
 records ``available: false`` with the reason and the run continues. Only
 ``chrome_client`` failures set a non-zero exit status.
+
+``--sweep 1,8,32,64,128`` replaces the single-point profiles with a local
+scaling curve: one point says which library is faster, the curve says where each
+one stops scaling.
 """
 
 import argparse
@@ -411,12 +415,13 @@ def _cell_main(argv):
     return 0
 
 
-def _spawn(library, scenario, mode, args, url, timeout_s):
+def _spawn(library, scenario, mode, args, url, timeout_s, requests=None, concurrency=None):
     out_path = tempfile.mktemp(suffix=".json")
-    if scenario == "local":
-        requests, concurrency = args.requests, args.concurrency
-    else:
-        requests, concurrency = args.remote_requests, args.remote_concurrency
+    if requests is None or concurrency is None:
+        if scenario == "local":
+            requests, concurrency = args.requests, args.concurrency
+        else:
+            requests, concurrency = args.remote_requests, args.remote_concurrency
     command = [
         sys.executable, os.path.abspath(__file__), "--cell",
         library, scenario, mode, out_path,
@@ -497,6 +502,9 @@ def main(argv=None):
     parser.add_argument("--remote-concurrency", type=int, default=24)
     parser.add_argument("--skip-remote", action="store_true")
     parser.add_argument("--only", default="", help="comma-separated libraries to run")
+    parser.add_argument("--sweep", default="",
+                        help="comma-separated in-flight values: local scaling curve instead "
+                             "of the single-point profiles")
     parser.add_argument("--json-out")
     parser.add_argument("--markdown-out")
     args = parser.parse_args(argv)
@@ -505,12 +513,16 @@ def main(argv=None):
         libraries = [name.strip() for name in args.only.split(",") if name.strip()]
     else:
         libraries = ["chrome_client", "cycronet"]
+    concurrencies = [int(value) for value in args.sweep.split(",") if value.strip()]
+    if concurrencies and args.requests < 1:
+        parser.error("--requests must be positive")
 
     rows = []
     server_proc = None
     local_url = ""
     try:
-        scenarios = ["local"] + ([] if args.skip_remote else ["remote"])
+        scenarios = ["local"] if concurrencies else (
+            ["local"] + ([] if args.skip_remote else ["remote"]))
         if "local" in scenarios:
             # The fixture runs in its own process. In-process it competed with
             # the client for the GIL and capped every library at ~3.4k rps,
@@ -526,20 +538,25 @@ def main(argv=None):
             url = local_url if scenario == "local" else args.remote_url
             for library in libraries:
                 for mode in ("sync", "async"):
-                    print("running %s / %s / %s ..." % (library, scenario, mode), flush=True)
-                    row = _spawn(library, scenario, mode, args, url, timeout_s=240)
-                    rows.append(row)
-                    if "error" in row:
-                        print("  FAILED: %s" % row["error"], flush=True)
-                        if row.get("stderr_tail"):
-                            print("  stderr: %s" % row["stderr_tail"].replace("\n", " | "),
+                    points = concurrencies or [None]
+                    for point in points:
+                        print("running %s / %s / %s%s ..."
+                              % (library, scenario, mode,
+                                 "" if point is None else " @ %d" % point), flush=True)
+                        row = _spawn(library, scenario, mode, args, url, timeout_s=240,
+                                     concurrency=point)
+                        rows.append(row)
+                        if "error" in row:
+                            print("  FAILED: %s" % row["error"], flush=True)
+                            if row.get("stderr_tail"):
+                                print("  stderr: %s" % row["stderr_tail"].replace("\n", " | "),
+                                      flush=True)
+                        elif row.get("available") is False:
+                            print("  unavailable: %s" % row.get("reason"), flush=True)
+                        else:
+                            print("  rps=%.1f p50=%.2fms p95=%.2fms errors=%d"
+                                  % (row["rps"], row["p50_ms"], row["p95_ms"], row["errors"]),
                                   flush=True)
-                    elif row.get("available") is False:
-                        print("  unavailable: %s" % row.get("reason"), flush=True)
-                    else:
-                        print("  rps=%.1f p50=%.2fms p95=%.2fms errors=%d"
-                              % (row["rps"], row["p50_ms"], row["p95_ms"], row["errors"]),
-                              flush=True)
     finally:
         if server_proc is not None:
             server_proc.terminate()
