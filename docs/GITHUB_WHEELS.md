@@ -36,7 +36,7 @@ macOS 10.12–12 上装成功，然后在 `import` 时 dlopen 失败——用户
 
 ## Windows ARM64 的 Python 3.6 wheel
 
-矩阵里现在有 `aarch64-pc-windows-msvc` + `binding: python36` 一行，产出的文件名是 `chrome_client-<version>-cp36-abi3-win_arm64.whl`。这一行长期缺失，最早的口径是「官方没有可用的 Python 3.6 ARM64 构建和对应导入库」；把这句话拆开看，只有后半句是真的：
+矩阵里现在有 `aarch64-pc-windows-msvc` + `binding: python36` 一行，产出的文件名是 `chrome_client-<version>-cp36-abi3-win_arm64.whl`。这一行长期缺失，最早的口径是「官方没有可用的 Python 3.6 ARM64 构建和对应导入库」；这句话的前半段不成立，后半段也只对了一半——ARM64 的 `python3.lib` 一直存在，缺的是把它交给 PyO3 0.15.1 的方式：
 
 - 不需要 Python 3.6 的 ARM64 解释器。`bindings/python36` 是 `abi3-py36`，扩展模块只引用 3.6 时代的稳定 ABI 入口，链接时只需要 Windows 的稳定 ABI 导入库 `python3.lib`。这个 `.lib` **只与架构相关、与版本无关**，任何 CPython >= 3.11 的 Windows ARM64 发行版里都有。
 - 真正缺的是「ARM64 的 `python3.lib` + 跨编译配置」。PyO3 0.15.1 没有 `generate-import-lib` feature（那是 0.16.4 才有的），不能自己合成导入库：它把 `WINDOWS_ABI3_LIB_NAME` 硬编码成 `python3`，从 `PYO3_CROSS_LIB_DIR` 取搜索路径（`pyo3-build-config-0.15.1/src/impl_.rs` 的 `windows_hardcoded_cross_compile`）。不设这套环境变量时，构建脚本会去探测宿主 x86_64 的 3.6 解释器，把 x64 的 `python36.lib` 交给链接器，链接 ARM64 DLL 时会直接报 machine type 冲突。
