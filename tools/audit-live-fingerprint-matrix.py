@@ -73,7 +73,10 @@ def is_grease(value) -> bool:
         return True
     if text.isdigit():
         return int(text) in GREASE_VALUES
-    return text.startswith("0x") and text[2:].lower() in GREASE_HEX
+    lowered = text.lower()
+    if lowered.startswith("0x"):
+        return lowered[2:].zfill(4) in GREASE_HEX
+    return False
 
 
 def degrease(values):
