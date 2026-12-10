@@ -47,9 +47,12 @@ one stops scaling.
 
 import argparse
 import asyncio
+import http.client
 import json
+import multiprocessing
 import os
 import platform
+import signal
 import socket
 import subprocess
 import sys
@@ -57,6 +60,7 @@ import tempfile
 import threading
 import time
 import traceback
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
 PAYLOAD = b"x" * 4096
@@ -69,18 +73,15 @@ class LocalServer(object):
     """Raw-socket HTTP/1.1 responder: one ``sendall`` per response.
 
     Keep-alive, so a client with N threads holds N sockets rather than
-    reconnecting per request. ``served`` counts responses, which is what the
-    benchmark compares against the number of requests it issued.
+    reconnecting per request. The listener can be shared by several forked
+    workers through ``SO_REUSEPORT`` -- one GIL caps a single Python process near
+    3k responses/second, which is the same order as cycronet, so a single-process
+    fixture would have been measuring itself.
     """
 
-    def __init__(self):
-        self._totals = []
+    def __init__(self, sock=None):
         self._stop = threading.Event()
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.sock.bind(("127.0.0.1", 0))
-        self.sock.listen(512)
-        self.sock.settimeout(0.5)
+        self.sock = sock or _make_listener()
         self.url = "http://127.0.0.1:%d/ok" % self.sock.getsockname()[1]
         self.thread = threading.Thread(target=self._accept, daemon=True)
         self.thread.start()
@@ -98,7 +99,6 @@ class LocalServer(object):
     def _serve(self, conn):
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         buffer = b""
-        total = 0
         head_prefix = (
             b"HTTP/1.1 200 OK\r\n"
             b"Content-Type: application/octet-stream\r\n"
@@ -122,15 +122,41 @@ class LocalServer(object):
                     if end < 0:
                         end = len(head)
                     nonce = head[position + 8:end].strip()
-                total += 1
                 conn.sendall(head_prefix + nonce + tail + PAYLOAD)
         except OSError:
             pass
         finally:
             conn.close()
-            # list.append is atomic under the GIL; a shared counter incremented
-            # per response would be the only contended lock in the fixture.
-            self._totals.append(total)
+
+    def close(self):
+        self._stop.set()
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        self.thread.join(timeout=3)
+
+
+def _make_listener():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    if hasattr(socket, "SO_REUSEPORT"):
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(512)
+    sock.settimeout(0.5)
+    return sock
+
+
+def _accept_forever(sock):
+    server = LocalServer(sock)
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.close()
 
     @property
     def served(self):
@@ -372,8 +398,54 @@ async def bench_async(adapter, url, requests, concurrency, timeout=30.0):
 
 
 # --------------------------------------------------------------------------- #
-# Cell execution (one library, one scenario, one mode, one process)
+# Fixture calibration
 # --------------------------------------------------------------------------- #
+def bench_http_client(url, requests, concurrency, timeout=30.0):
+    """How fast the fixture answers stdlib ``http.client``.
+
+    This is the ceiling every client number is read against: a library that
+    matches it is fixture-bound, not client-bound.
+    """
+    parsed = urllib.parse.urlsplit(url)
+    local = threading.local()
+    errors = {"count": 0, "sample": ""}
+    latencies = []
+
+    def connection():
+        conn = getattr(local, "connection", None)
+        if conn is None:
+            conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=timeout)
+            local.connection = conn
+        return conn
+
+    def worker(nonce):
+        started = time.perf_counter()
+        try:
+            conn = connection()
+            conn.request("GET", parsed.path, headers={"X-Nonce": "c%d" % nonce})
+            response = conn.getresponse()
+            response.read()
+        except Exception as error:  # noqa: BLE001
+            errors["count"] += 1
+            if not errors["sample"]:
+                errors["sample"] = "%s: %s" % (type(error).__name__, error)
+            local.connection = None
+            return
+        if response.status != 200 or response.getheader("X-Nonce") != "c%d" % nonce:
+            errors["count"] += 1
+            if not errors["sample"]:
+                errors["sample"] = "status=%s nonce=%s" % (
+                    response.status, response.getheader("X-Nonce"))
+            return
+        latencies.append(time.perf_counter() - started)
+
+    started = time.perf_counter()
+    with ThreadPoolExecutor(concurrency) as pool:
+        list(pool.map(worker, range(requests)))
+    return _summarise("fixture", latencies, errors, time.perf_counter() - started, requests)
+
+
+
 def run_cell(library, scenario, mode, url, requests, concurrency, timeout, check_nonce):
     adapter = _adapter(library)
     if not adapter.available:
@@ -388,10 +460,34 @@ def run_cell(library, scenario, mode, url, requests, concurrency, timeout, check
     return stats
 
 
-def _serve_main():
+def _serve_main(workers):
     """Server process: print the URL, then serve until the parent kills us."""
-    server = LocalServer()
-    print(json.dumps({"url": server.url}), flush=True)
+    sock = _make_listener()
+    url = "http://127.0.0.1:%d/ok" % sock.getsockname()[1]
+    if workers > 1 and os.name == "posix":
+        children = []
+        for _ in range(workers):
+            child = multiprocessing.Process(target=_accept_forever, args=(sock,))
+            child.daemon = True
+            child.start()
+            children.append(child)
+        # The parent is stopped with SIGTERM. Without this handler it dies
+        # without unwinding, and the forked workers would keep the port and the
+        # CPU for the rest of the job.
+        if hasattr(signal, "SIGTERM"):
+            signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+        print(json.dumps({"url": url, "workers": workers}), flush=True)
+        try:
+            for child in children:
+                child.join()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            for child in children:
+                child.terminate()
+        return
+    server = LocalServer(sock)
+    print(json.dumps({"url": server.url, "workers": 1}), flush=True)
     try:
         while True:
             time.sleep(1)
@@ -413,6 +509,25 @@ def _cell_main(argv):
     with open(out_path, "w", encoding="utf-8") as handle:
         json.dump(result, handle)
     return 0
+
+
+def _spawn_calibration(url, requests, concurrency):
+    out_path = tempfile.mktemp(suffix=".json")
+    command = [sys.executable, os.path.abspath(__file__), "--calibrate", url, out_path,
+               str(requests), str(concurrency)]
+    completed = subprocess.run(command, capture_output=True, text=True,
+                               timeout=240, env=os.environ.copy())
+    if completed.returncode != 0 or not os.path.exists(out_path):
+        return {"library": "fixture", "scenario": "fixture", "mode": "http.client",
+                "error": "exit %d" % completed.returncode,
+                "stderr_tail": "\n".join((completed.stderr or "").strip().splitlines()[-6:])}
+    with open(out_path, encoding="utf-8") as handle:
+        result = json.load(handle)
+    os.unlink(out_path)
+    result["scenario"] = "fixture"
+    result["mode"] = "http.client"
+    result["concurrency"] = concurrency
+    return result
 
 
 def _spawn(library, scenario, mode, args, url, timeout_s, requests=None, concurrency=None):
@@ -489,7 +604,12 @@ def main(argv=None):
     if argv and argv[0] == "--cell":
         return _cell_main(argv[1:])
     if argv and argv[0] == "--serve":
-        _serve_main()
+        _serve_main(int(argv[1]) if len(argv) > 1 else 1)
+        return 0
+    if argv and argv[0] == "--calibrate":
+        result = bench_http_client(argv[1], int(argv[3]), int(argv[4]))
+        with open(argv[2], "w", encoding="utf-8") as handle:
+            json.dump(result, handle)
         return 0
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -504,6 +624,10 @@ def main(argv=None):
     parser.add_argument("--sweep", default="",
                         help="comma-separated in-flight values: local scaling curve instead "
                              "of the single-point profiles")
+    parser.add_argument("--fixture-workers", type=int, default=4,
+                        help="forked fixture processes sharing the listener (posix only)")
+    parser.add_argument("--no-calibrate", action="store_true",
+                        help="skip the http.client ceiling measurement")
     parser.add_argument("--json-out")
     parser.add_argument("--markdown-out")
     args = parser.parse_args(argv)
@@ -527,11 +651,20 @@ def main(argv=None):
             # the client for the GIL and capped every library at ~3.4k rps,
             # which is the fixture's ceiling, not the client's.
             server_proc = subprocess.Popen(
-                [sys.executable, os.path.abspath(__file__), "--serve"],
+                [sys.executable, os.path.abspath(__file__), "--serve",
+                 str(args.fixture_workers)],
                 stdout=subprocess.PIPE, text=True, env=os.environ.copy(),
             )
             local_url = json.loads(server_proc.stdout.readline())["url"]
             print("fixture: %s" % local_url, flush=True)
+            if not args.no_calibrate:
+                ceiling = _spawn_calibration(local_url, args.requests, args.concurrency)
+                rows.append(ceiling)
+                if "error" in ceiling:
+                    print("  ceiling measurement failed: %s" % ceiling["error"], flush=True)
+                else:
+                    print("  ceiling (http.client, %d in flight): rps=%.1f p50=%.2fms"
+                          % (args.concurrency, ceiling["rps"], ceiling["p50_ms"]), flush=True)
 
         for scenario in scenarios:
             url = local_url if scenario == "local" else args.remote_url
