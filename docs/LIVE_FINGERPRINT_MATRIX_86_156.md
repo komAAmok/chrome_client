@@ -9,9 +9,9 @@ unchanged.
 
 - Runner: GitHub Actions `ubuntu-latest`, direct egress
 - TLS peer issuer: `C=US, O=Let's Encrypt, CN=YR2` (no TLS interception)
-- Commit: `ce849c4`
+- Commit: `f38d8d9`
 - Workflow: `.github/workflows/live-fingerprint-matrix.yml`
-- Run: https://github.com/komAAmok/chrome_client/actions/runs/48470657122
+- Run: https://github.com/komAAmok/chrome_client/actions/runs/48471446762
 - Range: Chrome 86–156, 71 profiles
 - Protocols: `h1,h2,h3`, one connection per profile and protocol
 - Endpoints:
@@ -60,15 +60,21 @@ SETTINGS. The earlier Volcengine cloud-host run could not be used for H1/H2:
 its peer issuer was `CN = alb-outbound-gateway CA`, so TCP TLS was terminated
 by the outbound gateway and the observed ClientHello was not the Core's.
 
-Two comparator bugs surfaced and were fixed during the run:
+Two comparator gaps surfaced and were fixed during the run:
 
 1. Numeric GREASE values in `supported_groups` (for example `19018`, `47802`)
    were not removed. They made every reference look self-inconsistent.
 2. Chrome 119–123 pads conditionally: the padding extension appears only when
    the ECH GREASE payload leaves the ClientHello in the 256..511 byte window.
-   The reference legitimately contains both variants (`52`/absent for H1,
-   `28`/absent for H2). The matrix now applies the same narrow era rule as
-   `tools/align-live-fingerprint.py`.
+   The reference can contain both variants, or only the non-padded variant
+   (`chrome_122`/`chrome_123` h2). The matrix now allows the extension to be
+   present or absent and the length to be `52`/absent for H1 and `28`/absent
+   for H2, using the same era rule as `tools/align-live-fingerprint.py`.
+
+Earlier matrix runs failed on these comparator gaps, not on a client
+fingerprint: the first run showed `REFERENCE_UNSTABLE` on supported groups, and
+a later run showed `chrome_122`/`chrome_123` H2 adding the conditional padding
+extension. The report above is the run after both fixes.
 
 ## H3
 
@@ -102,16 +108,18 @@ JA4 groups observed:
 The only uncomparable fields are `http3_frames` and `h3_hash`:
 
 - The old captures contain one frame: `SETTINGS`.
-- The live endpoint now reports `SETTINGS` + `GREASE`, and often adds
-  `PRIORITY_UPDATE` (observed as 19 runs with the shorter set and 45 with the
-  longer set in this single-connection matrix).
-- The same JA4/version group produced both frame sets, and a four-connection
-  repeat of `chrome_99`, `chrome_116` and `chrome_120` produced both sets.
-  The extra frames therefore belong to the endpoint's connection-level report,
-  not to a changed client fingerprint.
-- `h3_text` consequently gains extra `|` segments and `h3_hash` changes. The
-  client SETTINGS prefix and all TLS/QUIC fields still match, which is what the
-  matrix checks separately.
+- The live endpoint's report is not stable across connections: 56 runs had
+  `SETTINGS` + `GREASE` + `PRIORITY_UPDATE`, 7 had `SETTINGS` + `GREASE`, and
+  one (`chrome_118`) had only `SETTINGS`.
+- The same JA4/version group produced more than one frame set, and a
+  four-connection repeat of `chrome_99`, `chrome_116` and `chrome_120` produced
+  both the shorter and longer sets. The extra frames therefore belong to the
+  endpoint's connection-level report, not to a changed client fingerprint.
+- `h3_text` consequently gains extra `|` segments when those frames appear,
+  and `h3_hash` changes. Even the one `SETTINGS`-only connection had a
+  different `h3_hash`, because the per-connection GREASE setting value is part
+  of `h3_text`. The client SETTINGS (GREASE removed), `h3_text_prefix` and all
+  TLS/QUIC fields still match, which is what the matrix checks separately.
 
 ## Artifacts
 
