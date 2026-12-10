@@ -249,8 +249,19 @@ def conditional_padding_allowed(major, protocol, field, reference):
     if field == "padding_data_length":
         return {stable_json(None), stable_json(CONDITIONAL_PADDING_WIDTH[protocol])}
     if field == "extension_ids":
-        return {stable_json(tls_view(record)["extension_ids"])
-                for record in reference}
+        allowed = set()
+        for record in reference:
+            ids = tls_view(record)["extension_ids"]
+            allowed.add(stable_json(ids))
+            # The padding extension is id 21.  Some releases' captures contain
+            # only the non-padded variant (122/123 h2), yet a live connection
+            # can still land in the window and include it.  The rule is the
+            # era, not the subset that happened to be captured.
+            without = [identifier for identifier in ids if identifier != 21]
+            with_padding = sorted(set(ids) | {21})
+            allowed.add(stable_json(without))
+            allowed.add(stable_json(with_padding))
+        return allowed
     return None
 
 

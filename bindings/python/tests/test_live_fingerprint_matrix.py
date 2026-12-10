@@ -112,6 +112,25 @@ class ConditionalPaddingTests(unittest.TestCase):
                         for check in comparator(119, records, records)}
             self.assertEqual(statuses, {"PASS"}, protocol)
 
+    def test_padding_extension_may_be_absent_from_all_captures(self):
+        # 122/123 h2 references happen to contain only the non-padded variant.
+        # A live connection can still include extension 21; the era rule must
+        # allow it rather than requiring the reference to have seen it.
+        records = all_records(122, "h2")
+        allowed = matrix.conditional_padding_allowed(
+            122, "h2", "extension_ids", records)
+        ids = matrix.tls_view(records[0])["extension_ids"]
+        self.assertIn(matrix.stable_json(ids), allowed)
+        self.assertIn(matrix.stable_json(sorted(set(ids) | {21})), allowed)
+        self.assertIn(matrix.stable_json(
+            [identifier for identifier in ids if identifier != 21]), allowed)
+        lengths = matrix.conditional_padding_allowed(
+            122, "h2", "padding_data_length", records)
+        self.assertEqual(lengths, {matrix.stable_json(None),
+                                   matrix.stable_json(28)})
+        self.assertIsNone(matrix.conditional_padding_allowed(
+            124, "h2", "extension_ids", records))
+
 
 class H2ComparisonTests(unittest.TestCase):
     def test_http2_settings_change_is_a_failure(self):
