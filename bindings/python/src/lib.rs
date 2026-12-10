@@ -300,6 +300,30 @@ impl PyResponse {
     }
 }
 
+/// Splits a completed response into the Python-facing head and the body stream.
+///
+/// Both entry points need this: `start_stream` keeps the stream for the facade
+/// to drain, `start_and_read` drains it inside the same detached section.
+/// Three call sites built this mapping by hand before; one helper keeps them
+/// identical.
+fn response_parts(response: minicronet::Response) -> (PyResponse, ResponseStream) {
+    (
+        PyResponse {
+            status_code: response.status_code,
+            headers: response.headers,
+            reason_phrase: response.reason_phrase,
+            header_fields: response
+                .header_fields
+                .into_iter()
+                .map(|field| (field.name, field.value))
+                .collect(),
+            http_version: http_version_name(response.http_version),
+            ech_status: ech_status_name(response.ech_status),
+        },
+        response.body,
+    )
+}
+
 /// ABI 16 batch wakeup state shared by one engine's requests.
 ///
 /// The Core reports the tokens of the requests whose callback output is ready;
@@ -715,22 +739,43 @@ impl PyRequest {
                 .map_err(native_error)?
                 .wait()
                 .map_err(native_error)?;
+            let (head, body) = response_parts(response);
             *self
                 .body_stream
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(response.body);
-            Ok(PyResponse {
-                status_code: response.status_code,
-                headers: response.headers,
-                reason_phrase: response.reason_phrase,
-                header_fields: response
-                    .header_fields
-                    .into_iter()
-                    .map(|field| (field.name, field.value))
-                    .collect(),
-                http_version: http_version_name(response.http_version),
-                ech_status: ech_status_name(response.ech_status),
-            })
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(body);
+            Ok(head)
+        })
+    }
+
+    /// Starts the request, waits for the headers and drains the body, all in one
+    /// detached section.
+    ///
+    /// The facade used to call `start_stream` and then `read_body`, and each of
+    /// those re-acquired the GIL, built a Python-visible object and parked the
+    /// thread again. For a body that arrives with the headers -- the common case
+    /// for a small response -- that second park was the entire cost of the
+    /// second call. Returning both halves together removes the round trip
+    /// without changing what the facade sees.
+    ///
+    /// Streaming callers still use `start_stream` + `next_body`; this entry
+    /// point is only for a response the caller wants in full.
+    fn start_and_read(&self, py: Python<'_>) -> PyResult<(PyResponse, Vec<u8>)> {
+        py.detach(|| {
+            let response = self
+                .inner
+                .start()
+                .map_err(native_error)?
+                .wait()
+                .map_err(native_error)?;
+            let (head, mut stream) = response_parts(response);
+            // No capacity hint: `read_body` measured one on a 64 MiB body and
+            // geometric growth already won (336.9 vs 313.2 MiB/s).
+            let mut body = Vec::new();
+            while let Some(chunk) = stream.blocking_next() {
+                body.extend_from_slice(&chunk.map_err(native_error)?);
+            }
+            Ok((head, body))
         })
     }
 
@@ -755,22 +800,12 @@ impl PyRequest {
             .ok_or_else(|| native_error("request is not started"))?;
         py.detach(|| {
             let response = future.wait().map_err(native_error)?;
+            let (head, body) = response_parts(response);
             *self
                 .body_stream
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(response.body);
-            Ok(PyResponse {
-                status_code: response.status_code,
-                headers: response.headers,
-                reason_phrase: response.reason_phrase,
-                header_fields: response
-                    .header_fields
-                    .into_iter()
-                    .map(|field| (field.name, field.value))
-                    .collect(),
-                http_version: http_version_name(response.http_version),
-                ech_status: ech_status_name(response.ech_status),
-            })
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(body);
+            Ok(head)
         })
     }
 

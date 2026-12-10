@@ -5319,6 +5319,7 @@ class Session(BaseSession):
         follow = execution.follow
         lease = execution.lease
         native = None
+        body = None
         try:
             native = execution.native_request()
             if prepared.stream_body:
@@ -5328,7 +5329,14 @@ class Session(BaseSession):
                 native.upload_finish()
                 head = native.await_response() if follow else None
             elif follow:
-                head = native.start_stream()
+                if stream or limit is not None:
+                    # A body the caller reads incrementally, or one that must be
+                    # capped, needs the stream to outlive this frame.
+                    head = native.start_stream()
+                else:
+                    # One detached section for headers and body: the second
+                    # Python->native call and its park are what this removes.
+                    head, body = native.start_and_read()
             else:
                 native.start()
                 head = None
@@ -5378,7 +5386,9 @@ class Session(BaseSession):
                     lease.transfer()
                 response._body_reader = _SyncBodyReader(native, limit, lease)
             elif limit is None:
-                response.content = native.read_body()
+                # `start_and_read` already drained it; `body` stays None on the
+                # streaming and capped paths, which do not reach this branch.
+                response.content = body if body is not None else native.read_body()
                 native.detach_callback()
             else:
                 response.content = b"".join(_SyncBodyReader(native, limit))
