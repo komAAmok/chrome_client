@@ -70,8 +70,7 @@ class LocalServer(object):
     """
 
     def __init__(self):
-        self.served = 0
-        self.lock = threading.Lock()
+        self._totals = []
         self._stop = threading.Event()
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -95,6 +94,14 @@ class LocalServer(object):
     def _serve(self, conn):
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         buffer = b""
+        total = 0
+        head_prefix = (
+            b"HTTP/1.1 200 OK\r\n"
+            b"Content-Type: application/octet-stream\r\n"
+            b"Content-Length: " + str(len(PAYLOAD)).encode() + b"\r\n"
+            b"X-Nonce: "
+        )
+        tail = b"\r\nConnection: keep-alive\r\n\r\n"
         try:
             while True:
                 while b"\r\n\r\n" not in buffer:
@@ -103,24 +110,27 @@ class LocalServer(object):
                         return
                     buffer += chunk
                 head, buffer = buffer.split(b"\r\n\r\n", 1)
+                lowered = head.lower()
+                position = lowered.find(b"x-nonce:")
                 nonce = b""
-                for line in head.split(b"\r\n"):
-                    if line.lower().startswith(b"x-nonce:"):
-                        nonce = line.split(b":", 1)[1].strip()
-                        break
-                with self.lock:
-                    self.served += 1
-                conn.sendall(
-                    b"HTTP/1.1 200 OK\r\n"
-                    b"Content-Type: application/octet-stream\r\n"
-                    b"Content-Length: " + str(len(PAYLOAD)).encode() + b"\r\n"
-                    b"X-Nonce: " + nonce + b"\r\n"
-                    b"Connection: keep-alive\r\n\r\n" + PAYLOAD
-                )
+                if position >= 0:
+                    end = lowered.find(b"\r\n", position)
+                    if end < 0:
+                        end = len(head)
+                    nonce = head[position + 8:end].strip()
+                total += 1
+                conn.sendall(head_prefix + nonce + tail + PAYLOAD)
         except OSError:
             pass
         finally:
             conn.close()
+            # list.append is atomic under the GIL; a shared counter incremented
+            # per response would be the only contended lock in the fixture.
+            self._totals.append(total)
+
+    @property
+    def served(self):
+        return sum(self._totals)
 
     def close(self):
         self._stop.set()
@@ -141,6 +151,8 @@ class Adapter(object):
     #: Set to False when the binding rejects a ``headers`` keyword, in which
     #: case the nonce echo is dropped and only the status is checked.
     supports_headers = True
+    #: Per-cell switch: only the loopback fixture echoes the nonce back.
+    check_nonce = True
 
     def sync_factory(self):
         raise NotImplementedError
@@ -156,7 +168,9 @@ class Adapter(object):
     def check(self, response, nonce):
         if response.status_code != 200:
             return False
-        if not self.supports_headers:
+        if not (self.check_nonce and self.supports_headers):
+            # The remote endpoint does not echo a nonce; a 200 is all there is
+            # to assert there.
             return True
         headers = getattr(response, "headers", None)
         try:
@@ -356,53 +370,58 @@ async def bench_async(adapter, url, requests, concurrency, timeout=30.0):
 # --------------------------------------------------------------------------- #
 # Cell execution (one library, one scenario, one mode, one process)
 # --------------------------------------------------------------------------- #
-def run_cell(library, scenario, mode, url, requests, concurrency, timeout):
+def run_cell(library, scenario, mode, url, requests, concurrency, timeout, check_nonce):
     adapter = _adapter(library)
     if not adapter.available:
         return {"library": library, "available": False, "reason": adapter.reason}
+    adapter.check_nonce = check_nonce
     if mode == "sync":
         stats = bench_sync(adapter, url, requests, concurrency, timeout)
     else:
         stats = asyncio.run(bench_async(adapter, url, requests, concurrency, timeout))
     stats["available"] = True
+    stats["nonce_check"] = check_nonce and adapter.supports_headers
     return stats
+
+
+def _serve_main():
+    """Server process: print the URL, then serve until the parent kills us."""
+    server = LocalServer()
+    print(json.dumps({"url": server.url}), flush=True)
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.close()
 
 
 def _cell_main(argv):
     library, scenario, mode, out_path = argv[0], argv[1], argv[2], argv[3]
     requests, concurrency, timeout = int(argv[4]), int(argv[5]), float(argv[6])
     url = argv[7]
-    server = None
-    served = None
-    if scenario == "local":
-        server = LocalServer()
-        url = server.url
-    try:
-        result = run_cell(library, scenario, mode, url, requests, concurrency, timeout)
-    finally:
-        if server is not None:
-            served = server.served
-            server.close()
+    check_nonce = argv[8] == "1"
+    result = run_cell(library, scenario, mode, url, requests, concurrency, timeout, check_nonce)
     result["scenario"] = scenario
     result["mode"] = mode
     result["concurrency"] = concurrency
-    if served is not None and result.get("available"):
-        result["server_served"] = served
     with open(out_path, "w", encoding="utf-8") as handle:
         json.dump(result, handle)
     return 0
 
 
-def _spawn(library, scenario, mode, args, timeout_s):
+def _spawn(library, scenario, mode, args, url, timeout_s):
     out_path = tempfile.mktemp(suffix=".json")
     if scenario == "local":
-        requests, concurrency, url = args.requests, args.concurrency, ""
+        requests, concurrency = args.requests, args.concurrency
     else:
-        requests, concurrency, url = args.remote_requests, args.remote_concurrency, args.remote_url
+        requests, concurrency = args.remote_requests, args.remote_concurrency
     command = [
         sys.executable, os.path.abspath(__file__), "--cell",
         library, scenario, mode, out_path,
         str(requests), str(concurrency), str(args.timeout), url,
+        "1" if scenario == "local" else "0",
     ]
     started = time.time()
     try:
@@ -465,6 +484,9 @@ def main(argv=None):
         argv = sys.argv[1:]
     if argv and argv[0] == "--cell":
         return _cell_main(argv[1:])
+    if argv and argv[0] == "--serve":
+        _serve_main()
+        return 0
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--requests", type=int, default=600)
@@ -485,23 +507,46 @@ def main(argv=None):
         libraries = ["chrome_client", "cycronet"]
 
     rows = []
-    for scenario in (["local"] + ([] if args.skip_remote else ["remote"])):
-        for library in libraries:
-            for mode in ("sync", "async"):
-                print("running %s / %s / %s ..." % (library, scenario, mode), flush=True)
-                row = _spawn(library, scenario, mode, args, timeout_s=240)
-                rows.append(row)
-                if "error" in row:
-                    print("  FAILED: %s" % row["error"], flush=True)
-                    if row.get("stderr_tail"):
-                        print("  stderr: %s" % row["stderr_tail"].replace("\n", " | "),
+    server_proc = None
+    local_url = ""
+    try:
+        scenarios = ["local"] + ([] if args.skip_remote else ["remote"])
+        if "local" in scenarios:
+            # The fixture runs in its own process. In-process it competed with
+            # the client for the GIL and capped every library at ~3.4k rps,
+            # which is the fixture's ceiling, not the client's.
+            server_proc = subprocess.Popen(
+                [sys.executable, os.path.abspath(__file__), "--serve"],
+                stdout=subprocess.PIPE, text=True, env=os.environ.copy(),
+            )
+            local_url = json.loads(server_proc.stdout.readline())["url"]
+            print("fixture: %s" % local_url, flush=True)
+
+        for scenario in scenarios:
+            url = local_url if scenario == "local" else args.remote_url
+            for library in libraries:
+                for mode in ("sync", "async"):
+                    print("running %s / %s / %s ..." % (library, scenario, mode), flush=True)
+                    row = _spawn(library, scenario, mode, args, url, timeout_s=240)
+                    rows.append(row)
+                    if "error" in row:
+                        print("  FAILED: %s" % row["error"], flush=True)
+                        if row.get("stderr_tail"):
+                            print("  stderr: %s" % row["stderr_tail"].replace("\n", " | "),
+                                  flush=True)
+                    elif row.get("available") is False:
+                        print("  unavailable: %s" % row.get("reason"), flush=True)
+                    else:
+                        print("  rps=%.1f p50=%.2fms p95=%.2fms errors=%d"
+                              % (row["rps"], row["p50_ms"], row["p95_ms"], row["errors"]),
                               flush=True)
-                elif row.get("available") is False:
-                    print("  unavailable: %s" % row.get("reason"), flush=True)
-                else:
-                    print("  rps=%.1f p50=%.2fms p95=%.2fms errors=%d"
-                          % (row["rps"], row["p50_ms"], row["p95_ms"], row["errors"]),
-                          flush=True)
+    finally:
+        if server_proc is not None:
+            server_proc.terminate()
+            try:
+                server_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                server_proc.kill()
 
     payload = {
         "python": platform.python_version(),
