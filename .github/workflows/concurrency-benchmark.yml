@@ -15,6 +15,9 @@ on:
       concurrency:
         description: In-flight requests for the first profile
         default: "32"
+      base_ref:
+        description: Git ref to build as the baseline; empty skips the A/B job
+        default: ""
   push:
     branches:
       - test/concurrency-stress
@@ -164,3 +167,107 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}/bindings/python:${{ github.workspace }}/target/release
           MINICRONET_CORE_DIR: ${{ github.workspace }}/core/binaries/linux-x86_64
           LD_LIBRARY_PATH: ${{ github.workspace }}/core/binaries/linux-x86_64
+
+  ab:
+    # Every number in docs/ is a delta between two builds.  Read off two
+    # separate runs that delta is mostly runner noise, so this job builds the
+    # baseline and the candidate on one machine, alternates A-B-A-B, and
+    # compares only cells that both rounds agree on.
+    name: A/B against ${{ github.event.inputs.base_ref }}
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.base_ref != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out the candidate
+        uses: actions/checkout@v4
+        with:
+          path: head
+
+      - name: Check out the baseline
+        uses: actions/checkout@v4
+        with:
+          path: base
+          ref: ${{ github.event.inputs.base_ref }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Core runtime dependencies
+        run: sudo apt-get update && sudo apt-get install -y libnss3 libnss3-tools
+
+      - name: Prepare an NSS database
+        run: |
+          mkdir -p "$HOME/.local/share/pki/nssdb" "$HOME/.pki/nssdb"
+          certutil -N -d "sql:$HOME/.local/share/pki/nssdb" --empty-password || true
+
+      - name: Build both extensions against their own Core
+        # Two independent cargo target directories on purpose: the point of the
+        # job is that each side is built from its own source, and a shared
+        # target/ would let one side's artifacts be reused for the other.
+        run: |
+          for side in base head; do
+            echo "== building $side"
+            (
+              cd "$side"
+              MINICRONET_CORE_DIR="$PWD/core/binaries/linux-x86_64" \
+                cargo build --release -p chrome-client-python
+            )
+          done
+
+      - name: Run A-B-A-B on one profile
+        # 600 requests at 32 in flight is the profile where per-request Python
+        # cost dominates; the 128-in-flight curve is a different question and
+        # stays in the bench job.
+        run: |
+          run_side() {
+            side="$1"; out="$2"
+            PYTHONPATH="$PWD/$side/bindings/python:$PWD/$side/target/release" \
+            MINICRONET_CORE_DIR="$PWD/$side/core/binaries/linux-x86_64" \
+            LD_LIBRARY_PATH="$PWD/$side/core/binaries/linux-x86_64" \
+              python "$side/tools/bench-concurrency.py" \
+                --requests 600 --concurrency 32 --skip-remote --json-out "$out"
+          }
+          run_side base base-1.json
+          run_side head head-1.json
+          run_side base base-2.json
+          run_side head head-2.json
+
+      - name: Compare the two rounds
+        # A regression has to survive both rounds.  One round alone is 600
+        # requests on a shared runner; it is evidence, not a verdict.
+        run: |
+          set +e
+          r1=0; r2=0
+          python head/tools/compare-bench.py \
+            --base base-1.json --head head-1.json \
+            --label-base "${{ github.event.inputs.base_ref }}" --label-head "${GITHUB_SHA::8}" \
+            --markdown-out ab-1.md --json-out ab-1.json || r1=$?
+          python head/tools/compare-bench.py \
+            --base base-2.json --head head-2.json \
+            --label-base "${{ github.event.inputs.base_ref }}" --label-head "${GITHUB_SHA::8}" \
+            --markdown-out ab-2.md --json-out ab-2.json || r2=$?
+          {
+            echo "### round 1"; cat ab-1.md; echo
+            echo "### round 2"; cat ab-2.md
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$r1" -ne 0 ] && [ "$r2" -ne 0 ]; then
+            echo "regressed in both rounds"
+            exit 1
+          fi
+          if [ "$r1" -ne 0 ] || [ "$r2" -ne 0 ]; then
+            echo "::warning::one round regressed and the other did not; treat as noise until rerun"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: concurrency-ab
+          path: |
+            base-*.json
+            head-*.json
+            ab-*.md
+            ab-*.json
+          if-no-files-found: warn
