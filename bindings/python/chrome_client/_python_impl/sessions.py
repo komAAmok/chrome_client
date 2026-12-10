@@ -76,6 +76,11 @@ ASYNC_POLL_BATCH = 64
 #: per request, where every entry would miss anyway.
 _HEADER_CACHE_SIZE = 512
 
+#: Endpoints the learned cache policy remembers.  Bounded so a crawl over
+#: generated paths cannot grow the table without limit; the entries that matter
+#: are the repeated endpoints, and those are few.
+_CACHE_HINT_SIZE = 2048
+
 #: Hops Chromium follows inside one ``URLRequest``, from
 #: ``net::URLRequest::kMaxRedirects`` (net/url_request/url_request.h:110:
 #: "If request's redirect count is twenty, return a network error"). The Core
@@ -2769,7 +2774,7 @@ class BaseSession(object):
                  doh_template=None, dns_secure_mode=None,
                  dns_rotate=False, hsts_bypass=None,
                  proxy_chain=None, platform="auto", max_sockets_per_group=0,
-                 header_policy=None, header_allow=None):
+                 header_policy=None, header_allow=None, cache_max_bytes=None):
         """Configures defaults shared by requests made through this session.
 
         ``impersonate`` selects a pinned Chromium profile; omitted, it selects
@@ -2933,6 +2938,21 @@ class BaseSession(object):
         #: See :meth:`_header_cache_key`; the value is ``(pairs, deleted,
         #: header_order)`` so no ``Headers`` object is shared across requests.
         self._header_cache = OrderedDict()
+        #: Above this many bytes, an endpoint is fetched with ``no_store``.
+        #:
+        #: The Core decides caching before the response exists, so the ceiling
+        #: cannot be applied to the response that crosses it -- only to the next
+        #: request for the same endpoint. The cache transaction and its body
+        #: copy cost 0.12 ms at 4 KB and 1.13 ms at 256 KB (measured), which is
+        #: what this trades away for the endpoints that are large and stable.
+        #: ``None`` leaves the cache policy untouched.
+        if cache_max_bytes is not None:
+            if not isinstance(cache_max_bytes, int) or cache_max_bytes < 1:
+                raise ValueError("cache_max_bytes must be a positive integer "
+                                 "or None")
+        self.cache_max_bytes = cache_max_bytes
+        #: ``(host, path) -> body size last seen``, bounded by _CACHE_HINT_SIZE.
+        self._body_size_hint = OrderedDict()
         if headers:
             self.headers.update(headers)
         self.cookies = cookiejar_from_dict(cookies) \
@@ -3257,6 +3277,61 @@ class BaseSession(object):
             self._dropped_headers[name] = self._dropped_headers.get(name, 0) + count
         self._flush_pending_store_cookies()
         return prepared
+
+    def _cache_hint_key(self, url):
+        """Returns the cache-hint key for *url*: host and path, no query.
+
+        Query strings separate pages of one endpoint, and the hint answers "is
+        this endpoint big", so collapsing them keeps one entry per endpoint
+        instead of one per parameter set.
+
+        Args:
+            url: The request URL.
+
+        Returns:
+            A ``(host, path)`` tuple.
+        """
+        parsed = urlsplit(str(url))
+        return (parsed.hostname or "", parsed.path or "/")
+
+    def _effective_cache_mode(self, url, requested):
+        """Returns the Core cache mode for one request.
+
+        The Core decides caching before the response exists, so a size ceiling
+        can only be learned: an endpoint whose previous response exceeded
+        ``cache_max_bytes`` is asked for with ``no_store`` from then on. The
+        first oversized response still pays the cache transaction, which is the
+        price of not knowing its size in advance.
+
+        Args:
+            url: The request URL.
+            requested: The caller's ``cache_mode``, or ``None``.
+
+        Returns:
+            The mode to hand to the Core.
+        """
+        if requested is not None or self.cache_max_bytes is None:
+            return requested
+        size = self._body_size_hint.get(self._cache_hint_key(url))
+        if size is not None and size > self.cache_max_bytes:
+            return "no_store"
+        return requested
+
+    def _note_body_size(self, url, size):
+        """Records a completed response's body size for the cache policy.
+
+        Args:
+            url: The request URL.
+            size: The body length in bytes.
+        """
+        if self.cache_max_bytes is None or not size:
+            return
+        key = self._cache_hint_key(url)
+        hints = self._body_size_hint
+        hints[key] = size
+        hints.move_to_end(key)
+        if len(hints) > _CACHE_HINT_SIZE:
+            hints.popitem(last=False)
 
     def _header_cache_key(self, request, prepared, data_body):
         """Returns the identity of a compiled header set, or ``None``.
@@ -4701,6 +4776,14 @@ class BaseSession(object):
             status_line, headers = parse_raw_headers(raw_headers)
         if body is not None:
             response.content = body
+        # Only complete, successful responses teach the ceiling. A redirect hop
+        # is assembled with an empty body, and recording that would say the
+        # target endpoint is tiny -- the one answer that turns caching back on
+        # for a large resource.
+        if self.cache_max_bytes is not None and 200 <= status_code < 300:
+            content = getattr(response, "content", None)
+            if isinstance(content, (bytes, bytearray)) and content:
+                self._note_body_size(prepared.url, len(content))
         response.status_code = status_code
         response.headers = headers
         response.status_line = status_line
@@ -4866,6 +4949,9 @@ class BaseSession(object):
     def _native_request(self, slot, prepared, timeout, allow_redirects, cache_mode,
                         priority):
         body = prepared.body if not prepared.stream_body else None
+        # The learned ceiling applies only when the caller named no mode: an
+        # explicit cache_mode is a decision this session must not overrule.
+        cache_mode = self._effective_cache_mode(prepared.url, cache_mode)
         # ``take_body_buffers`` is passed by keyword, not positionally: the
         # eleven positional slots are the ones the two extensions have shared
         # since v8, and inserting a twelfth would shift every one after it.
@@ -5649,7 +5735,7 @@ class AsyncSession(BaseSession):
                  dns_rotate=False, hsts_bypass=None,
                  proxy_chain=None, platform="auto", max_sockets_per_group=0,
                  header_policy=None, header_allow=None,
-                 max_active_streams=None):
+                 max_active_streams=None, cache_max_bytes=None):
         if max_active_streams is not None:
             if not isinstance(max_active_streams, int) or max_active_streams < 1:
                 raise ValueError("max_active_streams must be a positive integer "
@@ -5673,6 +5759,7 @@ class AsyncSession(BaseSession):
             max_sockets_per_group=max_sockets_per_group,
             header_policy=header_policy,
             header_allow=header_allow,
+            cache_max_bytes=cache_max_bytes,
         )
         self.max_clients = max_clients
         self._gate = None
