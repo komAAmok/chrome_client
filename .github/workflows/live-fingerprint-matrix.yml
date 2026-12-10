@@ -1,0 +1,101 @@
+name: Live fingerprint matrix
+
+# This normally runs manually.  It makes real TLS and QUIC connections from a
+# GitHub-hosted runner, which is the part a developer box or a corporate
+# outbound gateway cannot prove.  The normal CI stays offline.  The push trigger
+# is restricted to the test branch so the first run can be reviewed before this
+# workflow exists on main.
+on:
+  workflow_dispatch:
+    inputs:
+      from_major:
+        description: First Chrome major
+        required: true
+        default: "86"
+      to_major:
+        description: Last Chrome major
+        required: true
+        default: "156"
+      protocols:
+        description: Comma separated h1,h2,h3
+        required: true
+        default: "h1,h2,h3"
+      repeat:
+        description: Connections per profile and protocol
+        required: true
+        default: "1"
+      delay:
+        description: Seconds between connections and retries
+        required: true
+        default: "0.5"
+  push:
+    branches:
+      - test/live-fingerprint-matrix
+
+permissions:
+  contents: read
+
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # `github.event.inputs` is empty on a push; keep one set of defaults so
+      # the branch run and a manual dispatch execute the same command.
+      FROM_MAJOR: ${{ github.event.inputs.from_major || '86' }}
+      TO_MAJOR: ${{ github.event.inputs.to_major || '156' }}
+      PROTOCOLS: ${{ github.event.inputs.protocols || 'h1,h2,h3' }}
+      REPEAT: ${{ github.event.inputs.repeat || '1' }}
+      DELAY: ${{ github.event.inputs.delay || '0.5' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+
+      # The Core links NSS for the system trust store; the probe loads it.
+      - run: sudo apt-get update && sudo apt-get install -y libnss3 openssl
+
+      - name: Build the live probe
+        run: cargo build --release -p minicronet --example fingerprint_probe
+
+      # This does not touch the network.  It pins the comparison contract
+      # before a live run can turn an endpoint schema change into a FAIL.
+      - name: Offline comparison tests
+        run: python3 -m unittest bindings/python/tests/test_live_fingerprint_matrix.py -v
+
+      - name: Run the live matrix
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/core/binaries/linux-x86_64
+        run: |
+          set -Eeuo pipefail
+          set +e
+          python3 tools/audit-live-fingerprint-matrix.py \
+            --from-major "$FROM_MAJOR" \
+            --to-major "$TO_MAJOR" \
+            --protocols "$PROTOCOLS" \
+            --repeat "$REPEAT" \
+            --delay "$DELAY" \
+            --retry 3 \
+            --out live-fingerprint-matrix.json
+          code=$?
+          set -e
+          # 1 means a stable client field differed: that must fail the job.
+          # 2 means PARTIAL or BLOCKED: keep the artifact, but do not pretend
+          # the range passed.
+          if [ "$code" -eq 1 ]; then
+            echo "::error::live fingerprint matrix reported FAIL"
+            exit 1
+          fi
+          if [ "$code" -eq 2 ]; then
+            echo "::warning::live fingerprint matrix is PARTIAL or BLOCKED; inspect the artifact"
+          fi
+
+      - name: Upload the matrix
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-fingerprint-matrix
+          path: live-fingerprint-matrix.json
+          if-no-files-found: warn

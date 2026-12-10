@@ -1,0 +1,134 @@
+"""Offline contract tests for tools/audit-live-fingerprint-matrix.py.
+
+The matrix itself talks to two live endpoints, so a normal unit-test run cannot
+execute it.  These tests pin the part that must not drift: how a captured
+reference is compared with a live record, and how an endpoint's expanded HTTP/3
+frame set is kept separate from a client fingerprint mismatch.
+"""
+
+import copy
+import importlib.util
+import json
+import pathlib
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[3]
+TOOL = ROOT / "tools" / "audit-live-fingerprint-matrix.py"
+PROFILES = ROOT / "profiles"
+
+spec = importlib.util.spec_from_file_location("live_fingerprint_matrix", TOOL)
+matrix = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(matrix)
+
+
+def first_record(major, protocol):
+    path = PROFILES / ("chrome_%d" % major) / protocol / "captures.json"
+    lines = [line for line in path.read_text().splitlines() if line.strip()]
+    return json.loads(lines[0])
+
+
+class H3ComparisonTests(unittest.TestCase):
+    def test_exact_capture_is_a_pass(self):
+        reference = first_record(116, "h3")
+        checks = matrix.compare_h3([reference], [copy.deepcopy(reference)])
+        self.assertEqual(matrix.classify_checks(checks), "PASS")
+
+    def test_client_settings_pass_when_endpoint_adds_extra_frames(self):
+        reference = first_record(116, "h3")
+        actual = copy.deepcopy(reference)
+        actual["http3"].append({
+            "id": 984832,
+            "name": "PRIORITY_UPDATE",
+            "stream_id": 2,
+            "length": 2,
+            "raw": "0069",
+        })
+        actual["h3_text"] = reference["h3_text"] + "|GREASE|984832|m,a,s,p"
+        actual["h3_hash"] = "7b7821c8ffbb"
+
+        checks = {check["field"]: check["status"]
+                  for check in matrix.compare_h3([reference], [actual])}
+
+        self.assertEqual(checks["h3_settings"], "PASS")
+        self.assertEqual(checks["h3_text_prefix"], "PASS")
+        self.assertEqual(checks["ja4"], "PASS")
+        self.assertEqual(checks["http3_frames"], "UNCOMPARABLE")
+        self.assertEqual(checks["h3_hash"], "UNCOMPARABLE")
+        self.assertEqual(matrix.classify_checks(
+            list(matrix.compare_h3([reference], [actual]))), "PARTIAL")
+
+    def test_client_setting_change_is_a_failure_not_a_schema_drift(self):
+        reference = first_record(116, "h3")
+        actual = copy.deepcopy(reference)
+        settings = matrix.h3_settings(actual)
+        settings[2][1] = 101
+        actual["http3"][0]["settings"][2]["value"] = 101
+        actual["h3_text"] = actual["h3_text"].replace("7:100", "7:101", 1)
+
+        checks = {check["field"]: check["status"]
+                  for check in matrix.compare_h3([reference], [actual])}
+        self.assertEqual(checks["h3_settings"], "FAIL")
+        self.assertEqual(matrix.classify_checks(
+            list(matrix.compare_h3([reference], [actual]))), "FAIL")
+
+    def test_grease_setting_is_not_part_of_the_compared_settings(self):
+        record = first_record(116, "h3")
+        with_grease = copy.deepcopy(record)
+        with_grease["http3"][0]["settings"].append({
+            "id": 2350855800,
+            "name": "GREASE",
+            "value": 2536111664,
+        })
+        self.assertEqual(matrix.h3_settings(record), matrix.h3_settings(with_grease))
+
+
+class H2ComparisonTests(unittest.TestCase):
+    def test_http2_settings_change_is_a_failure(self):
+        reference = first_record(116, "h2")
+        actual = copy.deepcopy(reference)
+        for frame in actual["http2"]["sent_frames"]:
+            if frame.get("frame_type") == "SETTINGS":
+                frame["settings"][0] = "HEADER_TABLE_SIZE = 1"
+                break
+        checks = {check["field"]: check["status"]
+                  for check in matrix.compare_h2([reference], [actual])}
+        self.assertEqual(checks["http2_settings"], "FAIL")
+
+
+class MatrixSelectionTests(unittest.TestCase):
+    def test_range_is_exactly_86_through_156(self):
+        profiles = json.loads(
+            (PROFILES / "normalized_profiles.json").read_text())["profiles"]
+        majors = matrix.select_majors(86, 156, profiles)
+        self.assertEqual(majors, list(range(86, 157)))
+        self.assertEqual(len(majors), 71)
+
+    def test_out_of_table_profile_is_rejected(self):
+        profiles = json.loads(
+            (PROFILES / "normalized_profiles.json").read_text())["profiles"]
+        with self.assertRaises(SystemExit):
+            matrix.select_majors(85, 86, profiles)
+
+    def test_network_gateway_is_recognised(self):
+        self.assertTrue(matrix.tcp_is_intercepted(
+            "C = CN, ST = Beijing, O = volcengine, "
+            "CN = alb-outbound-gateway CA"))
+        self.assertFalse(matrix.tcp_is_intercepted(
+            "C = US, O = DigiCert Inc, CN = DigiCert TLS RSA SHA256 2020 CA1"))
+
+    def test_summary_keeps_partial_and_blocked_out_of_pass(self):
+        summary = matrix.summarize([
+            {"status": "PASS"},
+            {"status": "PARTIAL"},
+            {"status": "BLOCKED"},
+            {"status": "FAIL"},
+        ])
+        self.assertEqual(summary["PASS"], 1)
+        self.assertEqual(summary["PARTIAL"], 1)
+        self.assertEqual(summary["BLOCKED"], 1)
+        self.assertEqual(summary["FAIL"], 1)
+        self.assertEqual(summary["result"], "FAIL")
+
+
+if __name__ == "__main__":
+    unittest.main()
