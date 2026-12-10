@@ -132,3 +132,50 @@ Dispatch `Concurrency benchmark` with `base_ref=main` and the branch set to
 The rule exists because the alternative is what already happened once: a
 Core-side change was written, measured at 9%, and reverted whole
 (`docs/NEXT_STEPS.md`, proposal 1).
+
+## 8. Measured, 2026-12-10: the chain on a 2 vCPU VM
+
+The GitHub-hosted A/B could not resolve this (see below), so both sides were
+built from source on the 2 vCPU VM that produced the original numbers, and
+measured against the same loopback fixture (4 KB, keep-alive, one request in
+flight, 1000 requests per run, six paired rounds A-B).
+
+| build | p50, headers repeat | p50, header value unique per request |
+| --- | --- | --- |
+| base `066f469` | 0.657 ms (sd 0.023) | 0.649 ms (sd 0.024) |
+| head `779f9e1` | **0.588 ms** (sd 0.023) | 0.657 ms (sd 0.025) |
+| per-round delta | median **-11.1%** (six of six negative) | median **+1.6%** (sign flips) |
+
+Reference points on the same machine and fixture: `cycronet` 0.529 / 0.540 /
+0.526 ms p50, and the released 0.2.24 wheel 0.680 / 0.670 / 0.620 ms -- the
+base build reproduces the release, so the comparison is between the change and
+what people actually run.
+
+**The whole delta is PR1's header-plan cache, and it needs repeating header
+values.** Profiling the head build with a per-request nonce calls
+`_browser_headers_uncached` 300 times out of 300: every request misses,
+because the key has to carry caller values (`build_plan` copies them into the
+plan). With a constant header the same function disappears from the profile
+after the first request. On the miss path the key construction also offsets
+what the proxy-map cache saves, which is why the "unique" column is a wash
+rather than a small win.
+
+So: the chain buys about 70 us per request (11%) for callers whose headers
+repeat, and nothing measurable for callers that put a nonce, idempotency key
+or signature in every request. Both are common.
+
+Absolute numbers here are not comparable with the 1.18 ms in section 1: that
+run and this one are different sessions on the same VM, and only paired
+deltas within one session mean anything.
+
+### What the hosted A/B did and did not settle
+
+`Concurrency benchmark` with `base_ref=<sha>`, `head_ref=perf/pr4-cache-ceiling`
+builds both refs on one runner and alternates A-B-A-B. Its first version ran
+600 requests at 32 in flight and was unusable: the same binary moved from
+2.39 ms to 5.06 ms p50 between two rounds while the `http.client` control cell
+moved 0-7%. It now runs 4000 requests at concurrency 1. Even then the candidate
+and the control disagreed round to round, because that runner's single-flight
+p50 is 0.56 ms -- 11% of which is the size of the expected win, inside its own
+noise. The gate is worth keeping for gross regressions; it is not a instrument
+for 50 us.
