@@ -117,6 +117,7 @@ def session(
     max_sockets_per_group: int = 0,
     header_policy: Optional[str] = None,
     header_allow: Optional[Sequence[str]] = None,
+    cache_max_bytes: Optional[int] = None,
 ) -> Session:
     """Creates a synchronous :class:`~chrome_client.Session`.
 
@@ -191,6 +192,13 @@ def session(
             default, which set_default_header_policy() or
             CHROME_CLIENT_HEADER_POLICY moves for the whole process.
         header_allow:
+        cache_max_bytes: Ceiling in bytes above which an endpoint is asked for
+            ``no_store``. The Core decides caching before the response
+            exists, so the size can only be learned from a previous
+            response: the first oversized body still pays the cache
+            transaction. Applied per endpoint (host and path, query
+            collapsed) and only when the per-request ``cache_mode`` is not
+            set. ``None`` (the default) leaves the cache policy untouched.
 
     Returns:
         The new session. Close it, or use it as a context manager.
@@ -249,6 +257,7 @@ def async_session(
     max_sockets_per_group: int = 0,
     header_policy: Optional[str] = None,
     header_allow: Optional[Sequence[str]] = None,
+    cache_max_bytes: Optional[int] = None,
     max_clients: Optional[int] = None,
     max_active_streams: Optional[int] = None,
 ) -> AsyncSession:
@@ -325,6 +334,13 @@ def async_session(
             default, which set_default_header_policy() or
             CHROME_CLIENT_HEADER_POLICY moves for the whole process.
         header_allow:
+        cache_max_bytes: Ceiling in bytes above which an endpoint is asked for
+            ``no_store``. The Core decides caching before the response
+            exists, so the size can only be learned from a previous
+            response: the first oversized body still pays the cache
+            transaction. Applied per endpoint (host and path, query
+            collapsed) and only when the per-request ``cache_mode`` is not
+            set. ``None`` (the default) leaves the cache policy untouched.
         max_clients: Maximum concurrently in-flight requests, or None for unbounded.
             Only AsyncSession accepts it; Session has no such limit.
         max_active_streams: Maximum streaming bodies held from admission through

@@ -732,6 +732,7 @@ class BaseSession:
         max_sockets_per_group: int = 0,
         header_policy: Optional[str] = None,
         header_allow: Optional[Sequence[str]] = None,
+        cache_max_bytes: Optional[int] = None,
     ) -> None:
         """Configures the defaults shared by every request this session sends.
 
@@ -796,6 +797,13 @@ class BaseSession:
                 keeps alive for per-request overrides, at least 1.
             response_class: Subclass to instantiate instead of
                 :class:`~chrome_client.Response`/``AsyncResponse``.
+            cache_max_bytes: Ceiling in bytes above which an endpoint is asked
+                for ``no_store``. The Core decides caching before the response
+                exists, so the size can only be learned from a previous
+                response: the first oversized body still pays the cache
+                transaction. Applied per endpoint (host and path, query
+                collapsed) and only when the per-request ``cache_mode`` is not
+                set. ``None`` (the default) leaves the cache policy untouched.
 
         Raises:
             UnsupportedFeature: ``cert``, ``interface``, ``doh_url``,
@@ -2216,6 +2224,7 @@ class AsyncSession(BaseSession):
         header_policy: Optional[str] = None,
         header_allow: Optional[Sequence[str]] = None,
         max_active_streams: Optional[int] = None,
+        cache_max_bytes: Optional[int] = None,
     ) -> None:
         """Configures the asyncio session.
 
@@ -2275,6 +2284,8 @@ class AsyncSession(BaseSession):
                 leaves the gate open.
             max_active_streams: Maximum streaming bodies held from admission
                 through EOF/close; ``None`` leaves the body phase unbounded.
+            cache_max_bytes: Ceiling in bytes above which an endpoint stops
+                being cached; see :class:`BaseSession`.
 
         Raises:
             UnsupportedFeature: Any rejected option was supplied.
