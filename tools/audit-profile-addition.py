@@ -44,6 +44,7 @@ import json
 import pathlib
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -136,16 +137,42 @@ def fetch(base, ref, path, retries=3):
             if error.code == 404:
                 return None
             last = error
+            if error.code < 500 and error.code != 429:
+                break
         except Exception as error:  # network flake; retry
             last = error
+        if attempt < retries:
+            time.sleep(min(2 ** attempt, 8))
+    raise SystemExit(f"cannot fetch {url} after {retries} attempts: {last}")
+
+
+def get_text(url, retries=5):
+    """Read a googlesource text endpoint, retrying transient upstream errors.
+
+    list_tags() used to be a bare urlopen: a single 503 from googlesource made
+    the whole tag gate red even though the source was unchanged.  Retry 5xx and
+    429 with backoff, and fail loudly if the endpoint stays unavailable.
+    """
+    last = None
+    for attempt in range(1, retries + 1):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                return response.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as error:
+            last = error
+            if error.code < 500 and error.code != 429:
+                break
+        except Exception as error:  # network flake; retry
+            last = error
+        if attempt < retries:
+            time.sleep(min(2 ** attempt, 16))
     raise SystemExit(f"cannot fetch {url} after {retries} attempts: {last}")
 
 
 def list_tags(major):
     """Every refs/tags/<major>.* on chromium/src, newest first by version tuple."""
     url = f"{CHROMIUM}/+refs/tags/?format=TEXT"
-    with urllib.request.urlopen(url, timeout=60) as response:
-        text = response.read().decode("utf-8", "replace")
+    text = get_text(url)
     pattern = re.compile(r"^[0-9a-f]{40}\s+refs/tags/(%d\.\d+\.\d+\.\d+)$" % major,
                          re.MULTILINE)
     tags = pattern.findall(text)

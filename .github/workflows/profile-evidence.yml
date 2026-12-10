@@ -37,13 +37,13 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.cache/minicronet-profile-evidence
-          key: profile-evidence-${ hashFiles('profiles/normalized_profiles.json') }}
+          key: profile-evidence-${{ hashFiles('profiles/normalized_profiles.json') }}
           restore-keys: profile-evidence-
       - name: Verify profile evidence against upstream
         shell: bash
         run: |
           set +e
-          python3 tools/audit-profile-evidence.py --jobs ${ inputs.jobs || 2 }} --give-up 24
+          python3 tools/audit-profile-evidence.py --jobs ${{ inputs.jobs || 2 }} --give-up 24
           rc=${?}
           if [[ ${rc} == 2 ]]; then
             echo "::warning::upstream unreachable on the first pass; retrying once"
