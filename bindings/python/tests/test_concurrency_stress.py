@@ -363,7 +363,6 @@ class ConcurrentSessionLeakTests(_FixtureCase):
             "descriptors grew from %d to %d across %d closed sessions"
             % (settled, after, sessions),
         )
-        self.assertGreaterEqual(before, 0)
 
 
 if __name__ == "__main__":

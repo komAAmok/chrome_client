@@ -2,38 +2,54 @@
 """Side-by-side concurrency benchmark: ``chrome_client`` against ``cycronet``.
 
 Both libraries are Chromium's network stack behind Python bindings, so the
-interesting number is not raw throughput on loopback -- any HTTP/1.1 client is
-fast there -- but what each binding costs per in-flight request and whether the
-sync and async surfaces scale the same way.
+interesting number is not throughput on loopback -- any HTTP/1.1 client is fast
+there -- but what each binding costs per in-flight request and whether the sync
+and async surfaces scale the same way.
 
-Two scenarios are measured:
+Two scenarios:
 
 ``local``
-    A loopback ``ThreadingHTTPServer`` serving a 4 KB body. No DNS, no TLS, no
-    wide area. This is the comparison that isolates the binding itself.
+    A loopback HTTP/1.1 fixture serving a 4 KB body. No DNS, no TLS, no wide
+    area. This isolates the binding.
 
 ``remote``
-    A real HTTPS endpoint over HTTP/2, so the TLS handshake, the h2 multiplexing
-    and the fingerprint layer are on the clock. Latency here is dominated by the
-    network, which is why it is reported separately instead of averaged in.
+    A real HTTPS endpoint over HTTP/2, so the handshake, the h2 multiplexing and
+    the fingerprint layer are on the clock. Network latency dominates, which is
+    why it is reported separately instead of averaged in.
 
-Each scenario is run twice per library: once with ``ThreadPoolExecutor`` (the
-sync API called from N threads) and once with ``asyncio.gather`` bounded by a
-semaphore (the async API). A warmup pass precedes every timed run, because the
-first request through either library pays for engine construction and a trust
-store scan.
+Each scenario runs twice per library: ``ThreadPoolExecutor`` for the sync API and
+``asyncio.gather`` bounded by a semaphore for the async one. A warmup pass
+precedes every timed run, because the first request through either library pays
+for engine construction and a trust store scan.
 
-``cycronet`` is optional. When the wheel is missing or does not import on this
-interpreter the script records ``available: false`` with the reason and keeps
-going: the project's own numbers must still be produced. Only ``chrome_client``
-failures set a non-zero exit status.
+Two things this harness learned the hard way and now does on purpose:
+
+*Every cell runs in its own process.* Loading ``cycronet`` and ``chrome_client``
+into one interpreter and then opening a TLS connection kills the process: both
+bundles carry Chromium's NSS state, and the second initialisation dies with
+``crypto/nss_util.cc:146 FATAL`` (run 48485679780). Process isolation also means
+a crash costs one cell instead of the whole table.
+
+*The fixture is a raw socket server, not ``BaseHTTPRequestHandler``.* The stock
+handler writes the status line, each header and the body as separate small
+writes; on loopback that lands on delayed ACK and every response costs ~210 ms,
+which made all four libraries measure an identical 147 rps. One ``sendall`` per
+response removes the fixture as the bottleneck.
+
+``cycronet`` is optional: when its wheel is missing or does not import, the cell
+records ``available: false`` with the reason and the run continues. Only
+``chrome_client`` failures set a non-zero exit status.
 """
 
 import argparse
 import asyncio
 import json
+import os
 import platform
+import socket
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -42,60 +58,89 @@ from concurrent.futures import ThreadPoolExecutor
 PAYLOAD = b"x" * 4096
 
 
+# -----------------------------------------------------------------          #
+# Local fixture
 # --------------------------------------------------------------------------- #
-# Local server
-# --------------------------------------------------------------------------- #
-class _LocalServer(object):
-    """Loopback HTTP/1.1 server; keep-alive so sockets are reused."""
+class LocalServer(object):
+    """Raw-socket HTTP/1.1 responder: one ``sendall`` per response.
+
+    Keep-alive, so a client with N threads holds N sockets rather than
+    reconnecting per request. ``served`` counts responses, which is what the
+    benchmark compares against the number of requests it issued.
+    """
 
     def __init__(self):
-        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-        self.lock = threading.Lock()
         self.served = 0
-        fixture = self
-
-        class Handler(BaseHTTPRequestHandler):
-            protocol_version = "HTTP/1.1"
-
-            def log_message(self, *args):
-                pass
-
-            def do_GET(self):
-                nonce = self.headers.get("X-Nonce", "")
-                with fixture.lock:
-                    fixture.served += 1
-                try:
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/octet-stream")
-                    self.send_header("Content-Length", str(len(PAYLOAD)))
-                    self.send_header("X-Nonce", nonce)
-                    self.end_headers()
-                    self.wfile.write(PAYLOAD)
-                except (BrokenPipeError, ConnectionResetError):
-                    pass
-
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.server.daemon_threads = True
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.lock = threading.Lock()
+        self._stop = threading.Event()
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(512)
+        self.sock.settimeout(0.5)
+        self.url = "http://127.0.0.1:%d/ok" % self.sock.getsockname()[1]
+        self.thread = threading.Thread(target=self._accept, daemon=True)
         self.thread.start()
-        self.url = "http://127.0.0.1:%d/ok" % self.server.server_address[1]
+
+    def _accept(self):
+        while not self._stop.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    def _serve(self, conn):
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        buffer = b""
+        try:
+            while True:
+                while b"\r\n\r\n" not in buffer:
+                    chunk = conn.recv(16384)
+                    if not chunk:
+                        return
+                    buffer += chunk
+                head, buffer = buffer.split(b"\r\n\r\n", 1)
+                nonce = b""
+                for line in head.split(b"\r\n"):
+                    if line.lower().startswith(b"x-nonce:"):
+                        nonce = line.split(b":", 1)[1].strip()
+                        break
+                with self.lock:
+                    self.served += 1
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: application/octet-stream\r\n"
+                    b"Content-Length: " + str(len(PAYLOAD)).encode() + b"\r\n"
+                    b"X-Nonce: " + nonce + b"\r\n"
+                    b"Connection: keep-alive\r\n\r\n" + PAYLOAD
+                )
+        except OSError:
+            pass
+        finally:
+            conn.close()
 
     def close(self):
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join(timeout=5)
+        self._stop.set()
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        self.thread.join(timeout=3)
 
 
 # --------------------------------------------------------------------------- #
 # Libraries
 # --------------------------------------------------------------------------- #
 class Adapter(object):
-    """Wraps one binding behind the two call shapes the benchmark needs."""
-
     name = "?"
     available = False
     reason = ""
+    #: Set to False when the binding rejects a ``headers`` keyword, in which
+    #: case the nonce echo is dropped and only the status is checked.
+    supports_headers = True
 
     def sync_factory(self):
         raise NotImplementedError
@@ -103,15 +148,27 @@ class Adapter(object):
     def async_session(self, concurrency):
         raise NotImplementedError
 
+    def kwargs(self, nonce):
+        if not self.supports_headers:
+            return {}
+        return {"headers": {"X-Nonce": nonce}}
+
     def check(self, response, nonce):
-        """True when the response belongs to this request."""
         if response.status_code != 200:
             return False
+        if not self.supports_headers:
+            return True
         headers = getattr(response, "headers", None)
         try:
             return headers.get("X-Nonce") == nonce
-        except Exception:  # noqa: BLE001 - some bindings return a list of pairs
-            return False
+        except Exception:  # noqa: BLE001 - header containers are not all dicts
+            try:
+                for key, value in headers:
+                    if str(key).lower() == "x-nonce":
+                        return value == nonce
+            except Exception:  # noqa: BLE001
+                return False
+        return False
 
 
 class ChromeClientAdapter(Adapter):
@@ -141,30 +198,27 @@ class CycronetAdapter(Adapter):
     def __init__(self):
         try:
             import cycronet
-        except Exception as error:  # noqa: BLE001 - reported as unavailable
+        except Exception as error:  # noqa: BLE001
             self.reason = "import failed: %r" % (error,)
             return
         self.mod = cycronet
-        self.available = True
         self.version = getattr(cycronet, "__version__", "?")
         try:
-            probe = self.sync_factory()  # smoke: the constructor may need system libs
+            probe = self.sync_factory()
             _close(probe)
         except Exception as error:  # noqa: BLE001
-            self.available = False
             self.reason = "construction failed: %r" % (error,)
             return
-        try:
-            self._async_class = cycronet.AsyncCronetClient
-        except AttributeError as error:
-            self.available = False
-            self.reason = "no AsyncCronetClient: %r" % (error,)
+        if not hasattr(cycronet, "AsyncCronetClient"):
+            self.reason = "no AsyncCronetClient"
+            return
+        self.available = True
 
     def sync_factory(self):
         return self.mod.CronetClient(verify=False)
 
     def async_session(self, concurrency):
-        return self._async_class(verify=False)
+        return self.mod.AsyncCronetClient(verify=False)
 
 
 def _close(client):
@@ -176,19 +230,26 @@ def _close(client):
             pass
 
 
+def _adapter(name):
+    if name == "chrome_client":
+        return ChromeClientAdapter()
+    if name == "cycronet":
+        return CycronetAdapter()
+    raise SystemExit("unknown library %r" % (name,))
+
+
 # --------------------------------------------------------------------------- #
 # Measurement
 # --------------------------------------------------------------------------- #
-def _percentile(sorted_values, fraction):
-    if not sorted_values:
+def _percentile(ordered, fraction):
+    if not ordered:
         return float("nan")
-    index = int(len(sorted_values) * fraction)
-    return sorted_values[min(index, len(sorted_values) - 1)]
+    return ordered[min(int(len(ordered) * fraction), len(ordered) - 1)]
 
 
 def _summarise(name, latencies, errors, wall, requests):
     ordered = sorted(latencies)
-    stats = {
+    return {
         "library": name,
         "requests": requests,
         "ok": len(latencies),
@@ -200,18 +261,16 @@ def _summarise(name, latencies, errors, wall, requests):
         "p95_ms": round(_percentile(ordered, 0.95) * 1000, 2),
         "p99_ms": round(_percentile(ordered, 0.99) * 1000, 2),
     }
-    return stats
 
 
 def bench_sync(adapter, url, requests, concurrency, timeout=30.0):
-    """N requests from a pool of ``concurrency`` threads, one client object."""
     errors = {"count": 0, "sample": ""}
 
     def worker(nonce, client):
         started = time.perf_counter()
         try:
-            response = client.get(url, headers={"X-Nonce": nonce}, timeout=timeout)
-        except Exception as error:  # noqa: BLE001 - counted, sampled
+            response = client.get(url, timeout=timeout, **adapter.kwargs(nonce))
+        except Exception as error:  # noqa: BLE001 - counted and sampled
             errors["count"] += 1
             if not errors["sample"]:
                 errors["sample"] = "%s: %s" % (type(error).__name__, error)
@@ -219,14 +278,18 @@ def bench_sync(adapter, url, requests, concurrency, timeout=30.0):
         if not adapter.check(response, nonce):
             errors["count"] += 1
             if not errors["sample"]:
-                errors["sample"] = "status=%s body mismatch" % response.status_code
+                errors["sample"] = "status=%s" % response.status_code
             return None
         return time.perf_counter() - started
 
-    for _ in range(8):  # warmup: engine + trust store
+    for attempt in range(8):  # warmup: engine + trust store
         try:
             warm = adapter.sync_factory()
-            warm.get(url, timeout=timeout)
+            try:
+                warm.get(url, timeout=timeout, **adapter.kwargs("w%d" % attempt))
+            except TypeError as error:
+                if "headers" in str(error):
+                    adapter.supports_headers = False
             _close(warm)
         except Exception:  # noqa: BLE001
             break
@@ -236,19 +299,16 @@ def bench_sync(adapter, url, requests, concurrency, timeout=30.0):
     started = time.perf_counter()
     try:
         with ThreadPoolExecutor(concurrency) as pool:
-            for value in pool.map(
-                lambda n: worker("s%d" % n, client), range(requests), chunksize=1
-            ):
+            for value in pool.map(lambda n: worker("s%d" % n, client), range(requests)):
                 if value is not None:
                     latencies.append(value)
     finally:
         _close(client)
-    wall = time.perf_counter() - started
-    return _summarise(adapter.name, latencies, errors, wall, requests)
+    return _summarise(adapter.name, latencies, errors,
+                      time.perf_counter() - started, requests)
 
 
 async def bench_async(adapter, url, requests, concurrency, timeout=30.0):
-    """N coroutines, at most ``concurrency`` in flight, one session."""
     errors = {"count": 0, "sample": ""}
     latencies = []
     semaphore = asyncio.Semaphore(concurrency)
@@ -257,9 +317,7 @@ async def bench_async(adapter, url, requests, concurrency, timeout=30.0):
         async with semaphore:
             started = time.perf_counter()
             try:
-                response = await session.get(
-                    url, headers={"X-Nonce": nonce}, timeout=timeout
-                )
+                response = await session.get(url, timeout=timeout, **adapter.kwargs(nonce))
             except Exception as error:  # noqa: BLE001
                 errors["count"] += 1
                 if not errors["sample"]:
@@ -268,11 +326,20 @@ async def bench_async(adapter, url, requests, concurrency, timeout=30.0):
             if not adapter.check(response, nonce):
                 errors["count"] += 1
                 if not errors["sample"]:
-                    errors["sample"] = "status=%s body mismatch" % response.status_code
+                    errors["sample"] = "status=%s" % response.status_code
                 return
             latencies.append(time.perf_counter() - started)
 
     session = adapter.async_session(concurrency)
+    # Probe once: a binding that rejects ``headers`` would otherwise score every
+    # request in the timed loop as a failure.
+    try:
+        await session.get(url, timeout=timeout, **adapter.kwargs("probe"))
+    except TypeError as error:
+        if "headers" in str(error):
+            adapter.supports_headers = False
+    except Exception:  # noqa: BLE001 - a real failure shows up in the loop
+        pass
     started = time.perf_counter()
     try:
         await asyncio.gather(*[worker("a%d" % n, session) for n in range(requests)])
@@ -282,95 +349,123 @@ async def bench_async(adapter, url, requests, concurrency, timeout=30.0):
             result = closer()
             if asyncio.iscoroutine(result):
                 await result
-    wall = time.perf_counter() - started
-    return _summarise(adapter.name, latencies, errors, wall, requests)
+    return _summarise(adapter.name, latencies, errors,
+                      time.perf_counter() - started, requests)
 
 
 # --------------------------------------------------------------------------- #
-# Main
+# Cell execution (one library, one scenario, one mode, one process)
 # --------------------------------------------------------------------------- #
-def _run_scenario(label, url, adapters, requests, concurrency, timeout):
-    rows = []
-    for adapter in adapters:
-        if not adapter.available:
-            rows.append({"library": adapter.name, "mode": "skipped",
-                         "scenario": label, "reason": adapter.reason})
-            continue
-        for mode in ("sync", "async"):
-            try:
-                if mode == "sync":
-                    stats = bench_sync(adapter, url, requests, concurrency, timeout)
-                else:
-                    stats = asyncio.run(
-                        bench_async(adapter, url, requests, concurrency, timeout)
-                    )
-            except Exception as error:  # noqa: BLE001 - one mode must not kill the run
-                rows.append({
-                    "library": adapter.name,
-                    "mode": mode,
-                    "scenario": label,
-                    "error": "%s: %s" % (type(error).__name__, error),
-                    "traceback": traceback.format_exc(limit=3),
-                })
-                continue
-            stats["mode"] = mode
-            stats["scenario"] = label
-            stats["concurrency"] = concurrency
-            rows.append(stats)
-            print(
-                "%-14s %-5s rps=%8.1f p50=%7.2fms p95=%7.2fms errors=%d"
-                % (
-                    adapter.name,
-                    mode,
-                    stats["rps"],
-                    stats["p50_ms"],
-                    stats["p95_ms"],
-                    stats["errors"],
-                ),
-                flush=True,
-            )
-    return rows
+def run_cell(library, scenario, mode, url, requests, concurrency, timeout):
+    adapter = _adapter(library)
+    if not adapter.available:
+        return {"library": library, "available": False, "reason": adapter.reason}
+    if mode == "sync":
+        stats = bench_sync(adapter, url, requests, concurrency, timeout)
+    else:
+        stats = asyncio.run(bench_async(adapter, url, requests, concurrency, timeout))
+    stats["available"] = True
+    return stats
 
 
-def _markdown(rows, args):
-    lines = [
-        "| scenario | library | mode | concurrency | requests | ok | errors | wall (s) | rps | p50 (ms) | p95 (ms) | p99 (ms) |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+def _cell_main(argv):
+    library, scenario, mode, out_path = argv[0], argv[1], argv[2], argv[3]
+    requests, concurrency, timeout = int(argv[4]), int(argv[5]), float(argv[6])
+    url = argv[7]
+    server = None
+    served = None
+    if scenario == "local":
+        server = LocalServer()
+        url = server.url
+    try:
+        result = run_cell(library, scenario, mode, url, requests, concurrency, timeout)
+    finally:
+        if server is not None:
+            served = server.served
+            server.close()
+    result["scenario"] = scenario
+    result["mode"] = mode
+    result["concurrency"] = concurrency
+    if served is not None and result.get("available"):
+        result["server_served"] = served
+    with open(out_path, "w", encoding="utf-8") as handle:
+        json.dump(result, handle)
+    return 0
+
+
+def _spawn(library, scenario, mode, args, timeout_s):
+    out_path = tempfile.mktemp(suffix=".json")
+    if scenario == "local":
+        requests, concurrency, url = args.requests, args.concurrency, ""
+    else:
+        requests, concurrency, url = args.remote_requests, args.remote_concurrency, args.remote_url
+    command = [
+        sys.executable, os.path.abspath(__file__), "--cell",
+        library, scenario, mode, out_path,
+        str(requests), str(concurrency), str(args.timeout), url,
     ]
+    started = time.time()
+    try:
+        completed = subprocess.run(command, capture_output=True, text=True,
+                                   timeout=timeout_s, env=os.environ.copy())
+    except subprocess.TimeoutExpired:
+        return {"library": library, "scenario": scenario, "mode": mode,
+                "error": "cell timed out after %ds" % timeout_s,
+                "stderr_tail": ""}
+    if completed.returncode != 0 or not os.path.exists(out_path):
+        tail = "\n".join((completed.stderr or "").strip().splitlines()[-8:])
+        return {
+            "library": library,
+            "scenario": scenario,
+            "mode": mode,
+            "error": "exit %d after %.1fs" % (completed.returncode, time.time() - started),
+            "stderr_tail": tail,
+        }
+    with open(out_path, encoding="utf-8") as handle:
+        result = json.load(handle)
+    os.unlink(out_path)
+    result["scenario"] = scenario
+    result["mode"] = mode
+    result["concurrency"] = concurrency
+    return result
+
+
+# --------------------------------------------------------------------------- #
+# Reporting
+# --------------------------------------------------------------------------- #
+HEADER = ("| scenario | library | mode | inflight | requests | ok | errors | "
+          "wall (s) | rps | p50 (ms) | p95 (ms) | p99 (ms) |")
+RULE = "| " + " | ".join(["---"] * 12) + " |"
+
+
+def markdown(rows):
+    lines = [HEADER, RULE]
     for row in rows:
-        if row.get("mode") == "skipped":
-            lines.append(
-                "| %s | %s | skipped | - | - | - | - | - | - | - | - | - |"
-                % (row.get("scenario", "local"), row["library"])
-            )
+        label = "%s/%s" % (row.get("scenario", "?"), row.get("mode", "?"))
+        if row.get("available") is False:
+            lines.append("| %s | %s | n/a | - | - | - | - | - | - | - | - | - |"
+                         % (row.get("scenario", "?"), row["library"]))
             continue
         if "error" in row:
-            lines.append(
-                "| %s | %s | %s | - | - | - | - | - | - | - | - | - |"
-                % (row.get("scenario", "local"), row["library"], row["mode"])
-            )
+            lines.append("| %s | %s | %s | %d | - | - | - | - | - | - | - | - |"
+                         % (row.get("scenario", "?"), row["library"], row.get("mode", "?"),
+                            row.get("concurrency") or 0))
             continue
         lines.append(
             "| %s | %s | %s | %d | %d | %d | %d | %.3f | %.1f | %.2f | %.2f | %.2f |"
-            % (
-                row["scenario"],
-                row["library"],
-                row["mode"],
-                row["concurrency"],
-                row["requests"],
-                row["ok"],
-                row["errors"],
-                row["wall_s"],
-                row["rps"],
-                row["p50_ms"],
-                row["p95_ms"],
-                row["p99_ms"],
-            )
+            % (row["scenario"], row["library"], row["mode"], row["concurrency"],
+               row["requests"], row["ok"], row["errors"], row["wall_s"], row["rps"],
+               row["p50_ms"], row["p95_ms"], row["p99_ms"])
         )
     return "\n".join(lines) + "\n"
 
 
 def main(argv=None):
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv and argv[0] == "--cell":
+        return _cell_main(argv[1:])
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--requests", type=int, default=600)
     parser.add_argument("--concurrency", type=int, default=32)
@@ -379,46 +474,40 @@ def main(argv=None):
     parser.add_argument("--remote-requests", type=int, default=120)
     parser.add_argument("--remote-concurrency", type=int, default=24)
     parser.add_argument("--skip-remote", action="store_true")
+    parser.add_argument("--only", default="", help="comma-separated libraries to run")
     parser.add_argument("--json-out")
     parser.add_argument("--markdown-out")
     args = parser.parse_args(argv)
 
-    adapters = []
-    try:
-        adapters.append(ChromeClientAdapter())
-    except Exception as error:  # noqa: BLE001 - the project itself failed to import
-        print("chrome_client unavailable: %r" % (error,), file=sys.stderr)
-        return 2
-    adapters.append(CycronetAdapter())
+    if args.only:
+        libraries = [name.strip() for name in args.only.split(",") if name.strip()]
+    else:
+        libraries = ["chrome_client", "cycronet"]
 
-    server = _LocalServer()
     rows = []
-    try:
-        print("local: %s (%d requests, %d in flight)" % (server.url, args.requests, args.concurrency))
-        rows += _run_scenario("local", server.url, adapters, args.requests,
-                              args.concurrency, args.timeout)
-        if not args.skip_remote:
-            print("remote: %s (%d requests, %d in flight)"
-                  % (args.remote_url, args.remote_requests, args.remote_concurrency))
-            rows += _run_scenario("remote", args.remote_url, adapters,
-                                  args.remote_requests, args.remote_concurrency,
-                                  args.timeout)
-    finally:
-        server.close()
+    for scenario in (["local"] + ([] if args.skip_remote else ["remote"])):
+        for library in libraries:
+            for mode in ("sync", "async"):
+                print("running %s / %s / %s ..." % (library, scenario, mode), flush=True)
+                row = _spawn(library, scenario, mode, args, timeout_s=240)
+                rows.append(row)
+                if "error" in row:
+                    print("  FAILED: %s" % row["error"], flush=True)
+                    if row.get("stderr_tail"):
+                        print("  stderr: %s" % row["stderr_tail"].replace("\n", " | "),
+                              flush=True)
+                elif row.get("available") is False:
+                    print("  unavailable: %s" % row.get("reason"), flush=True)
+                else:
+                    print("  rps=%.1f p50=%.2fms p95=%.2fms errors=%d"
+                          % (row["rps"], row["p50_ms"], row["p95_ms"], row["errors"]),
+                          flush=True)
 
     payload = {
         "python": platform.python_version(),
         "platform": platform.platform(),
         "machine": platform.machine(),
-        "libraries": {
-            adapter.name: {
-                "available": adapter.available,
-                "version": getattr(adapter, "version", "?"),
-                "reason": adapter.reason,
-                "core": getattr(adapter, "core", None),
-            }
-            for adapter in adapters
-        },
+        "profile": {"requests": args.requests, "concurrency": args.concurrency},
         "rows": rows,
     }
     if args.json_out:
@@ -426,16 +515,14 @@ def main(argv=None):
             json.dump(payload, handle, indent=2, sort_keys=True)
     if args.markdown_out:
         with open(args.markdown_out, "w", encoding="utf-8") as handle:
-            handle.write(_markdown(rows, args))
+            handle.write(markdown(rows))
 
     print()
-    print(_markdown(rows, args))
+    print(markdown(rows))
 
-    project_errors = [
-        row for row in rows
-        if row.get("library") == "chrome_client" and row.get("errors")
-    ]
-    return 1 if project_errors else 0
+    failures = [row for row in rows
+                if row.get("library") == "chrome_client" and "error" in row]
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":

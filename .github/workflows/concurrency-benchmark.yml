@@ -74,6 +74,17 @@ jobs:
           python -m pip install --disable-pip-version-check cycronet
           python -c "import cycronet; print('cycronet', getattr(cycronet, '__version__', '?'))"
 
+      - name: Prepare an NSS database
+        # run 48485679780 died with crypto/nss_util.cc:146 FATAL, nss_error=-8023
+        # on the first TLS connection: Chromium looks for sql:$HOME/.local/share/pki/nssdb
+        # and the runner has neither. The in-memory fallback failed too, so give
+        # it a real database and see whether that changes anything. If it does
+        # not, the crash is recorded per cell instead of taking the run down.
+        run: |
+          mkdir -p "$HOME/.local/share/pki/nssdb" "$HOME/.pki/nssdb"
+          sudo apt-get install -y libnss3-tools || true
+          certutil -N -d "sql:$HOME/.local/share/pki/nssdb" --empty-password || true
+
       - name: Benchmark, 600 requests / 32 in flight
         run: |
           python tools/bench-concurrency.py \
@@ -89,9 +100,11 @@ jobs:
       - name: Benchmark, 1200 requests / 128 in flight
         # The second profile is where the two bindings separate: per-request
         # Python overhead and per-connection cost both show up at 128 in flight.
+        # Remote is skipped here -- it is latency-bound, and the first profile
+        # already reports it.
         run: |
           python tools/bench-concurrency.py \
-            --requests 1200 --concurrency 128 \
+            --requests 1200 --concurrency 128 --skip-remote \
             --json-out bench-128.json \
             --markdown-out bench-128.md
         env:
