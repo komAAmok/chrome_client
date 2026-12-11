@@ -17,6 +17,8 @@ larger than the ceiling, and the interesting part is the bookkeeping, not the
 transfer.
 """
 
+import http.server
+import threading
 import unittest
 
 import chrome_client
@@ -76,6 +78,31 @@ class HeaderCacheTests(unittest.TestCase):
         for index in range(600):
             self.prepared(**{"X-Nonce": str(index)})
         self.assertLessEqual(len(self.session._header_cache), 512)
+
+    def test_a_recently_used_entry_survives_eviction(self):
+        # Fill the cache, touch the oldest entry, then overflow it by one. An
+        # LRU keeps the touched entry and drops the next-oldest; a FIFO would
+        # drop the touched one and make the next request for it a miss.
+        for index in range(512):
+            self.prepared(**{"X-Nonce": str(index)})
+        misses = []
+
+        def counting(request, prepared, data_body):
+            misses.append(prepared.url)
+            return original(request, prepared, data_body)
+
+        original = self.session._browser_headers_uncached
+        self.session._browser_headers_uncached = counting
+        try:
+            self.prepared(**{"X-Nonce": "0"})        # hit, moves to the end
+            self.prepared(**{"X-Nonce": "512"})      # evicts the next-oldest
+            before = len(misses)
+            self.prepared(**{"X-Nonce": "0"})        # must still be a hit
+            self.assertEqual(len(misses), before)
+            self.prepared(**{"X-Nonce": "1"})        # was evicted
+            self.assertEqual(len(misses), before + 1)
+        finally:
+            self.session._browser_headers_uncached = original
 
 
 class FromPairsTests(unittest.TestCase):
@@ -142,6 +169,59 @@ class CacheCeilingTests(unittest.TestCase):
             self.assertEqual(session._body_size_hint, {})
             self.assertIsNone(session._effective_cache_mode(
                 "https://example.com/big", None))
+
+
+class _RedirectingHandler(http.server.BaseHTTPRequestHandler):
+    """``/jump`` answers 302 to ``/big``, which serves 100 KB."""
+
+    protocol_version = "HTTP/1.1"
+
+    def do_GET(self):
+        if self.path.startswith("/jump"):
+            self.send_response(302)
+            self.send_header("Location", "/big")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body = b"x" * 100000
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+class RedirectCeilingTests(unittest.TestCase):
+    """The learned size belongs to the endpoint that served the body."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), _RedirectingHandler)
+        cls.thread = threading.Thread(target=cls.server.serve_forever,
+                                      daemon=True)
+        cls.thread.start()
+        cls.base = "http://127.0.0.1:%d" % cls.server.server_address[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def test_the_size_is_recorded_against_the_final_hop(self):
+        with chrome_client.Session(cache_max_bytes=1024) as session:
+            response = session.get(self.base + "/jump")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(len(response.content), 100000)
+            hints = dict(session._body_size_hint)
+            self.assertIn(("127.0.0.1", "/big"), hints)
+            self.assertNotIn(("127.0.0.1", "/jump"), hints)
+            self.assertEqual(
+                session._effective_cache_mode(self.base + "/big", None),
+                "no_store")
 
 
 if __name__ == "__main__":

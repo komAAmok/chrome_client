@@ -3305,7 +3305,11 @@ class BaseSession(object):
 
         Args:
             url: The request URL.
-            requested: The caller's ``cache_mode``, or ``None``.
+            requested: The caller's ``cache_mode``, or ``None``. There is no
+                session-level default for this option, so a non-``None`` value
+                here always came from the caller of this request -- the
+                distinction between "session default" and "explicit" that would
+                otherwise matter does not exist.
 
         Returns:
             The mode to hand to the Core.
@@ -3429,6 +3433,11 @@ class BaseSession(object):
             if cached is not None:
                 pairs, deleted, order = cached
                 prepared.header_order = order
+                # LRU, not FIFO. A caller that cycles through more distinct
+                # header sets than the cache holds would otherwise evict the
+                # entries it keeps coming back to and pay a miss on every one
+                # of them; the bound stays the same either way.
+                cache.move_to_end(key)
                 return Headers._from_pairs(pairs, deleted=deleted)
         headers = self._browser_headers_uncached(request, prepared, data_body)
         if key is not None and headers is not None:
@@ -4776,14 +4785,6 @@ class BaseSession(object):
             status_line, headers = parse_raw_headers(raw_headers)
         if body is not None:
             response.content = body
-        # Only complete, successful responses teach the ceiling. A redirect hop
-        # is assembled with an empty body, and recording that would say the
-        # target endpoint is tiny -- the one answer that turns caching back on
-        # for a large resource.
-        if self.cache_max_bytes is not None and 200 <= status_code < 300:
-            content = getattr(response, "content", None)
-            if isinstance(content, (bytes, bytearray)) and content:
-                self._note_body_size(prepared.url, len(content))
         response.status_code = status_code
         response.headers = headers
         response.status_line = status_line
@@ -4850,6 +4851,17 @@ class BaseSession(object):
             hop_request = following
             url = hop_url
         response.history = history
+        # Only complete, successful responses teach the ceiling, and they teach
+        # it about the endpoint that actually served the body: on a redirect
+        # chain that is the last hop, not the URL the caller typed. Recording
+        # it against the entry point capped the redirector and left the large
+        # target uncapped -- the opposite of what the ceiling is for. A hop
+        # assembled from the redirect callback carries an empty body and is not
+        # recorded at all, which is right: "empty" is not "small".
+        if self.cache_max_bytes is not None and 200 <= status_code < 300:
+            content = getattr(response, "content", None)
+            if isinstance(content, (bytes, bytearray)) and content:
+                self._note_body_size(url, len(content))
         response.url = url
         response.redirect_url = url if history else None
         self._absorb_cookies(slot, response, discard_cookies)
