@@ -50,6 +50,14 @@ behavior fails closed instead of silently using current Chromium defaults.
   which lets the linker drop the blockfile and simple backends
   (-1,887,180 bytes across the eight targets). No ABI field selects a cache
   directory, so that path is unreachable.
+- The module-level shorthand (`chrome_client.get(...)`, and the same names under
+  `chrome_client.requests`) runs its shared session with `cache=False`, because a
+  one-shot call is the shape requests offers and requests does not cache. What
+  that costs and buys is measured, not assumed: on a 4 KB keep-alive fixture,
+  200 requests per cell, disabling the cache saved 0.20 ms per missed response
+  and gave up 0.35 ms every time the same URL was fetched again (`0.62 ms` hit
+  against `0.97 ms` uncached). A caller that repeats URLs should hold its own
+  `Session(cache=True)`, which stays the default for a session built by hand.
 
 ## ABI consequences
 

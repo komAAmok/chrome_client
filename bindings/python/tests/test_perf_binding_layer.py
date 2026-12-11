@@ -224,5 +224,63 @@ class RedirectCeilingTests(unittest.TestCase):
                 "no_store")
 
 
+class _CountingHandler(http.server.BaseHTTPRequestHandler):
+    """Serves a cacheable 4 KB body and counts how many times it was asked."""
+
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
+    hits = 0
+
+    def do_GET(self):
+        type(self).hits += 1
+        body = b"y" * 4096
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "max-age=3600")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+class ModuleLevelCacheTests(unittest.TestCase):
+    """The module-level shorthand is the requests shape: one call, no cache."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), _CountingHandler)
+        cls.thread = threading.Thread(target=cls.server.serve_forever,
+                                      daemon=True)
+        cls.thread.start()
+        cls.url = "http://127.0.0.1:%d/cache" % cls.server.server_address[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        _CountingHandler.hits = 0
+
+    def test_module_level_calls_do_not_reuse_the_cache(self):
+        chrome_client.close_shared_session()
+        try:
+            for _ in range(2):
+                self.assertEqual(
+                    chrome_client.get(self.url, timeout=5).status_code, 200)
+        finally:
+            chrome_client.close_shared_session()
+        self.assertEqual(_CountingHandler.hits, 2)
+
+    def test_a_session_built_by_hand_keeps_the_cache(self):
+        with chrome_client.Session(cache=True) as session:
+            for _ in range(2):
+                self.assertEqual(session.get(self.url, timeout=5).status_code, 200)
+        self.assertEqual(_CountingHandler.hits, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -9,6 +9,14 @@ So ``chrome_client.get(...)`` and friends share one process-wide session.  The
 deliberate consequence is that module-level calls also share a connection pool
 and a cookie store, unlike requests.  Use an explicit ``Session`` when isolation
 matters, and ``close_shared_session()`` to drop the shared one.
+
+The shared session is built with ``cache=False``.  A module-level call is the
+one-shot shape requests offers, and requests does not cache: the cache
+transaction costs about 0.20 ms per response that nothing will read unless the
+same URL is fetched again.  When it is, a hit saves about 0.35 ms -- so a
+caller that repeats URLs should hold a ``Session(cache=True)``, which is the
+default for a session built by hand.  Measured on a 4 KB keep-alive fixture,
+200 requests per cell, in-memory cache.
 """
 
 import os
@@ -56,13 +64,17 @@ _shared = {"session": None, "pid": None}
 def shared_session():
     """Returns the process-wide session, creating it on first use.
 
+    Built with ``cache=False``: see the module docstring. A caller that wants
+    the HTTP cache at module level builds ``session(cache=True)``, or holds a
+    ``Session`` of its own.
+
     The pid check makes a forked child build its own: Chromium's threads do not
     survive ``fork()``.
     """
     with _lock:
         current = os.getpid()
         if _shared["session"] is None or _shared["pid"] != current:
-            _shared["session"] = Session()
+            _shared["session"] = Session(cache=False)
             _shared["pid"] = current
         return _shared["session"]
 

@@ -9,7 +9,8 @@ imports unchanged::
 Divergences from ``requests`` are limited to what the Chromium Core imposes and
 are listed in ``docs/COMPATIBILITY_BOUNDARY.md``.  The one that surprises people:
 module-level ``get``/``post`` share a session, so they share a connection pool and
-cookie store.
+cookie store.  They do not share the HTTP cache -- that session is built with
+``cache=False``, matching requests, which has no cache to share.
 """
 
 import sys as _sys
