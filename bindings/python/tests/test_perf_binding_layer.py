@@ -1,0 +1,148 @@
+"""Regression tests for the binding-layer changes merged as #7 and #10.
+
+The suite already exercises this code end to end -- every non-streaming sync
+request now goes through ``start_and_read``, and every request builds its
+headers through the cache -- but nothing asserted the two failures that would
+be silent:
+
+* a cached header set answering for a *different* request.  The key has to
+  carry the caller's values (`build_plan` copies them into its output), so a
+  key built from field names alone would let one request's ``Referer`` reach
+  another, and every existing response test would still pass.
+* a learned cache ceiling overruling a mode the caller asked for.  The ceiling
+  is a guess; ``cache_mode=`` is an instruction.
+
+The ceiling tests call the two helpers directly: crossing it needs a response
+larger than the ceiling, and the interesting part is the bookkeeping, not the
+transfer.
+"""
+
+import unittest
+
+import chrome_client
+from chrome_client import Headers
+
+
+class HeaderCacheTests(unittest.TestCase):
+    """What ``_browser_headers`` must never do: answer for another request."""
+
+    def setUp(self):
+        self.session = chrome_client.Session(impersonate="chrome_155")
+
+    def tearDown(self):
+        self.session.close()
+
+    def prepared(self, method="GET", **headers):
+        request = chrome_client.Request(method, "https://example.com/page",
+                                        headers=headers)
+        return self.session.prepare_request(request)
+
+    def test_repeating_a_request_gives_the_same_headers(self):
+        first = self.prepared().headers.multi_items()
+        second = self.prepared().headers.multi_items()
+        self.assertEqual(first, second)
+
+    def test_a_different_value_does_not_read_the_cached_entry(self):
+        one = self.prepared(Referer="https://a.example/1").headers
+        two = self.prepared(Referer="https://b.example/2").headers
+        self.assertEqual(one["Referer"], "https://a.example/1")
+        self.assertEqual(two["Referer"], "https://b.example/2")
+        # The first entry is still there and still holds its own value.
+        again = self.prepared(Referer="https://a.example/1").headers
+        self.assertEqual(again["Referer"], "https://a.example/1")
+
+    def test_a_form_body_does_not_read_the_cached_get_entry(self):
+        # ``data=`` is in the key: the plan asserts a form Content-Type for it,
+        # and a GET cached under the same URL/headers must not answer for it.
+        get = self.prepared().headers
+        form = self.session.prepare_request(chrome_client.Request(
+            "POST", "https://example.com/page", data={"a": "1"})).headers
+        self.assertEqual(form["Content-Type"], "application/x-www-form-urlencoded")
+        self.assertNotIn("Content-Type", get)
+
+    def test_session_headers_changing_between_requests_is_seen(self):
+        first = self.prepared().headers
+        self.assertNotIn("X-Trace", first)
+        self.session.headers["X-Trace"] = "one"
+        second = self.prepared().headers
+        self.assertEqual(second["X-Trace"], "one")
+
+    def test_a_deletion_still_applies_on_a_repeat(self):
+        for _ in range(3):
+            headers = self.prepared(**{"Sec-Fetch-User": None}).headers
+            self.assertNotIn("Sec-Fetch-User", headers)
+
+    def test_the_cache_stays_bounded(self):
+        for index in range(600):
+            self.prepared(**{"X-Nonce": str(index)})
+        self.assertLessEqual(len(self.session._header_cache), 512)
+
+
+class FromPairsTests(unittest.TestCase):
+    """The fast constructor must produce what ``Headers(pairs)`` produces."""
+
+    PAIRS = [("Accept", "text/html"), ("accept", "application/json"),
+             ("X-Thing", "1")]
+
+    def test_matches_the_replaying_constructor(self):
+        fast = Headers._from_pairs(self.PAIRS)
+        slow = Headers(self.PAIRS)
+        self.assertEqual(fast.multi_items(), slow.multi_items())
+        self.assertEqual(fast["Accept"], slow["Accept"])
+        self.assertEqual(fast.get_list("accept"), slow.get_list("accept"))
+
+    def test_records_the_deletions_it_is_given(self):
+        headers = Headers._from_pairs([("A", "1")], deleted=["x-thing"])
+        self.assertIn("x-thing", headers.deleted_names)
+        self.assertEqual(headers.multi_items(), [("A", "1")])
+
+    def test_converts_bytes_like_the_slow_path(self):
+        fast = Headers._from_pairs([(b"X-Raw", b"value")])
+        slow = Headers([(b"X-Raw", b"value")])
+        self.assertEqual(fast.multi_items(), slow.multi_items())
+
+
+class CacheCeilingTests(unittest.TestCase):
+    """``cache_max_bytes`` is a hint; an explicit ``cache_mode`` is an order."""
+
+    def test_rejects_a_ceiling_that_is_not_a_positive_integer(self):
+        for bad in (0, -1, 1.5, "1024"):
+            with self.assertRaises(ValueError):
+                chrome_client.Session(cache_max_bytes=bad)
+
+    def test_an_oversized_endpoint_is_fetched_without_storing(self):
+        with chrome_client.Session(cache_max_bytes=1024) as session:
+            url = "https://example.com/big"
+            self.assertIsNone(session._effective_cache_mode(url, None))
+            session._note_body_size(url, 4096)
+            self.assertEqual(session._effective_cache_mode(url, None), "no_store")
+
+    def test_the_query_string_does_not_fork_the_hint(self):
+        with chrome_client.Session(cache_max_bytes=1024) as session:
+            session._note_body_size("https://example.com/big", 4096)
+            self.assertEqual(
+                session._effective_cache_mode("https://example.com/big?page=2", None),
+                "no_store")
+
+    def test_a_small_endpoint_keeps_its_mode(self):
+        with chrome_client.Session(cache_max_bytes=1024) as session:
+            session._note_body_size("https://example.com/small", 512)
+            self.assertIsNone(session._effective_cache_mode(
+                "https://example.com/small", None))
+
+    def test_an_explicit_mode_is_never_overruled(self):
+        with chrome_client.Session(cache_max_bytes=1024) as session:
+            url = "https://example.com/big"
+            session._note_body_size(url, 4096)
+            self.assertEqual(session._effective_cache_mode(url, "default"), "default")
+
+    def test_no_ceiling_leaves_the_hint_alone(self):
+        with chrome_client.Session() as session:
+            session._note_body_size("https://example.com/big", 4096)
+            self.assertEqual(session._body_size_hint, {})
+            self.assertIsNone(session._effective_cache_mode(
+                "https://example.com/big", None))
+
+
+if __name__ == "__main__":
+    unittest.main()
