@@ -34,8 +34,9 @@ from .exceptions import (HTTPError, InvalidURL, JSONDecodeError, MissingSchema,
                          StreamConsumedError, UnsupportedFeature, URLRequired)
 from .status_codes import REASONS
 from .structures import Headers
-from .utils import (get_encoding_from_headers, get_encodings_from_content,
-                    guess_json_utf, parse_header_links, requote_uri)
+from .utils import (check_header_validity, get_encoding_from_headers,
+                    get_encodings_from_content, guess_json_utf,
+                    parse_header_links, requote_uri)
 
 CONTENT_CHUNK_SIZE = 10 * 1024
 ITER_CHUNK_SIZE = 512
@@ -392,6 +393,15 @@ class PreparedRequest(object):
         # no items, so it is falsy, and copying it with ``if headers`` dropped
         # exactly the record this method exists to keep.
         self.headers = Headers(headers) if headers is not None else Headers()
+        # requests validates here, before the request reaches a transport, so
+        # a CRLF in a name or value raises InvalidHeader. This facade copied
+        # ``utils.check_header_validity`` but never called it: the Core was left
+        # to reject the block as InvalidArgument, which map_native_error turns
+        # into InvalidURL -- "your URL is malformed" for a header problem.
+        # Measured: both a value and a name carrying "\r\nX-Injected: 1" raised
+        # InvalidURL instead of the InvalidHeader requests raises.
+        for pair in self.headers.multi_items():
+            check_header_validity(pair)
 
     def prepare_body(self, data, files, json=None):
         body = None

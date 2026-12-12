@@ -617,6 +617,26 @@ class RequestsSurfaceTests(Base):
             self.assertEqual(headers["set-cookie"], "sid=ABC; Path=/, taste=sweet; Path=/")
             self.assertIsInstance(headers, chrome_client.CaseInsensitiveDict)
 
+    def test_an_injected_header_is_refused_as_InvalidHeader(self):
+        """CRLF in a header must fail as InvalidHeader, before the Core sees it.
+
+        The facade carried ``utils.check_header_validity`` but never called it,
+        so the Core rejected the block as InvalidArgument and
+        ``map_native_error`` reported InvalidURL -- a URL error for a header
+        problem. requests raises InvalidHeader at prepare time.
+        """
+        with chrome_client.Session() as session:
+            for headers in ({"X-Test": "a\r\nX-Injected: 1"},
+                            {"X-Bad\r\nX-Injected": "1"},
+                            {"X-Test": " leading"},
+                            {"X-Test": "\tleading"},
+                            {" X-Test": "v"},
+                            {"X:Bad": "v"},
+                            {"X-Test": "nul\x00byte"},
+                            {"X-Test": "trailing\n"}):
+                with self.assertRaises(chrome_client.InvalidHeader):
+                    session.get(self.url, headers=headers)
+
     def test_case_insensitive_dict(self):
         mapping = chrome_client.CaseInsensitiveDict({"Content-Type": "text/plain"})
         self.assertEqual(list(mapping.keys()), ["Content-Type"])

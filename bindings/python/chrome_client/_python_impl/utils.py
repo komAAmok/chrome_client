@@ -683,14 +683,25 @@ def get_netrc_auth(url, raise_errors=False):
     return None
 
 
+_HEADER_NAME_RE = re.compile(r"^[^:\s][^:\r\n]*\Z")
+_HEADER_VALUE_RE = re.compile(r"^\S[^\r\n]*\Z|^\Z")
+
+
 def check_header_validity(header):
-    """Rejects header values that would let a caller inject a second header."""
+    """Rejects a header block requests would refuse.
+
+    The two patterns are requests' own: a name may not start with whitespace
+    or contain a colon, a value may not start with whitespace, and neither may
+    carry CR, LF or NUL. The Core trims a leading space instead of failing, so
+    without this a caller asking for ``" value"`` silently sent ``"value"``.
+    """
     name, value = header
-    for part, kind in ((name, "name"), (value, "value")):
+    for part, kind, pattern in ((name, "name", _HEADER_NAME_RE),
+                                (value, "value", _HEADER_VALUE_RE)):
         if part is None:
             raise InvalidHeader("Header %s must not be None" % kind)
         text = part.decode("ascii", "replace") if isinstance(part, bytes) else str(part)
-        if "\n" in text or "\r" in text or "\x00" in text:
+        if "\x00" in text or not pattern.match(text):
             raise InvalidHeader(
                 "Invalid leading whitespace, reserved character(s), or return "
                 "character(s) in header %s: %r" % (kind, part))
