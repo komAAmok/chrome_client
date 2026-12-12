@@ -211,6 +211,42 @@ class CookieIsolationTests(unittest.TestCase):
             session.get(self.base + "/echo", timeout=10)
             self.assertEqual(session.cookies.get_dict(), {"keep": "K"})
 
+    def test_a_borrowed_value_is_not_corroborated_by_the_jar(self):
+        """The jar is the authority, and it holds a value, not just a name.
+
+        ``_retire_request_cookies`` restores a row from the shared store only
+        when the jar corroborates it. Comparing name/domain/path alone let a
+        row borrowed by a concurrent request pass: the jar held ``k=S`` and a
+        row holding ``k=A`` was restored anyway.
+        """
+        with chrome_client.Session(trust_env=False) as session:
+            session.cookies.set("k", "S", domain="127.0.0.1", path="/")
+            url = self.base + "/echo"
+            borrowed = ("k", "A", "127.0.0.1", "/",
+                        None, False, False, False, None)
+            own = ("k", "S", "127.0.0.1", "/",
+                   None, False, False, False, None)
+            self.assertFalse(session._jar_holds(borrowed, url))
+            self.assertTrue(session._jar_holds(own, url))
+
+    def test_a_request_scoped_value_does_not_replace_the_session_value(self):
+        with chrome_client.Session(trust_env=False) as session:
+            session.cookies.set("k", "S", domain="127.0.0.1", path="/")
+            results = self._run_pair(
+                session,
+                {"cookies": {"k": "A"}},
+                {"cookies": {"k": "B"}},
+                left_path="/rendezvous?tag=A",
+                right_path="/rendezvous?tag=B",
+            )
+            self.assertEqual(self._pairs(results["left"]).get("k"), "A", results)
+            self.assertEqual(self._pairs(results["right"]).get("k"), "B", results)
+            # Both retirements must leave the session's own value in place.
+            # Restoring a borrowed row put A or B there instead.
+            self.assertEqual(session.cookies.get_dict().get("k"), "S")
+            wire = self._pairs(session.get(self.base + "/echo", timeout=10).text)
+            self.assertEqual(wire.get("k"), "S")
+
     def test_async_discard_response_reports_its_cookies_without_recording_them(self):
         import asyncio
 

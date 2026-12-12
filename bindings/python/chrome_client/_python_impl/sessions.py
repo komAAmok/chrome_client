@@ -4469,6 +4469,12 @@ class BaseSession(object):
                 continue
             if (cookie.path or "/") != (path or "/"):
                 continue
+            if (cookie.value or "") != (value or ""):
+                # Same triple, different value: the store row was written by
+                # another in-flight request borrowing this name, and the jar
+                # does not corroborate it. Restoring it would resurrect that
+                # request's value as if the session had always held it.
+                continue
             return True
         return False
 
