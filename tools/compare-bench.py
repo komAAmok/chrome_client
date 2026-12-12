@@ -15,8 +15,9 @@ Exit status:
     0  no chrome_client cell regressed beyond the threshold
     1  a chrome_client cell regressed, or the candidate produced no
        measurement for a cell the baseline did measure
-    2  no verdict is possible: different machines, no common cells, a
-       baseline-side failure, or a non-candidate cell missing from the head
+    2  no verdict is possible: different machines, different measurement
+       profiles, no common cells, a baseline-side failure, or a non-candidate
+       cell missing from the head
 
 A "regression" is one of:
     * rps falls by more than --threshold percent
@@ -137,6 +138,16 @@ def main(argv=None):
         print("cannot compare: no cell appears in both payloads", file=sys.stderr)
         return 2
 
+    # Throughput at 400 requests is not throughput at 4000: warmup shares
+    # differ, the fixture's queue differs.  Two payloads measured with
+    # different parameters are not an A/B.
+    base_profile = base_payload.get("profile")
+    head_profile = head_payload.get("profile")
+    if base_profile != head_profile:
+        print("cannot compare: profile %r vs %r" % (base_profile, head_profile),
+              file=sys.stderr)
+        return 2
+
     # A cell the baseline measured and the candidate did not is not "absent
     # from both payloads": the candidate failed, timed out, or stopped emitting
     # that scenario.  That is a regression -- the change made a measurement
@@ -158,6 +169,12 @@ def main(argv=None):
             missing_head.append((key, reason))
         else:
             broken_elsewhere.append((key, reason))
+    for key in sorted(set(head_errors) - set(base_cells) - set(base_errors),
+                      key=lambda key: (str(key[1]), str(key[2]), key[3] or 0,
+                                       str(key[0]))):
+        # A head cell that failed where the baseline never ran one says nothing
+        # about speed, and it is not a clean "missing measurement" either.
+        broken_elsewhere.append((key, head_errors[key]))
 
     rows = []
     regressions = []

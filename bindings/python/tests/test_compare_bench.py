@@ -42,8 +42,10 @@ def error_row(library="chrome_client", scenario="sync", mode="keepalive",
             "concurrency": concurrency, "error": reason}
 
 
-def payload(rows, machine="runner-1"):
-    return {"machine": machine, "rows": list(rows)}
+def payload(rows, machine="runner-1", profile=None):
+    if profile is None:
+        profile = {"requests": 4000, "concurrency": 1}
+    return {"machine": machine, "profile": profile, "rows": list(rows)}
 
 
 FIXTURE = cell(library="fixture", scenario="fixture", mode="http.client")
@@ -128,6 +130,23 @@ class CompareBenchTests(unittest.TestCase):
         # its docstring promises.  Without a machine label there is no evidence
         # the two payloads came from the same run.
         code, output = self.compare([cell(), FIXTURE], [cell(), FIXTURE])
+        self.assertEqual(code, 2, output)
+
+    def test_a_different_profile_cannot_be_compared(self):
+        # 400 requests is not 4000: warmup shares and fixture queueing differ,
+        # so the two payloads are not an A/B even on the same machine.
+        code, output = self.compare(
+            payload([cell(), FIXTURE],
+                    profile={"requests": 4000, "concurrency": 1}),
+            payload([cell(), FIXTURE],
+                    profile={"requests": 400, "concurrency": 1}))
+        self.assertEqual(code, 2, output)
+
+    def test_a_head_only_error_cell_cannot_be_compared(self):
+        code, output = self.compare(
+            payload([cell(), FIXTURE]),
+            payload([cell(), FIXTURE,
+                     error_row(scenario="async", reason="segfault")]))
         self.assertEqual(code, 2, output)
 
     def test_a_missing_metric_is_not_read_as_zero(self):

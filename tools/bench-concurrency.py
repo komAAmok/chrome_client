@@ -515,10 +515,18 @@ def _spawn_calibration(url, requests, concurrency):
     out_path = tempfile.mktemp(suffix=".json")
     command = [sys.executable, os.path.abspath(__file__), "--calibrate", url, out_path,
                str(requests), str(concurrency)]
-    completed = subprocess.run(command, capture_output=True, text=True,
-                               timeout=240, env=os.environ.copy())
+    try:
+        completed = subprocess.run(command, capture_output=True, text=True,
+                                   timeout=240, env=os.environ.copy())
+    except subprocess.TimeoutExpired:
+        # A hung calibration used to escape as a traceback and take the whole
+        # table with it.  It is one cell: it gets one error row, and the table
+        # still gets written.
+        return {"library": "fixture", "scenario": "fixture", "mode": "http.client",
+                "concurrency": concurrency, "error": "calibration timed out after 240s"}
     if completed.returncode != 0 or not os.path.exists(out_path):
         return {"library": "fixture", "scenario": "fixture", "mode": "http.client",
+                "concurrency": concurrency,
                 "error": "exit %d" % completed.returncode,
                 "stderr_tail": "\n".join((completed.stderr or "").strip().splitlines()[-6:])}
     with open(out_path, encoding="utf-8") as handle:
@@ -700,7 +708,11 @@ def main(argv=None):
     payload = {
         "python": platform.python_version(),
         "platform": platform.platform(),
-        "machine": platform.machine(),
+        # ``platform.machine()`` alone is the CPU architecture -- identical on
+        # every runner of that architecture, so base and head measured hours
+        # apart on different machines compared as "the same".  The node name is
+        # what lets the comparison refuse that.
+        "machine": "%s/%s" % (platform.node() or "?", platform.machine()),
         "profile": {"requests": args.requests, "concurrency": args.concurrency},
         "rows": rows,
     }
