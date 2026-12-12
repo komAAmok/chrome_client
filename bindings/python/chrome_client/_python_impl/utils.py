@@ -364,7 +364,15 @@ def should_bypass_proxies(url, no_proxy=None):
             if parsed.port:
                 host_with_port = "%s:%d" % (parsed.hostname, parsed.port)
             for entry in entries:
-                if parsed.hostname.endswith(entry) or host_with_port.endswith(entry):
+                if parsed.hostname == entry or host_with_port == entry:
+                    return True
+                # A suffix has to start at a label boundary: ``example.com``
+                # excludes ``sub.example.com`` but not ``notexample.com``.
+                # Plain ``endswith(entry)`` matched the latter and sent a host
+                # the caller had NOT excluded straight to the origin, bypassing
+                # the proxy. requests requires the dot, so this does too.
+                suffix = "." + entry
+                if parsed.hostname.endswith(suffix) or host_with_port.endswith(suffix):
                     return True
     return bool(proxy_bypass(parsed.hostname))
 

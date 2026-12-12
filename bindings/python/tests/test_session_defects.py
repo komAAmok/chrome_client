@@ -636,6 +636,23 @@ class NoProxyWildcardTests(unittest.TestCase):
         self.assertFalse(should_bypass_proxies("http://other.com/x",
                                                no_proxy=".example.com"))
 
+    def test_a_suffix_must_start_at_a_label_boundary(self):
+        """``example.com`` excludes its subdomains, not ``notexample.com``.
+
+        A plain ``hostname.endswith(entry)`` made the exclusion match any host
+        whose name merely ended in those characters, so ``NO_PROXY=example.com``
+        sent ``notexample.com`` direct -- a host the caller had not excluded,
+        and the one direction a bypass list must never get wrong. requests
+        requires a leading dot before the suffix comparison.
+        """
+        from chrome_client._python_impl.utils import should_bypass_proxies
+
+        for host in ("notexample.com", "badexample.com", "example.com.evil"):
+            self.assertFalse(should_bypass_proxies(
+                "http://%s/x" % host, no_proxy="example.com"), host)
+        self.assertTrue(should_bypass_proxies(
+            "http://sub.example.com/x", no_proxy="example.com"))
+
     def test_a_lone_dot_does_not_match_everything(self):
         """Stripping the dot from a bare "." would leave an empty entry."""
         from chrome_client._python_impl.utils import should_bypass_proxies
