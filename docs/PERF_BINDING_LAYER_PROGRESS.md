@@ -179,3 +179,36 @@ and the control disagreed round to round, because that runner's single-flight
 p50 is 0.56 ms -- 11% of which is the size of the expected win, inside its own
 noise. The gate is worth keeping for gross regressions; it is not a instrument
 for 50 us.
+
+## 9. The gate could not fail, 2026-12-12
+
+A measuring stick that reports "pass" when it did not measure is worse than no
+gate. `tools/compare-bench.py` had four ways to do that:
+
+* a row with `"error"` was skipped (`continue`), so a cell the candidate failed
+  or timed out on simply left the intersection, and the gate judged the cells
+  that remained
+* a missing metric was read as `0.0`, printing an absent p50 as a -100%
+  improvement and an absent rps as a -100% regression
+* a bare list payload reached `payload.get("machine")` and raised
+  AttributeError where the docstring promises exit 2
+* `"machine"` was `platform.machine()` -- the CPU architecture, identical on
+  every runner of that arch, so two different boxes compared as one
+
+And `concurrency-benchmark.yml` collapsed exit 2 (cannot compare) into exit 1:
+`r1=2, r2=0` only warned and passed, `r1=2, r2=2` printed "regressed in both
+rounds".
+
+Now: an errored or absent `chrome_client` cell on the candidate side is a
+regression (exit 1, with the row's own reason); a baseline-side failure, a
+missing control cell, a differing `profile` (`--requests`/`--concurrency`), or
+a head-only error is exit 2; the payload's machine label carries the node name
+so "same machine" can be checked. `bench-concurrency.py` no longer loses the
+whole table when the calibration cell hangs, and its payload says which host
+produced it.
+
+Evidence: `bindings/python/tests/test_compare_bench.py` (12 cases, one per way
+the old code passed or crashed), 838 tests green on the 2 vCPU VM (215.7 s),
+`Rust structure CI` green on `743db6b`. The hosted A/B itself was not rerun:
+it is `workflow_dispatch` and the change is in the verdict layer, not in what
+gets measured.
