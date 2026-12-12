@@ -392,6 +392,7 @@ class PreparedRequest(object):
         # ``is not None``, not a truth test: a Headers carrying only removals has
         # no items, so it is falsy, and copying it with ``if headers`` dropped
         # exactly the record this method exists to keep.
+        incoming = headers
         self.headers = Headers(headers) if headers is not None else Headers()
         # requests validates here, before the request reaches a transport, so
         # a CRLF in a name or value raises InvalidHeader. This facade copied
@@ -400,8 +401,14 @@ class PreparedRequest(object):
         # into InvalidURL -- "your URL is malformed" for a header problem.
         # Measured: both a value and a name carrying "\r\nX-Injected: 1" raised
         # InvalidURL instead of the InvalidHeader requests raises.
-        for pair in self.headers.multi_items():
-            check_header_validity(pair)
+        #
+        # A set built by Session._browser_headers carries ``_validated``: its
+        # caller pairs were checked there and the rest is the shipped profile,
+        # so re-checking ~15 trusted fields here cost 13 us per
+        # ``prepare_request`` and tripped the 120 us async gate.
+        if not getattr(incoming, "_validated", False):
+            for pair in self.headers.multi_items():
+                check_header_validity(pair)
 
     def prepare_body(self, data, files, json=None):
         body = None

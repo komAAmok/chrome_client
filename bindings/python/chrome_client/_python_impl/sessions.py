@@ -53,8 +53,8 @@ from .models import (PreparedRequest, Request, Response, AsyncResponse,
                      ech_of, parse_raw_headers,
                      reason_from_status_line)
 from .structures import CaseInsensitiveDict, Headers
-from .utils import (default_headers as _default_headers, get_netrc_auth,
-                    resolve_proxies, should_bypass_proxies,
+from .utils import (check_header_validity, default_headers as _default_headers,
+                    get_netrc_auth, resolve_proxies, should_bypass_proxies,
                     to_key_val_list)
 
 #: Ceiling on the events drained from the Core per event-loop wakeup.
@@ -3499,6 +3499,17 @@ class BaseSession(object):
         # nothing: the captured value came back on the next line.
         dropped = self._deleted_headers(request.headers)
         caller = merge_setting(request.headers, self.headers, dict_class=Headers)
+        if caller is not None:
+            # The caller's own pairs are the only untrusted ones here; the
+            # captured profile below is a shipped constant. Validating only
+            # these keeps the check off the ~15 profile fields every request
+            # carries. ``prepare_headers`` still checks everything a hand-built
+            # PreparedRequest brings, because that object has no marker.
+            caller_pairs_for_check = (caller.multi_items()
+                                      if hasattr(caller, "multi_items")
+                                      else caller.items())
+            for pair in caller_pairs_for_check:
+                check_header_validity(pair)
         # Strip before merging so a caller's Accept-Encoding never becomes the
         # captured value's replacement -- and so the strip applies even when the
         # profile path below is skipped.
@@ -3514,7 +3525,10 @@ class BaseSession(object):
         caller, _stripped = _strip_core_overridden_headers(
             caller, keep_accept_language=not replaced)
         if not self.default_headers or not profile:
-            return _reorder_wire_prefix(caller)
+            result = _reorder_wire_prefix(caller)
+            if isinstance(result, Headers):
+                result._validated = True
+            return result
         # Chrome 158's per-context plans.  Every other profile keeps the
         # navigation capture path below; a plan is only used when a capture of
         # the same release exists.
@@ -3543,6 +3557,7 @@ class BaseSession(object):
                 for name in caller.deleted_names:
                     ordered._remove(name)
             prepared.header_order = None
+            ordered._validated = True
             return ordered
         # ``self.accept_language`` is passed as-is: when it is empty the Core
         # produces the header from the engine field and the captured value must
@@ -3551,6 +3566,8 @@ class BaseSession(object):
         # which cannot change the pair list -- only the memo key.
         captured = browser_headers(profile, self.accept_language, self.platform)
         if not captured:
+            if isinstance(caller, Headers):
+                caller._validated = True
             return caller
         if caller is not None or dropped:
             captured = [(name, value) for name, value in captured
@@ -3560,7 +3577,10 @@ class BaseSession(object):
             merged.update(caller)
         if not prepared.header_order:
             prepared.header_order = browser_header_order(profile)
-        return _reorder_wire_prefix(merged)
+        result = _reorder_wire_prefix(merged)
+        if isinstance(result, Headers):
+            result._validated = True
+        return result
 
     @staticmethod
     def _deleted_headers(headers):

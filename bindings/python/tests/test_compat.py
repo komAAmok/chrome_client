@@ -636,6 +636,9 @@ class RequestsSurfaceTests(Base):
                             {"X-Test": "trailing\n"}):
                 with self.assertRaises(chrome_client.InvalidHeader):
                     session.get(self.url, headers=headers)
+            with chrome_client.Session(headers={"X-Test": "a\r\nX-Injected: 1"}) as session:
+                with self.assertRaises(chrome_client.InvalidHeader):
+                    session.get(self.url)
 
     def test_case_insensitive_dict(self):
         mapping = chrome_client.CaseInsensitiveDict({"Content-Type": "text/plain"})
