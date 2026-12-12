@@ -347,7 +347,12 @@ class WebSocket(object):
                 if event is None or event[0] in ("closed", "error"):
                     return
         except BaseException as error:
-            buffer.put(("error", b"", None, str(error)))
+            # Five fields like every Core event: the consumers unpack
+            # ``kind, data, code, error, final`` positionally. A four-field
+            # tuple turned a reader failure into "ValueError: not enough values
+            # to unpack (expected 5, got 4)" from recv(timeout=...), which is
+            # not a RequestException and hides the real failure.
+            buffer.put(("error", b"", None, str(error), True))
         finally:
             buffer.close()
 
@@ -777,7 +782,7 @@ class AsyncWebSocket(object):
         try:
             events = self._socket.poll_events(64)
         except RuntimeError as error:
-            self._events.append(("error", b"", None, str(error)))
+            self._events.append(("error", b"", None, str(error), True))
             self._wake.set()
             return
         for event in events:
@@ -798,7 +803,7 @@ class AsyncWebSocket(object):
             except RuntimeError:
                 pass
             self._events.append(("error", b"", None,
-                                 "WebSocket event buffer limit exceeded"))
+                                 "WebSocket event buffer limit exceeded", True))
         else:
             self._events.append(event)
             self._queued_bytes += size

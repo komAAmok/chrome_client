@@ -614,6 +614,50 @@ class WebSocketTerminalErrorTests(unittest.TestCase):
         self.assertFalse(socket_._closed)
 
 
+class WebSocketErrorEventShapeTests(unittest.TestCase):
+    """A synthetic failure event has to look like a Core event.
+
+    The synchronous reader thread and the asynchronous queue appended
+    ``("error", b"", None, text)`` -- four fields -- while every consumer
+    unpacks the five-field ABI tuple ``(kind, data, code, error, final)``.
+    Measured: a socket whose native ``recv`` raised produced
+    ``ValueError: not enough values to unpack (expected 5, got 4)`` from
+    ``recv(timeout=1)``, and an async queue overflow did the same from
+    ``_next()``. Neither is a ``RequestException``, so the documented
+    ``except RequestException`` missed a WebSocket failure.
+    """
+
+    class FailingSocket(object):
+        def recv(self):
+            raise RuntimeError("InvalidState")
+
+    def test_a_sync_reader_failure_is_a_websocket_error(self):
+        socket_ = chrome_client.WebSocket(socket=self.FailingSocket())
+        with self.assertRaises(chrome_client.WebSocketError):
+            socket_.recv(timeout=1.0)
+
+    def test_an_async_queue_overflow_is_a_websocket_error(self):
+        class Cancellable(object):
+            def cancel(self):
+                pass
+
+        async def overflow():
+            loop = asyncio.get_running_loop()
+            socket_ = chrome_client.AsyncWebSocket(Cancellable(), loop,
+                                                  max_queue_bytes=1)
+            socket_._enqueue(("binary", b"0123456789", None, None, True))
+            await socket_._next()
+
+        loop = asyncio.new_event_loop()
+        try:
+            asyncio.set_event_loop(loop)
+            with self.assertRaises(chrome_client.WebSocketError):
+                loop.run_until_complete(overflow())
+        finally:
+            asyncio.set_event_loop(None)
+            loop.close()
+
+
 class PickledResponseSurfaceTests(Base):
     """A restored response must expose every attribute a fresh one does.
 
