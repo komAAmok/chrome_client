@@ -42,12 +42,13 @@ from .engine import (CAPABILITY_QUIC_PROXY, DEFAULT_MAX_ENGINES,
                      capabilities)
 from .exceptions import (InvalidProxyURL, InvalidURL, ProxyError,
                          RequestException, ResponseTooLarge, SessionClosed,
-                         SSLError, Timeout,
+                         SSLError, Timeout, TooManyRedirects,
                          UnsupportedFeature, map_native_error)
 from .impersonate import (default_impersonate, default_priority,
                           normalize_http_version, normalize_impersonate,
                           validate_extra_fp)
 from .models import (PreparedRequest, Request, Response, AsyncResponse,
+                     DEFAULT_REDIRECT_LIMIT,
                      _headers_from_fields, _negotiated_http_version, compose_status_line,
                      ech_of, parse_raw_headers,
                      reason_from_status_line)
@@ -4929,6 +4930,120 @@ class BaseSession(object):
                 "timeout": options.get("timeout"), "verify": verify,
                 "cert": cert, "proxies": proxies}
 
+    @staticmethod
+    def _same_adapter_origin(first, second):
+        """Whether two URLs share a scheme, host and effective port.
+
+        Used to decide whether a redirect may keep the caller's
+        ``Authorization`` header. Comparing host names alone missed a port or
+        scheme change, and comparing netloc strings missed the default-port
+        spellings (``example.com`` vs ``example.com:80``).
+        """
+        left = urlsplit(first)
+        right = urlsplit(second)
+        if (left.hostname or "").lower() != (right.hostname or "").lower():
+            return False
+        if left.scheme.lower() != right.scheme.lower():
+            return False
+
+        def port(parts):
+            try:
+                return parts.port
+            except ValueError:
+                return None
+
+        defaults = {"http": 80, "https": 443}
+        return ((port(left) or defaults.get(left.scheme.lower()))
+                == (port(right) or defaults.get(right.scheme.lower())))
+
+    def _adapter_prepare_request(self, request):
+        """Returns *request* with the Cookie header this session would send.
+
+        A custom adapter never reaches the Core's CookieMonster, so the header
+        has to be materialised here, as ``PreparedRequest.prepare_cookies``
+        does in requests. The caller's request is copied rather than mutated:
+        ``send()`` promises not to rewrite an object it was handed.
+        """
+        if request.headers is None or request._cookies is None and not self.cookies:
+            return request
+        jar = RequestsCookieJar()
+        if request._cookies is not None:
+            merge_cookies(jar, request._cookies)
+        merge_cookies(jar, self.cookies)
+        header = jar.cookie_header(request.url)
+        if header is None or request.headers.get("Cookie") == header:
+            return request
+        prepared = request.copy()
+        prepared.headers["Cookie"] = header
+        return prepared
+
+    def _send_through_adapter(self, request, options):
+        """Calls a mounted adapter, following redirects as requests does.
+
+        The adapter branch used to return the first response whatever
+        ``allow_redirects`` said: a mounted adapter answering 302 with a
+        ``Location`` gave the caller the 302, while requests sent the next
+        request and returned the final 200. Chromium follows redirects inside
+        one URLRequest; a custom adapter is another transport, so the Session
+        has to drive the chain itself.
+        """
+        request = self._adapter_prepare_request(request)
+        adapter = self.get_adapter(request.url)
+        response = adapter.send(request, **self._adapter_send_options(options))
+        self._absorb_adapter_cookies(response, options)
+        if options.get("allow_redirects") and response.is_redirect:
+            response = self._follow_adapter_redirects(response, request, options)
+        return response
+
+    def _follow_adapter_redirects(self, response, request, options):
+        """Follows the redirect chain of a mounted adapter.
+
+        Mirrors requests' rules: 303 and 302 switch to GET (HEAD stays HEAD),
+        301 switches a POST to GET, and 307/308 keep the method and body.
+        Bodies are purged for every other status. Authorization is dropped
+        when the origin changes. Each hop is closed after its headers are
+        recorded, and the responses before the final one become its history.
+        """
+        history = []
+        while response.is_redirect:
+            location = response.headers.get("location")
+            if not location:
+                break
+            if len(history) >= DEFAULT_REDIRECT_LIMIT:
+                raise TooManyRedirects(
+                    "Exceeded %d redirects." % DEFAULT_REDIRECT_LIMIT,
+                    response=response)
+            url = urljoin(response.url, location)
+            following = request.copy()
+            following.url = url
+            status = response.status_code
+            method = following.method
+            if status == 303 and method != "HEAD":
+                method = "GET"
+            elif status == 302 and method != "HEAD":
+                method = "GET"
+            elif status == 301 and method == "POST":
+                method = "GET"
+            following.method = method
+            if status not in (307, 308):
+                for name in ("Content-Length", "Content-Type", "Transfer-Encoding"):
+                    if name in following.headers:
+                        del following.headers[name]
+                following.body = None
+                following.stream_body = False
+            if not self._same_adapter_origin(response.url, url):
+                following.headers.pop("Authorization", None)
+            response.close()
+            response.history = list(history)
+            history.append(response)
+            request = self._adapter_prepare_request(following)
+            adapter = self.get_adapter(url)
+            response = adapter.send(request, **self._adapter_send_options(options))
+            self._absorb_adapter_cookies(response, options)
+        if history:
+            response.history = history
+        return response
+
     def _finish_response(self, response, prepared, options):
         """Applies the Session-level response hooks and raise policy.
 
@@ -5289,9 +5404,7 @@ class Session(BaseSession):
             # from the session before calling adapter.send(); passing only the
             # raw per-call values made a session-level verify=False, cert= or
             # proxies= silently disappear on every mounted adapter.
-            response = adapter.send(
-                request, **self._adapter_send_options(options))
-            self._absorb_adapter_cookies(response, options)
+            response = self._send_through_adapter(request, options)
             return self._finish_response(response, request, options)
         self._check_header_policy(request.headers)
         # Apply the policy to a COPY -- but only when the policy removes
@@ -5833,10 +5946,8 @@ class AsyncSession(BaseSession):
         options = self._with_session_defaults(options)
         adapter = self.get_adapter(request.url)
         if not self._uses_core_adapter(adapter):
-            response = adapter.send(
-                request, **self._adapter_send_options(options))
+            response = self._send_through_adapter(request, options)
             response = self._as_async_response(response)
-            self._absorb_adapter_cookies(response, options)
             return self._finish_response(response, request, options)
         self._check_header_policy(request.headers)
         # Apply the policy to a COPY -- but only when the policy removes

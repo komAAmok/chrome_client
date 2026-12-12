@@ -870,6 +870,112 @@ class RequestsSurfaceTests(Base):
                 session.get("http://example.invalid/")
         self.assertEqual(seen, [500])
 
+    def test_custom_adapter_follows_redirects(self):
+        """A mounted adapter's 302 is followed, as requests does.
+
+        The adapter branch returned the first response whatever
+        ``allow_redirects`` said: measured against requests with the same
+        adapter, requests returned the final 200 with ``history == [302]``
+        while this Session returned the 302 itself. A 302 from POST becomes a
+        GET with no body, matching requests' rebuild rules.
+        """
+        class Redirecting(chrome_client.BaseAdapter):
+            def __init__(self):
+                self.calls = []
+
+            def send(self, request, **kwargs):
+                self.calls.append((request.method, request.url, request.body,
+                                   dict(request.headers)))
+                response = chrome_client.Response()
+                response.url = request.url
+                if len(self.calls) == 1:
+                    response.status_code = 302
+                    response.headers["Location"] = "/final"
+                    response.content = b""
+                else:
+                    response.status_code = 200
+                    response.content = b"done"
+                return response
+
+            def close(self):
+                pass
+
+        adapter = Redirecting()
+        with chrome_client.Session() as session:
+            session.mount("http://", adapter)
+            response = session.post("http://example.invalid/start",
+                                    data=b"payload")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, b"done")
+        self.assertEqual(response.url, "http://example.invalid/final")
+        self.assertEqual([hop.status_code for hop in response.history], [302])
+        self.assertEqual([(method, url) for method, url, _body, _headers
+                          in adapter.calls],
+                         [("POST", "http://example.invalid/start"),
+                          ("GET", "http://example.invalid/final")])
+        self.assertIsNone(adapter.calls[1][2])
+        self.assertNotIn("Content-Length", adapter.calls[1][3])
+        self.assertNotIn("Content-Type", adapter.calls[1][3])
+
+    def test_custom_adapter_307_keeps_method_and_body(self):
+        """307/308 preserve the method and body; requests does the same."""
+        class Redirecting(chrome_client.BaseAdapter):
+            def __init__(self):
+                self.calls = []
+
+            def send(self, request, **kwargs):
+                self.calls.append((request.method, request.body))
+                response = chrome_client.Response()
+                response.url = request.url
+                if len(self.calls) == 1:
+                    response.status_code = 307
+                    response.headers["Location"] = "/final"
+                    response.content = b""
+                else:
+                    response.status_code = 200
+                    response.content = b"done"
+                return response
+
+            def close(self):
+                pass
+
+        adapter = Redirecting()
+        with chrome_client.Session() as session:
+            session.mount("http://", adapter)
+            response = session.post("http://example.invalid/start",
+                                    data=b"payload")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(adapter.calls,
+                         [("POST", b"payload"), ("POST", b"payload")])
+
+    def test_custom_adapter_sends_the_cookie_header(self):
+        """Session and per-request cookies reach a mounted adapter.
+
+        A custom adapter never reaches the Core's CookieMonster, so without a
+        header here a transport such as requests-mock saw no cookies at all.
+        """
+        class Recorded(chrome_client.BaseAdapter):
+            def __init__(self):
+                self.cookies = []
+
+            def send(self, request, **kwargs):
+                self.cookies.append(request.headers.get("Cookie"))
+                response = chrome_client.Response()
+                response.status_code = 200
+                response.url = request.url
+                response.content = b"ok"
+                return response
+
+            def close(self):
+                pass
+
+        adapter = Recorded()
+        with chrome_client.Session(cookies={"sid": "S"}) as session:
+            session.mount("http://", adapter)
+            session.get("http://example.invalid/", cookies={"per": "P"})
+        self.assertIn("sid=S", adapter.cookies[0])
+        self.assertIn("per=P", adapter.cookies[0])
+
     def test_custom_adapter_persists_cookies(self):
         """Set-Cookie from a mounted adapter must reach the session jar."""
         class CookieAdapter(chrome_client.BaseAdapter):
