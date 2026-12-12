@@ -31,8 +31,9 @@ from urllib.parse import urlsplit, urlunsplit
 
 from . import multipart
 from .cookies import RequestsCookieJar, cookiejar_from_dict
-from .exceptions import (HTTPError, InvalidURL, JSONDecodeError, MissingSchema,
-                         StreamConsumedError, UnsupportedFeature, URLRequired)
+from .exceptions import (HTTPError, InvalidJSONError, InvalidURL, JSONDecodeError,
+                         MissingSchema, StreamConsumedError, UnsupportedFeature,
+                         URLRequired)
 from .status_codes import REASONS
 from .structures import Headers
 from .utils import (check_header_validity, get_encoding_from_headers,
@@ -238,7 +239,15 @@ def build_url(url, params, encoding="utf-8"):
         # ``q=%25C3%25BC`` where requests sends ``q=%C3%BC``. Normalising the
         # base first keeps the fallback out of the params.
         url = re.sub(r"%(?![0-9A-Fa-f]{2})", "%25", url)
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError as error:
+        # ``urlsplit`` reports an unterminated IPv6 literal (``http://[::1/``)
+        # as a bare ValueError before the scheme/host checks below can run.
+        # requests wraps the same shape as InvalidURL, and callers catch that
+        # through RequestException; letting ValueError escape bypassed every
+        # ``except RequestException`` handler.
+        raise InvalidURL("Invalid URL %r: %s" % (url, error)) from None
     if not parts.scheme:
         raise MissingSchema(
             "Invalid URL %r: No scheme supplied. Perhaps you meant https://%s?"
@@ -425,7 +434,10 @@ class PreparedRequest(object):
         content_type = None
         if not data and json is not None:
             content_type = "application/json"
-            body = multipart.json_body(json)
+            try:
+                body = multipart.json_body(json)
+            except ValueError as error:
+                raise InvalidJSONError(error, request=self) from None
         elif files:
             body, content_type = multipart.encode_multipart(data, files)
         elif data:

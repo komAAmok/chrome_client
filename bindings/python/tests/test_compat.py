@@ -384,6 +384,7 @@ class SessionStateTests(Base):
         jar.absorb_set_cookie("http://h.invalid/sub/x",
                               ["a=sub; Path=/sub", "a=root; Path=/"])
         self.assertEqual(len(list(jar)), 2)
+        self.assertIn("a", jar)
         self.assertEqual(jar.cookie_header("http://h.invalid/sub/x"),
                          "a=sub; a=root")
         self.assertEqual(jar.cookie_header("http://h.invalid/other"), "a=root")
@@ -753,7 +754,8 @@ class RequestsSurfaceTests(Base):
         ``ValueError: Port could not be cast to integer value as 'bad'``.
         """
         bad_urls = ("http://127.0.0.1:bad/", "http://127.0.0.1:99999/",
-                    "http://127.0.0.1:-1/", "http://[::1]:bad/")
+                    "http://127.0.0.1:-1/", "http://[::1]:bad/",
+                    "http://[::1/")
         prepared = chrome_client.PreparedRequest()
         for url in bad_urls:
             with self.assertRaises(chrome_client.InvalidURL):
@@ -763,6 +765,11 @@ class RequestsSurfaceTests(Base):
                 with self.assertRaises(chrome_client.RequestException) as caught:
                     session.get(url, timeout=2)
                 self.assertIsInstance(caught.exception, chrome_client.InvalidURL)
+        # base_url resolves a relative URL before build_url validates it; a
+        # malformed absolute URL must still come back as InvalidURL.
+        with chrome_client.Session(base_url="http://127.0.0.1/") as session:
+            with self.assertRaises(chrome_client.InvalidURL):
+                session.get("http://[::1/")
 
     def test_params_encoding(self):
         with chrome_client.Session() as session:
@@ -819,6 +826,21 @@ class RequestsSurfaceTests(Base):
             self.assertEqual(session.send(prepared).json()["body"], '{"k": "v"}')
             with self.assertRaises(ValueError):
                 session.send(request)
+
+    def test_invalid_json_body_is_a_RequestException(self):
+        """Non-finite JSON must raise ``InvalidJSONError``, not bare ValueError.
+
+        ``json_body`` let the stdlib ``ValueError`` escape, so code catching
+        ``RequestException`` -- the facade's documented error contract -- did
+        not see it.  requests also attaches the request to the exception.
+        """
+        with self.assertRaises(chrome_client.InvalidJSONError) as caught:
+            chrome_client.Request(
+                "POST", "http://example.invalid",
+                json={"x": float("nan")}).prepare()
+        self.assertIsInstance(caught.exception, chrome_client.RequestException)
+        self.assertIsInstance(caught.exception.request,
+                              chrome_client.PreparedRequest)
 
     def test_hooks_and_adapters(self):
         seen = []

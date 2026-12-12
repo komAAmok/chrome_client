@@ -667,6 +667,12 @@ class RequestsCookieJar(cookielib.CookieJar, MutableMapping):
         try:
             self.__getitem__(name)
             return True
+        except CookieConflictError:
+            # Two entries of one name are still a present name. requests
+            # returns True here; CookieConflictError is not a KeyError, so
+            # letting it through made ``"a" in jar`` raise on exactly the
+            # RFC 6265 layout the jar is supposed to represent.
+            return True
         except KeyError:
             return False
 

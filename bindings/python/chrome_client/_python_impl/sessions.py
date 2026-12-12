@@ -3610,7 +3610,16 @@ class BaseSession(object):
         return {str(name).lower() for name, value in items if value is None}
 
     def _absolute_url(self, url):
-        if self.base_url and not urlsplit(str(url)).scheme:
+        if not self.base_url:
+            return url
+        try:
+            relative = not urlsplit(str(url)).scheme
+        except ValueError:
+            # An unterminated IPv6 literal raises here, before build_url can
+            # turn it into InvalidURL. Leave the string untouched so the one
+            # URL validator reports it as a RequestException.
+            return url
+        if relative:
             return urljoin(self.base_url, str(url))
         return url
 
