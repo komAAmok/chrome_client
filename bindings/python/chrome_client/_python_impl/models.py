@@ -234,6 +234,18 @@ def build_url(url, params, encoding="utf-8"):
             % (url, url))
     if not parts.netloc:
         raise InvalidURL("Invalid URL %r: No host supplied" % (url,))
+    try:
+        # urllib.parse defers this check to ``.port``: a non-numeric port
+        # ("host:bad") and one outside 0-65535 both raise a bare ValueError
+        # there. requests validates the port while preparing the URL and
+        # raises InvalidURL, which callers catch through RequestException.
+        # Without this the error escaped from the middle of a send --
+        # ``_effective_client_cert`` reads ``.port`` -- as
+        # ``ValueError: Port could not be cast to integer value as 'bad'``,
+        # which no caller of ``get()`` can be expected to catch.
+        parts.port
+    except ValueError:
+        raise InvalidURL("Invalid URL %r: Invalid port" % (url,))
     query = parts.query
     extra = _encode_params(params, encoding)
     if extra:

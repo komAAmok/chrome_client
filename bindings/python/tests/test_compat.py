@@ -715,6 +715,32 @@ class RequestsSurfaceTests(Base):
                 session.get(self.url, timeout=(0.2, 10))
             self.assertLess(_time.monotonic() - started, 1.0)
 
+    def test_an_invalid_port_is_rejected_as_InvalidURL(self):
+        """A bare urllib ValueError must not escape from get().
+
+        ``urlsplit(...).port`` raises ``ValueError`` for "host:bad" and for a
+        port outside 0-65535; requests turns both into ``InvalidURL`` while
+        preparing the URL.  Here the first ``.port`` read happened inside
+        ``_effective_client_cert``, so the ValueError came out of ``get()``
+        itself: ``except RequestException`` -- the documented way to catch a
+        request that never reached the network -- did not catch it.
+
+        Measured before the fix:
+        ``get("http://127.0.0.1:bad/")`` ->
+        ``ValueError: Port could not be cast to integer value as 'bad'``.
+        """
+        bad_urls = ("http://127.0.0.1:bad/", "http://127.0.0.1:99999/",
+                    "http://127.0.0.1:-1/", "http://[::1]:bad/")
+        prepared = chrome_client.PreparedRequest()
+        for url in bad_urls:
+            with self.assertRaises(chrome_client.InvalidURL):
+                prepared.prepare_url(url, None)
+        with chrome_client.Session() as session:
+            for url in bad_urls:
+                with self.assertRaises(chrome_client.RequestException) as caught:
+                    session.get(url, timeout=2)
+                self.assertIsInstance(caught.exception, chrome_client.InvalidURL)
+
     def test_params_encoding(self):
         with chrome_client.Session() as session:
             response = session.get(self.url, params={"a": "1", "b": None, "c": ["x", "y"]})
