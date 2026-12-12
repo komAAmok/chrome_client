@@ -5033,6 +5033,11 @@ class BaseSession(object):
                 following.stream_body = False
             if not self._same_adapter_origin(response.url, url):
                 following.headers.pop("Authorization", None)
+            # requests drops the previous hop's Cookie header and rebuilds it
+            # from the jar, so a cross-origin redirect cannot carry the old
+            # origin's cookies to the new one.
+            if "Cookie" in following.headers:
+                del following.headers["Cookie"]
             response.close()
             response.history = list(history)
             history.append(response)

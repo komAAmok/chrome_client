@@ -976,6 +976,36 @@ class RequestsSurfaceTests(Base):
         self.assertIn("sid=S", adapter.cookies[0])
         self.assertIn("per=P", adapter.cookies[0])
 
+    def test_custom_adapter_redirect_drops_cookies_from_the_old_origin(self):
+        """A cross-origin redirect must not carry the old origin's cookies."""
+        class Redirecting(chrome_client.BaseAdapter):
+            def __init__(self):
+                self.cookies = []
+
+            def send(self, request, **kwargs):
+                self.cookies.append(request.headers.get("Cookie"))
+                response = chrome_client.Response()
+                response.url = request.url
+                if len(self.cookies) == 1:
+                    response.status_code = 302
+                    response.headers["Location"] = "http://other.invalid/final"
+                    response.content = b""
+                else:
+                    response.status_code = 200
+                    response.content = b"done"
+                return response
+
+            def close(self):
+                pass
+
+        adapter = Redirecting()
+        with chrome_client.Session() as session:
+            session.cookies.set("sid", "S", domain="example.invalid", path="/")
+            session.mount("http://", adapter)
+            session.get("http://example.invalid/start")
+        self.assertIn("sid=S", adapter.cookies[0])
+        self.assertIsNone(adapter.cookies[1])
+
     def test_custom_adapter_persists_cookies(self):
         """Set-Cookie from a mounted adapter must reach the session jar."""
         class CookieAdapter(chrome_client.BaseAdapter):
