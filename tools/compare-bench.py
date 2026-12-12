@@ -13,12 +13,16 @@ Usage:
 
 Exit status:
     0  no chrome_client cell regressed beyond the threshold
-    1  at least one chrome_client cell regressed
-    2  the inputs cannot be compared (different machines, no common cells)
+    1  a chrome_client cell regressed, or the candidate produced no
+       measurement for a cell the baseline did measure
+    2  no verdict is possible: different machines, no common cells, a
+       baseline-side failure, or a non-candidate cell missing from the head
 
 A "regression" is one of:
     * rps falls by more than --threshold percent
     * p50_ms rises by more than --threshold percent
+    * the candidate has no row for a chrome_client cell the baseline measured
+      (a scenario that failed, timed out or vanished is not a pass)
 
 The gate only looks at ``chrome_client`` rows.  A competitor's row moving is
 reported, never gated: this job exists to judge this project's change.
@@ -45,21 +49,47 @@ METRICS = (
 
 
 def load(path):
-    """Loads one payload and returns ``(payload, {key: row})``."""
+    """Loads one payload and returns ``(payload, {key: row}, {key: error})``.
+
+    A row carrying ``"error"`` has no numbers, so it cannot be compared.  It is
+    kept in the error map instead of being dropped: dropping it made a cell the
+    candidate failed disappear from the intersection, and the gate then passed
+    on whatever cells were left.  That is the failure this tool exists to catch,
+    so an error is data about the run, not a row to discard.
+    """
     with open(path, encoding="utf-8") as handle:
         payload = json.load(handle)
     rows = payload.get("rows") if isinstance(payload, dict) else payload
     cells = {}
+    errors = {}
     for row in rows or ():
+        key = tuple(row.get(field) for field in KEY)
         if "error" in row:
+            errors[key] = str(row["error"])
             continue
-        cells[tuple(row.get(field) for field in KEY)] = row
-    return payload, cells
+        cells[key] = row
+    return payload, cells, errors
+
+
+def machine_of(payload):
+    """Returns the payload's machine label, or ``None``.
+
+    A bare list of rows is a payload the loader accepts, so ``.get`` on it
+    raised AttributeError where the contract promises exit 2.
+    """
+    if isinstance(payload, dict):
+        return payload.get("machine")
+    return None
 
 
 def percent(head, base):
-    """Returns the relative change from *base* to *head*, or ``None``."""
-    if not base:
+    """Returns the relative change from *base* to *head*, or ``None``.
+
+    ``None`` means not measurable.  A missing metric used to be read as 0.0,
+    which turned an absent p50 into a -100% "improvement" and an absent rps
+    into a -100% "regression".
+    """
+    if head is None or base is None or not base:
         return None
     return (head - base) * 100.0 / base
 
@@ -89,12 +119,15 @@ def main(argv=None):
     parser.add_argument("--json-out", default=None)
     args = parser.parse_args(argv)
 
-    base_payload, base_cells = load(args.base)
-    head_payload, head_cells = load(args.head)
+    base_payload, base_cells, base_errors = load(args.base)
+    head_payload, head_cells, head_errors = load(args.head)
 
-    machine = (base_payload.get("machine"), head_payload.get("machine"))
-    if machine[0] != machine[1]:
-        print("cannot compare: %s vs %s machines" % machine, file=sys.stderr)
+    machine = (machine_of(base_payload), machine_of(head_payload))
+    if machine[0] != machine[1] or machine[0] is None:
+        # No label on both sides is not evidence of the same machine; it is
+        # the absence of evidence, and this tool exists to refuse that.
+        print("cannot compare: machine label %r vs %r" % machine,
+              file=sys.stderr)
         return 2
 
     common = sorted(set(base_cells) & set(head_cells),
@@ -103,6 +136,28 @@ def main(argv=None):
     if not common:
         print("cannot compare: no cell appears in both payloads", file=sys.stderr)
         return 2
+
+    # A cell the baseline measured and the candidate did not is not "absent
+    # from both payloads": the candidate failed, timed out, or stopped emitting
+    # that scenario.  That is a regression -- the change made a measurement
+    # disappear -- and the gate has to say so instead of comparing the rest and
+    # passing.  A baseline-side failure is the other case: there is no verdict
+    # to give, and calling it a pass would be a lie.
+    missing_head = []
+    broken_elsewhere = []
+    for key in sorted(set(base_cells) | set(base_errors),
+                      key=lambda key: (str(key[1]), str(key[2]), key[3] or 0,
+                                       str(key[0]))):
+        if key in base_errors:
+            broken_elsewhere.append((key, "baseline: " + base_errors[key]))
+            continue
+        if key in head_cells:
+            continue
+        reason = head_errors.get(key, "missing from the candidate payload")
+        if key[0] == "chrome_client":
+            missing_head.append((key, reason))
+        else:
+            broken_elsewhere.append((key, reason))
 
     rows = []
     regressions = []
@@ -114,8 +169,7 @@ def main(argv=None):
             "base": {field: base_row.get(field) for field, _d, _l in METRICS},
             "head": {field: head_row.get(field) for field, _d, _l in METRICS},
             "delta_percent": {
-                field: percent(head_row.get(field) or 0.0,
-                               base_row.get(field) or 0.0)
+                field: percent(head_row.get(field), base_row.get(field))
                 for field, _d, _l in METRICS
             },
         }
@@ -159,20 +213,43 @@ def main(argv=None):
                 key[0], key[1], key[2], key[3], metric, delta))
     else:
         lines.append("no chrome_client cell regressed beyond %.1f%%." % args.threshold)
+    if missing_head:
+        lines.append("")
+        lines.append("**no measurement from the candidate:**")
+        for key, reason in missing_head:
+            lines.append("- %s %s/%s conc=%s: %s" % (
+                key[0], key[1], key[2], key[3], reason))
+    if broken_elsewhere:
+        lines.append("")
+        lines.append("**could not be compared (no verdict on the candidate):**")
+        for key, reason in broken_elsewhere:
+            lines.append("- %s %s/%s conc=%s: %s" % (
+                key[0], key[1], key[2], key[3], reason))
 
     markdown = "\n".join(lines) + "\n"
     print(markdown)
     if args.markdown_out:
         with open(args.markdown_out, "w", encoding="utf-8") as handle:
             handle.write(markdown)
+    verdict = 0
+    if regressions or missing_head:
+        verdict = 1
+    elif broken_elsewhere:
+        verdict = 2
     if args.json_out:
         with open(args.json_out, "w", encoding="utf-8") as handle:
             json.dump({"threshold": args.threshold, "rows": rows,
                        "regressions": [
                            {"cell": list(key), "metric": metric, "delta": delta}
-                           for key, metric, delta in regressions]},
+                           for key, metric, delta in regressions],
+                       "missing_from_head": [
+                           {"cell": list(key), "reason": reason}
+                           for key, reason in missing_head],
+                       "uncomparable": [
+                           {"cell": list(key), "reason": reason}
+                           for key, reason in broken_elsewhere]},
                       handle, indent=2, sort_keys=True)
-    return 1 if regressions else 0
+    return verdict
 
 
 if __name__ == "__main__":

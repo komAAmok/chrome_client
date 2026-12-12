@@ -268,6 +268,10 @@ jobs:
             echo "### round 1"; cat ab-1.md; echo
             echo "### round 2"; cat ab-2.md
           } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$r1" -eq 2 ] || [ "$r2" -eq 2 ]; then
+            echo "::error::compare-bench exit 2: the payloads could not be compared, so no verdict was produced"
+            exit 2
+          fi
           if [ "$r1" -ne 0 ] && [ "$r2" -ne 0 ]; then
             echo "regressed in both rounds"
             exit 1
