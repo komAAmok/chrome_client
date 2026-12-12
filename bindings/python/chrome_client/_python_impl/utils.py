@@ -57,26 +57,54 @@ def to_key_val_list(value):
 
 
 def super_len(obj):
-    for attribute in ("__len__", "len", "fileno", "tell"):
-        if attribute == "__len__" and hasattr(obj, "__len__"):
-            return len(obj)
-        if attribute == "len" and hasattr(obj, "len"):
-            return obj.len
-        if attribute == "fileno" and hasattr(obj, "fileno"):
-            try:
-                return os.fstat(obj.fileno()).st_size
-            except (OSError, TypeError):
-                continue
-        if attribute == "tell" and hasattr(obj, "tell") and hasattr(obj, "seek"):
-            try:
-                current = obj.tell()
-                obj.seek(0, 2)
-                total = obj.tell()
-                obj.seek(current, 0)
-                return total - current
-            except (OSError, ValueError):
-                continue
-    return 0
+    """Returns the bytes left from *obj*'s current position.
+
+    Mirrors ``requests.utils.super_len``: a ``str`` is measured as its UTF-8
+    encoding, a file object as the bytes after its current offset (not its
+    total size), and a tell/seek pair is probed for the end only after the
+    starting offset has been recorded. The result is never negative.
+
+    The previous version returned the first attribute it found -- for a real
+    file that was ``os.fstat(fileno).st_size``, the whole file even when the
+    caller had already read part of it -- and a plain ``total - current``
+    could go negative for an object whose seek-to-end reports an earlier
+    position. Both are lengths a caller would put in ``Content-Length``;
+    measured: a 6-byte file at offset 1 answered 6, and a stub with
+    ``tell() == 3`` answered -3. requests answers 5 and 0 for those.
+    """
+    if isinstance(obj, str):
+        obj = obj.encode("utf-8")
+    total = None
+    position = 0
+    if hasattr(obj, "__len__"):
+        total = len(obj)
+    elif hasattr(obj, "len"):
+        total = obj.len
+    elif hasattr(obj, "fileno"):
+        try:
+            total = os.fstat(obj.fileno()).st_size
+            if "b" not in (getattr(obj, "mode", "") or ""):
+                # Text streams report an opaque position, not a byte offset;
+                # requests divides by four as the same approximation.
+                total //= 4
+        except (OSError, TypeError, AttributeError):
+            pass
+    if hasattr(obj, "tell"):
+        try:
+            position = obj.tell()
+        except (OSError, ValueError):
+            position = 0
+        else:
+            if hasattr(obj, "seek"):
+                try:
+                    obj.seek(0, 2)
+                    total = obj.tell()
+                    obj.seek(position)
+                except (OSError, ValueError):
+                    pass
+    if total is None:
+        return 0
+    return max(0, total - position)
 
 
 def unquote_unreserved(uri):

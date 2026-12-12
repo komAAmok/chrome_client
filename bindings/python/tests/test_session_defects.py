@@ -834,6 +834,39 @@ class UrlHelperTests(unittest.TestCase):
         self.assertEqual(prepend_scheme_if_needed("https://a.example/x", "http"),
                          "https://a.example/x")
 
+    def test_super_len_counts_the_bytes_still_to_send(self):
+        """Superfluous bytes, or a negative count, are not a length.
+
+        The old implementation returned the first attribute it found: for a
+        real file that meant ``fstat().st_size`` regardless of the read
+        position, and for a tell/seek stub it could return ``end - current``
+        even when the probe reported a smaller end. Measured: a 6-byte file
+        left at offset 1 answered 6 (requests: 5), and a stub answering
+        ``tell() == 3`` returned -3 (requests: 0). Both numbers would be
+        written into ``Content-Length`` by any caller measuring a body.
+        """
+        import io
+        from chrome_client.utils import super_len
+
+        self.assertEqual(super_len(u"ü"), 2)
+        self.assertEqual(super_len(io.BytesIO(b"12345")), 5)
+        handle = tempfile.TemporaryFile()
+        try:
+            handle.write(b"abcdef")
+            handle.seek(1)
+            self.assertEqual(super_len(handle), 5)
+        finally:
+            handle.close()
+
+        class HalfSeek(object):
+            def tell(self):
+                return 3
+
+            def seek(self, *args):
+                return 0
+
+        self.assertEqual(super_len(HalfSeek()), 0)
+
     def test_an_is_ipv4_answer_follows_the_parser(self):
         from chrome_client.utils import is_ipv4_address
 
