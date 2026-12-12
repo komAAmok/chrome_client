@@ -149,6 +149,20 @@ class CompareBenchTests(unittest.TestCase):
                      error_row(scenario="async", reason="segfault")]))
         self.assertEqual(code, 2, output)
 
+    def test_a_legacy_bare_arch_machine_still_compares(self):
+        # Payloads written before the host name was added carry "x86_64".
+        # Refusing them would refuse every comparison against an older ref.
+        code, output = self.compare(
+            payload([cell(), FIXTURE], machine="x86_64"),
+            payload([cell(), FIXTURE], machine="runner-7/x86_64"))
+        self.assertEqual(code, 0, output)
+
+    def test_a_payload_without_a_profile_still_compares(self):
+        base = payload([cell(), FIXTURE])
+        del base["profile"]
+        code, output = self.compare(base, payload([cell(), FIXTURE]))
+        self.assertEqual(code, 0, output)
+
     def test_a_missing_metric_is_not_read_as_zero(self):
         broken = cell()
         broken["p50_ms"] = None

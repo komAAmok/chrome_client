@@ -83,6 +83,31 @@ def machine_of(payload):
     return None
 
 
+def machine_arch(label):
+    """Returns the architecture part of a machine label, or ``None``.
+
+    Payloads written before the host name was added carry the bare
+    architecture (``x86_64``); newer ones carry ``node/arch``.  The bare form
+    can only be checked for architecture, so it still compares -- otherwise
+    every payload produced before the fix would be refused.
+    """
+    if not label:
+        return None
+    return label.rsplit("/", 1)[-1]
+
+
+def same_machine(left, right):
+    """Returns whether two machine labels may describe the same machine."""
+    if left is None or right is None:
+        return False
+    if left == right:
+        return True
+    # A bare-arch label names no host, so all it can prove is the arch.  Two
+    # labels that both name a host must match exactly.
+    named = "/" in left and "/" in right
+    return not named and machine_arch(left) == machine_arch(right)
+
+
 def percent(head, base):
     """Returns the relative change from *base* to *head*, or ``None``.
 
@@ -124,7 +149,7 @@ def main(argv=None):
     head_payload, head_cells, head_errors = load(args.head)
 
     machine = (machine_of(base_payload), machine_of(head_payload))
-    if machine[0] != machine[1] or machine[0] is None:
+    if not same_machine(machine[0], machine[1]):
         # No label on both sides is not evidence of the same machine; it is
         # the absence of evidence, and this tool exists to refuse that.
         print("cannot compare: machine label %r vs %r" % machine,
@@ -140,10 +165,12 @@ def main(argv=None):
 
     # Throughput at 400 requests is not throughput at 4000: warmup shares
     # differ, the fixture's queue differs.  Two payloads measured with
-    # different parameters are not an A/B.
+    # different parameters are not an A/B.  A payload that does not say which
+    # profile it used (older tool) is compared as before.
     base_profile = base_payload.get("profile")
     head_profile = head_payload.get("profile")
-    if base_profile != head_profile:
+    if (base_profile is not None and head_profile is not None
+            and base_profile != head_profile):
         print("cannot compare: profile %r vs %r" % (base_profile, head_profile),
               file=sys.stderr)
         return 2
