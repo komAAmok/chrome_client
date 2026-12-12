@@ -771,6 +771,43 @@ class RequestsSurfaceTests(Base):
             self.assertNotIn("b=", response.url)
             self.assertIn("c=x&c=y", response.url)
 
+    def test_any_iterable_param_value_is_expanded(self):
+        """A generator value becomes one pair per element, as in requests.
+
+        ``encode_params`` only expanded list/tuple/set/frozenset, so every other
+        iterable was stringified: ``params={"ids": (i for i in (1, 2, 3))}``
+        sent ``ids=%3Cgenerator+object...%3E`` while requests sends
+        ``ids=1&ids=2&ids=3``. The same helper encodes form bodies, so
+        ``data={"ids": <generator>}`` had the identical failure.
+        """
+        prepared = chrome_client.Request(
+            "GET", "http://example.invalid/",
+            params={"ids": (i for i in (1, 2, 3))}).prepare()
+        self.assertIn("ids=1&ids=2&ids=3", prepared.url)
+        body = chrome_client.Request(
+            "POST", "http://example.invalid/",
+            data={"ids": (i for i in (1, 2, 3))}).prepare()
+        self.assertEqual(body.body, b"ids=1&ids=2&ids=3")
+
+    def test_invalid_percent_escape_does_not_double_encode_params(self):
+        """A stray ``%`` in the URL must not corrupt the encoded params.
+
+        ``requote_uri`` falls back to quoting every percent when the URL holds
+        an invalid escape, so params appended before that pass were encoded
+        twice: ``/50%`` with ``params={"q": "ü"}`` sent ``q=%25C3%25BC``.
+        requests normalises the base first and sends ``q=%C3%BC``. Valid
+        escapes must stay untouched.
+        """
+        for url in ("http://example.invalid/50%", "http://example.invalid/%zz"):
+            prepared = chrome_client.Request(
+                "GET", url, params={"q": "ü"}).prepare()
+            self.assertTrue(prepared.url.endswith("?q=%C3%BC"), prepared.url)
+        prepared = chrome_client.Request(
+            "GET", "http://example.invalid/a%2Fb",
+            params={"q": "ü"}).prepare()
+        self.assertEqual(prepared.url,
+                         "http://example.invalid/a%2Fb?q=%C3%BC")
+
     def test_request_prepare_and_send(self):
         with chrome_client.Session() as session:
             request = chrome_client.Request("POST", self.url, json={"k": "v"})

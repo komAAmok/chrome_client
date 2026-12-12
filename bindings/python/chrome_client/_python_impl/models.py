@@ -24,6 +24,7 @@ import asyncio
 import codecs
 import datetime
 import json as _json
+import re
 import warnings
 from collections import deque
 from urllib.parse import urlsplit, urlunsplit
@@ -228,6 +229,15 @@ def build_url(url, params, encoding="utf-8"):
         return url
     if not url:
         raise URLRequired("a URL is required")
+    if "%" in url:
+        # urllib3's parse_url -- what requests uses -- turns a stray percent
+        # into ``%25`` before the URL is rebuilt. Without that, requote_uri
+        # hits its invalid-escape fallback and quotes *every* percent in the
+        # whole string, including the already-encoded params appended below:
+        # measured, ``/50%`` with ``params={"q": "ü"}`` sent
+        # ``q=%25C3%25BC`` where requests sends ``q=%C3%BC``. Normalising the
+        # base first keeps the fallback out of the params.
+        url = re.sub(r"%(?![0-9A-Fa-f]{2})", "%25", url)
     parts = urlsplit(url)
     if not parts.scheme:
         raise MissingSchema(

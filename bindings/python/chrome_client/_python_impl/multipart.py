@@ -44,6 +44,15 @@ def encode_params(data, encoding="utf-8"):
             continue
         if isinstance(value, (list, tuple, set, frozenset)):
             items = list(value)
+        elif not isinstance(value, (str, bytes, bytearray)) and hasattr(value, "__iter__"):
+            # requests expands any iterable value, not just the four built-in
+            # containers: a generator, range, or dict view becomes one pair per
+            # element. Restricting this to list/tuple/set/frozenset sent
+            # ``str(generator)`` as the value instead -- measured,
+            # ``params={"ids": (i for i in (1, 2, 3))}`` encoded
+            # ``ids=%3Cgenerator+object...%3E`` where requests sends
+            # ``ids=1&ids=2&ids=3``.
+            items = list(value)
         else:
             items = [value]
         for item in items:
