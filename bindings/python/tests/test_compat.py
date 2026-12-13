@@ -106,6 +106,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         size = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(size) if size else b""
+        if self.path.startswith("/post-redirect/"):
+            depth = int(self.path.rsplit("/", 1)[-1])
+            if depth > 0:
+                self.send_response(302)
+                self.send_header("Location", "/redirect/%d" % (depth - 1))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            return self._send(b"landed", extra=[("Content-Type", "text/plain")])
         if (self.headers.get("Transfer-Encoding") or "").lower() == "chunked":
             raw = b""
             while True:
@@ -1228,6 +1237,42 @@ class RedirectTests(Base):
             self.assertEqual(response.url, self.url + "redirect/1")
             self.assertEqual(response.history, [])
             self.assertEqual(response.next.url, self.url + "redirect/0")
+
+    def test_history_requests_follow_the_redirect_method_and_body(self):
+        """A 302 POST becomes a GET; history must describe that request."""
+        with chrome_client.Session() as session:
+            response = session.post(self.url + "post-redirect/2",
+                                    data=b"payload")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.text, "landed")
+        self.assertEqual([hop.request.method for hop in response.history],
+                         ["POST", "GET"])
+        second = response.history[1].request
+        self.assertEqual(second.url, self.url + "redirect/1")
+        self.assertIsNone(second.body)
+        self.assertNotIn("Content-Length", second.headers)
+        self.assertNotIn("Content-Type", second.headers)
+
+    def test_an_unfollowed_redirect_next_is_the_request_that_would_be_sent(self):
+        with chrome_client.Session() as session:
+            response = session.post(self.url + "post-redirect/2",
+                                    data=b"payload", allow_redirects=False)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.next.method, "GET")
+        self.assertIsNone(response.next.body)
+        self.assertNotIn("Content-Length", response.next.headers)
+        self.assertNotIn("Content-Type", response.next.headers)
+
+    def test_resolve_redirects_yields_the_rewritten_methods(self):
+        with chrome_client.Session() as session:
+            first = session.post(self.url + "post-redirect/2",
+                                 data=b"payload", allow_redirects=False)
+            chain = list(session.resolve_redirects(first, first.request,
+                                                   yield_requests=True))
+        self.assertEqual([request.method for request in chain], ["GET", "GET"])
+        self.assertEqual([request.url for request in chain],
+                         [self.url + "redirect/1", self.url + "redirect/0"])
+        self.assertTrue(all(request.body is None for request in chain))
 
     def test_a_numeric_max_redirects_fails_closed(self):
         """ABI v8 cannot lower Chromium's ceiling, so a cap is refused.

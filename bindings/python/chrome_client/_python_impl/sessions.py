@@ -1752,6 +1752,63 @@ def merge_hooks(request_hooks, session_hooks, dict_class=dict):
     return merge_setting(request_hooks, session_hooks, dict_class)
 
 
+#: Headers that describe the body a redirect may have dropped. requests removes
+#: all three from every non-307/308 hop, including a 301 that keeps its method.
+_REDIRECT_BODY_HEADERS = ("Content-Length", "Content-Type", "Transfer-Encoding")
+
+
+def _redirect_method(status_code, method):
+    """Returns the method Chromium uses for a redirect hop.
+
+    The Core supplies ``new_method`` on the manual redirect path, so this is
+    only the fallback for an unfollowed response's ``next`` and for a hop built
+    by an ABI that does not carry the field. It mirrors requests' rebuild rule.
+    """
+    method = (method or "").upper()
+    if not method or method == "HEAD":
+        return method or None
+    if status_code in (302, 303):
+        return "GET"
+    if status_code == 301 and method == "POST":
+        return "GET"
+    return method
+
+
+def _redirect_request(request, status_code, method, url):
+    """Returns the request the next redirect hop actually sends.
+
+    ``PreparedRequest.copy()`` copies the method, body and framing headers. A
+    302/303 rewrites anything but HEAD to GET, and every non-307/308 hop drops
+    the body, so a plain copy described a GET as a POST with a stale
+    Content-Length. That copy is what ``Response.history`` exposes and what
+    ``resolve_redirects(yield_requests=True)`` yields, so callers saw a request
+    that was never sent.
+
+    Args:
+        request: The request that produced the redirect.
+        status_code: The redirect status.
+        method: The Core's ``new_method``, or ``None`` to derive it.
+        url: The next hop's URL, already resolved against the redirect.
+
+    Returns:
+        A copied request ready to describe (or send) the next hop.
+    """
+    following = request.copy()
+    following.url = url
+    rewritten = method or _redirect_method(status_code, request.method)
+    if rewritten:
+        following.method = rewritten.upper()
+    if status_code in (307, 308):
+        return following
+    if following.headers is not None:
+        for name in _REDIRECT_BODY_HEADERS:
+            if name in following.headers:
+                del following.headers[name]
+    following.body = None
+    following.stream_body = False
+    return following
+
+
 class RetryStrategy(object):
     """curl_cffi-shaped retry policy."""
 
@@ -4912,9 +4969,13 @@ class BaseSession(object):
             history.append(hop)
             # The next hop's request is this hop's URL with the Location applied.
             # It is a copy rather than a mutation so history stays a record of
-            # what was sent, not a view of what will be sent.
-            following = hop_request.copy()
-            following.url = urljoin(url, hop_headers.get("location", hop_url))
+            # what was sent, not a view of what will be sent. The method and
+            # body have to follow Chromium's rewrite too: a 302 POST is a GET on
+            # the wire, and a history entry that still says POST is not the
+            # request that produced the next response.
+            following = _redirect_request(
+                hop_request, hop_status, _hop_method,
+                urljoin(url, hop_headers.get("location", hop_url)))
             hop_request = following
             url = hop_url
         response.history = history
@@ -4940,8 +5001,10 @@ class BaseSession(object):
         # request shared the session's engine; it is what deleted other requests'
         # cookies.
         if response.is_redirect:
-            following = prepared.copy()
-            following.url = urljoin(response.url, response.headers["location"])
+            following = _redirect_request(
+                prepared, response.status_code,
+                _redirect_method(response.status_code, prepared.method),
+                urljoin(response.url, response.headers["location"]))
             response._next = following
         return response
 
@@ -5775,8 +5838,9 @@ class Session(BaseSession):
                 if hop is not None:
                     status_code, raw_headers, url, _new_method, hop_fields = hop
                     if yield_requests:
-                        following = request.copy()
-                        following.url = url
+                        following = _redirect_request(
+                            request, status_code, _new_method, url)
+                        request = following
                         yield following
                     else:
                         # A redirect hop carries no body of its own: Chromium
