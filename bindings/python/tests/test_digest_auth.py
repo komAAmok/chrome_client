@@ -19,6 +19,7 @@ fails here even if it stays self-consistent.
 """
 
 import hashlib
+import io
 import re
 import threading
 import time
@@ -35,7 +36,7 @@ except ImportError:  # Python 3.6
 
 import chrome_client
 from chrome_client.auth import HTTPDigestAuth
-from chrome_client.exceptions import UnsupportedFeature
+from chrome_client.exceptions import UnrewindableBodyError, UnsupportedFeature
 
 REALM = "test-realm"
 USER = "Mufasa"
@@ -429,6 +430,113 @@ class DigestRoundTripTests(unittest.TestCase):
         same = auth.handle_401(response, self.session)
         self.assertIs(same, response)
         self.assertEqual(same.status_code, 200)
+
+
+class UploadHandler(BaseHTTPRequestHandler):
+    """Digest-protected POST endpoint that actually consumes the body."""
+
+    protocol_version = "HTTP/1.1"
+    bodies = []
+    lock = threading.Lock()
+
+    def log_message(self, *_args):
+        pass
+
+    def _reply(self, code, body, extra=()):
+        self.send_response(code)
+        for name, value in extra:
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_body(self):
+        if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+            chunks = []
+            while True:
+                line = self.rfile.readline()
+                if not line:
+                    break
+                size = int((line.split(b";", 1)[0].strip() or b"0"), 16)
+                if size == 0:
+                    # Consume the trailer line so the connection stays
+                    # aligned for the retry.
+                    self.rfile.readline()
+                    break
+                chunks.append(self.rfile.read(size))
+                self.rfile.read(2)
+            return b"".join(chunks)
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        return self.rfile.read(length)
+
+    def do_POST(self):
+        body = self._read_body()
+        with type(self).lock:
+            type(self).bodies.append(body)
+        header = self.headers.get("Authorization", "")
+        if not header.startswith("Digest "):
+            self._reply(401, b"challenge", [(
+                "WWW-Authenticate",
+                'Digest realm="%s", nonce="%s", qop="auth", algorithm=MD5'
+                % (REALM, NONCE))])
+            return
+        fields = parse_auth(header)
+        ha1 = md5("%s:%s:%s" % (USER, REALM, PASSWORD))
+        ha2 = md5("POST:%s" % fields.get("uri", ""))
+        expected = md5("%s:%s:%s:%s:%s:%s" % (
+            ha1, NONCE, fields.get("nc"), fields.get("cnonce"),
+            fields.get("qop"), ha2))
+        if fields.get("response") != expected:
+            self._reply(401, b"bad digest", [(
+                "WWW-Authenticate",
+                'Digest realm="%s", nonce="%s", qop="auth", algorithm=MD5'
+                % (REALM, NONCE))])
+            return
+        self._reply(200, b"ok:" + body)
+
+
+class DigestStreamBodyTests(unittest.TestCase):
+    """A 401 retry must resend the same bytes, not the remainder of a stream."""
+
+    def setUp(self):
+        UploadHandler.bodies = []
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), UploadHandler)
+        self.thread = threading.Thread(target=self.server.serve_forever)
+        self.thread.daemon = True
+        self.thread.start()
+        self.session = chrome_client.Session()
+        self.url = "http://127.0.0.1:%d/upload" % self.server.server_address[1]
+
+    def tearDown(self):
+        self.session.close()
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(5)
+
+    def _post(self, body):
+        auth = HTTPDigestAuth(USER, PASSWORD)
+        return self.session.post(
+            self.url, data=body, auth=auth, timeout=5,
+            hooks={"response": lambda response: auth.handle_401(
+                response, self.session)})
+
+    def test_a_seekable_body_is_rewound_for_the_retry(self):
+        payload = b"payload-" + b"x" * 4096
+        response = self._post(io.BytesIO(payload))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, b"ok:" + payload)
+        self.assertEqual(UploadHandler.bodies, [payload, payload])
+
+    def test_a_non_seekable_body_is_refused(self):
+        stream = (chunk for chunk in [b"payload"])
+
+        with self.assertRaises(UnrewindableBodyError):
+            self._post(stream)
+
+        # The first request did reach the server; the refusal is about the
+        # retry, not about silently sending an empty second body.
+        self.assertEqual(UploadHandler.bodies, [b"payload"])
 
 
 if __name__ == "__main__":

@@ -1623,6 +1623,8 @@ class LifecycleTests(Base):
             self.assertEqual(len(streamed.raw.read()), 4900)
             chunked = session.get(self.url + "bytes/5000", stream=True)
             self.assertEqual(sum(len(block) for block in chunked.raw.stream(1024)), 5000)
+            negative = session.get(self.url + "bytes/5000", stream=True)
+            self.assertEqual(len(negative.raw.read(-1)), 5000)
             buffered = session.get(self.url + "bytes/512")
             self.assertEqual(len(buffered.raw.read()), 512)
 

@@ -8,7 +8,7 @@ import threading
 import time
 from urllib.parse import urlparse
 
-from .exceptions import StreamConsumedError, UnsupportedFeature
+from .exceptions import StreamConsumedError, UnrewindableBodyError, UnsupportedFeature
 
 
 def _basic_auth_str(username, password):
@@ -105,6 +105,10 @@ class HTTPDigestAuth(AuthBase):
             self._local.nonce_count = 0
             self._local.last_nonce = ""
             self._local.space = None
+            #: Body position captured before the request is sent. A retry
+            #: (the 401 round trip) copies the PreparedRequest and would
+            #: otherwise reuse a consumed file object, sending an empty body.
+            self._local.pos = None
             self._local.ready = True
 
     @property
@@ -244,6 +248,18 @@ class HTTPDigestAuth(AuthBase):
         # challenge replaces this one. Before this check the header went to
         # every URL of the session once any server had asked (measured: a
         # plain 200 endpoint on another port received it).
+        self._init_state()
+        body = getattr(request, "body", None)
+        tell = getattr(body, "tell", None)
+        self._local.pos = None
+        if callable(tell):
+            try:
+                self._local.pos = tell()
+            except (OSError, ValueError):
+                # A non-seekable file-like object has no reusable position.
+                # The retry below will refuse to resend it rather than send
+                # a silently truncated body.
+                pass
         if self.chal and self._space == _origin(request.url):
             request.headers["Authorization"] = self.build_header(request.method,
                                                                  request.url)
@@ -268,7 +284,24 @@ class HTTPDigestAuth(AuthBase):
             # server the other server's realm and nonce, and the digest
             # derived from them.
             return response
-        retry = response.request.copy()
+        request = response.request
+        pos = getattr(self._local, "pos", None)
+        if getattr(request, "stream_body", False):
+            # ``bytes`` bodies are replayed by value; a stream has to be
+            # rewound. A generator has no position at all, so retrying it
+            # would silently send an empty or partial body -- the failure the
+            # 401 then reports looks like bad credentials.
+            body = getattr(request, "body", None)
+            seek = getattr(body, "seek", None)
+            if pos is None or not callable(seek):
+                raise UnrewindableBodyError(
+                    "the request body cannot be rewound for the Digest retry")
+            try:
+                seek(pos)
+            except (OSError, ValueError) as error:
+                raise UnrewindableBodyError(
+                    "the request body cannot be rewound for the Digest retry") from error
+        retry = request.copy()
         retry.headers["Authorization"] = self.build_header(retry.method, retry.url)
         # The challenge body belongs to the request being discarded. Drain it so
         # ``history[0].content`` still answers (requests allows that), then close

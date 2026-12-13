@@ -617,6 +617,11 @@ class RawStream(object):
     def read(self, amt=None, decode_content=None, cache_content=False):
         if self._closed:
             return b""
+        if amt is not None and amt < 0:
+            # urllib3 and ordinary file-like objects read a whole body for a
+            # negative size. Slicing with -1 instead returned an empty buffer
+            # and left the body untouched.
+            amt = None
         if amt is None:
             data = self._buffer + b"".join(self._chunks())
             self._buffer = b""
