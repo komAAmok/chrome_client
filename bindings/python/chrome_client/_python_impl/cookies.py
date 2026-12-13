@@ -760,6 +760,15 @@ class RequestsCookieJar(cookielib.CookieJar, MutableMapping):
     def __getstate__(self):
         state = self.__dict__.copy()
         state.pop("_cookies_lock", None)
+        # ``_sink`` is a live connection to a Session's engine: in the session
+        # case it holds a weakref, which pickle cannot serialize at all; in any
+        # case a restored jar cannot write through to an engine that was not
+        # restored with it. Drop the binding and the URL that was only there to
+        # give that sink a source. The cookies themselves are the serializable
+        # value, exactly as in a standalone ``RequestsCookieJar``.
+        state["_sink"] = None
+        state["source_url"] = ""
+        state["default_source"] = ""
         return state
 
     def __setstate__(self, state):

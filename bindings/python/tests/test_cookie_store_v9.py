@@ -347,6 +347,27 @@ class _RefusingSink(object):
         self.cookies = []
 
 
+class SessionJarPickleTests(unittest.TestCase):
+    """A session jar is still a jar: its cookies must survive pickle.
+
+    ``__getstate__`` already drops the uncopyable lock, but it kept ``_sink``.
+    The sink is bound to a live Session (and holds a weakref when it is the
+    engine write-through), so ``pickle.dumps(session.cookies)`` raised
+    ``TypeError: cannot pickle 'weakref.ReferenceType' object`` even though
+    every cookie in it is plain data. A restored jar is detached by definition;
+    it must not write through to an engine that was not restored with it.
+    """
+
+    def test_a_session_jar_round_trips_with_its_cookies(self):
+        import pickle
+
+        with chrome_client.Session(cookies={"a": "1"}) as session:
+            restored = pickle.loads(pickle.dumps(session.cookies))
+        self.assertEqual(restored.get_dict(), {"a": "1"})
+        self.assertIsNone(restored._sink)
+        self.assertEqual(restored.default_source, "")
+
+
 class RefusedReplacementKeepsThePreviousValueTests(unittest.TestCase):
     """A refused write-through must not leave the old value deleted.
 
