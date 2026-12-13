@@ -377,6 +377,13 @@ class PreparedRequest(object):
         clone.hooks = self.hooks
         clone.stream_body = self.stream_body
         clone.header_order = self.header_order
+        # Framing removals and the policy that decided them belong to the
+        # request, not to the object's identity. A copy is sent as a retry or
+        # forbidden redirect hop, so dropping these made ``dropped_headers``
+        # empty on the response's request and silently reverted a strict
+        # policy to the default compat one.
+        clone.dropped_headers = dict(self.dropped_headers)
+        clone.header_policy = self.header_policy
         return clone
 
     def prepare(self, method=None, url=None, headers=None, files=None, data=None,

@@ -1100,10 +1100,25 @@ RETRIABLE_PROXY_ERRORS = ("ERR_PROXY_CONNECTION_FAILED",
 DEFAULT_PROXY_RETRY_COUNT = 1
 
 
-def proxy_from_proxies(url, proxies):
-    """Selects a requests-style proxy mapping entry for *url*."""
+def _selected_proxy_entry(url, proxies):
+    """Returns ``(found, value)`` for the first matching proxy mapping key.
+
+    ``None`` is a meaningful value in a requests proxy mapping: it explicitly
+    asks for a direct connection for that scope. Returning only the value loses
+    the distinction between "no entry matched" and "this entry says direct", so
+    the caller cannot stop the environment/session fallback from putting a
+    proxy back. Keep that distinction here; ``proxy_from_proxies`` still exposes
+    the historical value-only surface.
+
+    Args:
+        url: The target URL.
+        proxies: A mapping of scheme (or scheme://host) to proxy URL, or None.
+
+    Returns:
+        ``(False, None)`` when no key matched, otherwise ``(True, value)``.
+    """
     if proxies is None:
-        return None
+        return False, None
     if not hasattr(proxies, "items"):
         raise TypeError("proxies must be a mapping of schemes to proxy URLs")
     values = {}
@@ -1125,8 +1140,14 @@ def proxy_from_proxies(url, proxies):
     keys.append("all")
     for key in keys:
         if key in values:
-            return values[key]
-    return None
+            return True, values[key]
+    return False, None
+
+
+def proxy_from_proxies(url, proxies):
+    """Selects a requests-style proxy mapping entry for *url*."""
+    found, value = _selected_proxy_entry(url, proxies)
+    return value if found else None
 
 
 
@@ -3943,6 +3964,16 @@ class BaseSession(object):
         """
         if proxy is not None:
             return proxy
+        # A per-call ``proxies={"http": None}`` is an explicit request for a
+        # direct connection, not a missing entry. Updating it into the mapping
+        # and asking proxy_from_proxies() loses that distinction: the None
+        # entry is selected (found) but then the session proxy and the
+        # environment are consulted, so the request went through the very proxy
+        # the caller disabled. requests treats the explicit None as a deletion.
+        if proxies:
+            found, per_call = _selected_proxy_entry(url, proxies)
+            if found and per_call is None:
+                return None
         mapping = dict(self.proxies)
         if proxies:
             mapping.update(proxies)

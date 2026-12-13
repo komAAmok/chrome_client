@@ -3355,6 +3355,17 @@ class HopByHopHeaderTests(unittest.TestCase):
             prepared.prepare(method="GET", url=self.base)
             self.assertEqual(session.send(prepared).status_code, 200)
 
+    def test_copy_keeps_the_framing_header_bookkeeping(self):
+        """A retry/redirect copy must not forget which framing header it dropped."""
+        prepared = chrome_client.PreparedRequest()
+        prepared.prepare(method="GET", url=self.base,
+                         headers={"Content-Length": "9"})
+        prepared.header_policy = "drop"
+        self.assertEqual(dict(prepared.dropped_headers), {"content-length": 1})
+        clone = prepared.copy()
+        self.assertEqual(dict(clone.dropped_headers), {"content-length": 1})
+        self.assertEqual(clone.header_policy, "drop")
+
     def test_the_async_entry_points_are_refused_too(self):
         """AsyncSession.send never touched the guard either."""
         async def run():

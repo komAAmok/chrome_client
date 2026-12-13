@@ -268,7 +268,7 @@ class ProxyResolutionTests(_Base):
     wire until they are wrong, so the precedence table is asserted here.
     """
 
-    def _effective(self, url, env, **session_kwargs):
+    def _effective(self, url, env, per_call_proxies=None, **session_kwargs):
         import os
 
         import chrome_client
@@ -280,7 +280,7 @@ class ProxyResolutionTests(_Base):
         os.environ.update(env)
         try:
             session = chrome_client.AsyncSession(**session_kwargs)
-            return session._effective_proxy(url, None, None)
+            return session._effective_proxy(url, None, per_call_proxies)
         finally:
             os.environ.clear()
             os.environ.update(saved)
@@ -312,6 +312,26 @@ class ProxyResolutionTests(_Base):
                             {"HTTP_PROXY": "http://1.2.3.4:9"},
                             proxy="http://5.6.7.8:9"),
             "http://5.6.7.8:9")
+
+    def test_a_per_call_none_disables_the_environment_proxy(self):
+        """An explicit None means direct, not "look in the environment"."""
+        self.assertIsNone(
+            self._effective(self.server.base + "/x",
+                            {"HTTP_PROXY": "http://1.2.3.4:9"},
+                            per_call_proxies={"http": None}))
+
+    def test_a_per_call_none_disables_a_session_proxy(self):
+        self.assertIsNone(
+            self._effective(self.server.base + "/x", {},
+                            per_call_proxies={"http": None},
+                            proxy="http://5.6.7.8:9"))
+
+    def test_a_per_call_none_leaves_another_scheme_alone(self):
+        self.assertEqual(
+            self._effective("https://example.test/x",
+                            {"HTTPS_PROXY": "http://1.2.3.4:9"},
+                            per_call_proxies={"http": None}),
+            "http://1.2.3.4:9")
 
     def test_a_session_proxies_mapping_is_used(self):
         """The ``proxies=`` mapping is a separate path from ``proxy=``."""
