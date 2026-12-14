@@ -37,6 +37,14 @@ point of a header gate rather than a detail:
   profiles/<profile>/h1/request_head.txt, a checked-in file, and capture() is
   the only thing that may write it (--record).
 
+Two of the pinned fields describe the platform, not just the release: the
+User-Agent group and sec-ch-ua-platform. The facade defaults to the Windows
+identity regardless of the host running this file, so the pinned chrome_120
+block carries ``"Windows"`` and ``Windows NT 10.0; Win64; x64`` even on the
+Ubuntu runner. Changing that default -- or moving a Linux overlay into what the
+default emits -- is a wire change, and re-recording this file is how it is
+declared rather than accidentally absorbed.
+
     LD_LIBRARY_PATH=core/binaries/linux-x86_64 PYTHONPATH=bindings/python \
         python3 tools/audit-frozen-headers.py --profile chrome_120
 """
