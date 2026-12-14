@@ -1,0 +1,682 @@
+{
+  "generated_by": "tools/import-linux-platform-identity.py",
+  "mode": "headful",
+  "note": "Linux identity only. TLS/HTTP2/HTTP3 release data stays in profiles/chrome_<major>; nothing here is a profile.",
+  "totals": {
+    "versions": 74,
+    "h1_samples": 444,
+    "h2_samples": 444,
+    "h3_samples": 402,
+    "h3_unsupported": 7,
+    "sec_ch_ua_rows": 70,
+    "linux_enable_push_rows": 53
+  },
+  "versions": [
+    {
+      "major": 86,
+      "profile_id": "chrome_86",
+      "binary_version": "86.0.4240.0",
+      "user_agent_version": "86.0.4240.0",
+      "header_count": 11,
+      "sec_ch_ua_brands": 0,
+      "h3_supported": false
+    },
+    {
+      "major": 87,
+      "profile_id": "chrome_87",
+      "binary_version": "87.0.4280.0",
+      "user_agent_version": "87.0.4280.0",
+      "header_count": 11,
+      "sec_ch_ua_brands": 0,
+      "h3_supported": false
+    },
+    {
+      "major": 88,
+      "profile_id": "chrome_88",
+      "binary_version": "88.0.4324.0",
+      "user_agent_version": "88.0.4324.0",
+      "header_count": 11,
+      "sec_ch_ua_brands": 0,
+      "h3_supported": false
+    },
+    {
+      "major": 89,
+      "profile_id": "chrome_89",
+      "binary_version": "89.0.4389.0",
+      "user_agent_version": "89.0.4389.0",
+      "header_count": 11,
+      "sec_ch_ua_brands": 0,
+      "h3_supported": false
+    },
+    {
+      "major": 90,
+      "profile_id": "chrome_90",
+      "binary_version": "90.0.4430.0",
+      "user_agent_version": "90.0.4430.0",
+      "header_count": 13,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": false
+    },
+    {
+      "major": 91,
+      "profile_id": "chrome_91",
+      "binary_version": "91.0.4472.0",
+      "user_agent_version": "91.0.4472.0",
+      "header_count": 13,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": false
+    },
+    {
+      "major": 92,
+      "profile_id": "chrome_92",
+      "binary_version": "92.0.4515.0",
+      "user_agent_version": "92.0.4515.0",
+      "header_count": 13,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": false
+    },
+    {
+      "major": 93,
+      "profile_id": "chrome_93",
+      "binary_version": "93.0.4577.0",
+      "user_agent_version": "93.0.4577.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 94,
+      "profile_id": "chrome_94",
+      "binary_version": "94.0.4606.0",
+      "user_agent_version": "94.0.4606.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 95,
+      "profile_id": "chrome_95",
+      "binary_version": "95.0.4638.0",
+      "user_agent_version": "95.0.4638.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 96,
+      "profile_id": "chrome_96",
+      "binary_version": "96.0.4664.0",
+      "user_agent_version": "96.0.4664.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 97,
+      "profile_id": "chrome_97",
+      "binary_version": "97.0.4692.0",
+      "user_agent_version": "97.0.4692.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 98,
+      "profile_id": "chrome_98",
+      "binary_version": "98.0.4758.0",
+      "user_agent_version": "98.0.4758.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 99,
+      "profile_id": "chrome_99",
+      "binary_version": "99.0.4844.0",
+      "user_agent_version": "99.0.4844.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 100,
+      "profile_id": "chrome_100",
+      "binary_version": "100.0.4896.0",
+      "user_agent_version": "100.0.4896.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 101,
+      "profile_id": "chrome_101",
+      "binary_version": "101.0.4951.0",
+      "user_agent_version": "101.0.4951.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 102,
+      "profile_id": "chrome_102",
+      "binary_version": "102.0.5005.0",
+      "user_agent_version": "102.0.5005.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 103,
+      "profile_id": "chrome_103",
+      "binary_version": "103.0.5060.0",
+      "user_agent_version": "103.0.5060.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 104,
+      "profile_id": "chrome_104",
+      "binary_version": "104.0.5112.0",
+      "user_agent_version": "104.0.5112.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 105,
+      "profile_id": "chrome_105",
+      "binary_version": "105.0.5195.0",
+      "user_agent_version": "105.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 106,
+      "profile_id": "chrome_106",
+      "binary_version": "106.0.5249.0",
+      "user_agent_version": "106.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 107,
+      "profile_id": "chrome_107",
+      "binary_version": "107.0.5304.0",
+      "user_agent_version": "107.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 108,
+      "profile_id": "chrome_108",
+      "binary_version": "108.0.5359.0",
+      "user_agent_version": "108.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 109,
+      "profile_id": "chrome_109",
+      "binary_version": "109.0.5414.0",
+      "user_agent_version": "109.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 110,
+      "profile_id": "chrome_110",
+      "binary_version": "110.0.5481.0",
+      "user_agent_version": "110.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 111,
+      "profile_id": "chrome_111",
+      "binary_version": "111.0.5563.0",
+      "user_agent_version": "111.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 112,
+      "profile_id": "chrome_112",
+      "binary_version": "112.0.5615.0",
+      "user_agent_version": "112.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 113,
+      "profile_id": "chrome_113",
+      "binary_version": "113.0.5672.0",
+      "user_agent_version": "113.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 114,
+      "profile_id": "chrome_114",
+      "binary_version": "114.0.5735.0",
+      "user_agent_version": "114.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 115,
+      "profile_id": "chrome_115",
+      "binary_version": "115.0.5790.0",
+      "user_agent_version": "115.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 116,
+      "profile_id": "chrome_116",
+      "binary_version": "116.0.5845.0",
+      "user_agent_version": "116.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 117,
+      "profile_id": "chrome_117",
+      "binary_version": "117.0.5938.0",
+      "user_agent_version": "117.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 118,
+      "profile_id": "chrome_118",
+      "binary_version": "118.0.5993.0",
+      "user_agent_version": "118.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 119,
+      "profile_id": "chrome_119",
+      "binary_version": "119.0.6045.105",
+      "user_agent_version": "119.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 120,
+      "profile_id": "chrome_120",
+      "binary_version": "120.0.6099.109",
+      "user_agent_version": "120.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 121,
+      "profile_id": "chrome_121",
+      "binary_version": "121.0.6167.184",
+      "user_agent_version": "121.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 122,
+      "profile_id": "chrome_122",
+      "binary_version": "122.0.6261.128",
+      "user_agent_version": "122.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 123,
+      "profile_id": "chrome_123",
+      "binary_version": "123.0.6312.122",
+      "user_agent_version": "123.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 124,
+      "profile_id": "chrome_124",
+      "binary_version": "124.0.6367.207",
+      "user_agent_version": "124.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 125,
+      "profile_id": "chrome_125",
+      "binary_version": "125.0.6422.141",
+      "user_agent_version": "125.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 126,
+      "profile_id": "chrome_126",
+      "binary_version": "126.0.6478.182",
+      "user_agent_version": "126.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 127,
+      "profile_id": "chrome_127",
+      "binary_version": "127.0.6533.119",
+      "user_agent_version": "127.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 128,
+      "profile_id": "chrome_128",
+      "binary_version": "128.0.6613.137",
+      "user_agent_version": "128.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 129,
+      "profile_id": "chrome_129",
+      "binary_version": "129.0.6668.100",
+      "user_agent_version": "129.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 130,
+      "profile_id": "chrome_130",
+      "binary_version": "130.0.6723.116",
+      "user_agent_version": "130.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 131,
+      "profile_id": "chrome_131",
+      "binary_version": "131.0.6778.264",
+      "user_agent_version": "131.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 132,
+      "profile_id": "chrome_132",
+      "binary_version": "132.0.6834.159",
+      "user_agent_version": "132.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 133,
+      "profile_id": "chrome_133",
+      "binary_version": "133.0.6943.141",
+      "user_agent_version": "133.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 134,
+      "profile_id": "chrome_134",
+      "binary_version": "134.0.6998.165",
+      "user_agent_version": "134.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 135,
+      "profile_id": "chrome_135",
+      "binary_version": "135.0.7049.114",
+      "user_agent_version": "135.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 136,
+      "profile_id": "chrome_136",
+      "binary_version": "136.0.7103.113",
+      "user_agent_version": "136.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 137,
+      "profile_id": "chrome_137",
+      "binary_version": "137.0.7151.119",
+      "user_agent_version": "137.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 138,
+      "profile_id": "chrome_138",
+      "binary_version": "138.0.7204.183",
+      "user_agent_version": "138.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 139,
+      "profile_id": "chrome_139",
+      "binary_version": "139.0.7258.154",
+      "user_agent_version": "139.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 140,
+      "profile_id": "chrome_140",
+      "binary_version": "140.0.7339.207",
+      "user_agent_version": "140.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 141,
+      "profile_id": "chrome_141",
+      "binary_version": "141.0.7390.122",
+      "user_agent_version": "141.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 142,
+      "profile_id": "chrome_142",
+      "binary_version": "142.0.7444.175",
+      "user_agent_version": "142.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 143,
+      "profile_id": "chrome_143",
+      "binary_version": "143.0.7499.192",
+      "user_agent_version": "143.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 144,
+      "profile_id": "chrome_144",
+      "binary_version": "144.0.7559.133",
+      "user_agent_version": "144.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 145,
+      "profile_id": "chrome_145",
+      "binary_version": "145.0.7632.117",
+      "user_agent_version": "145.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 146,
+      "profile_id": "chrome_146",
+      "binary_version": "146.0.7680.165",
+      "user_agent_version": "146.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 147,
+      "profile_id": "chrome_147",
+      "binary_version": "147.0.7727.117",
+      "user_agent_version": "147.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 148,
+      "profile_id": "chrome_148",
+      "binary_version": "148.0.7778.178",
+      "user_agent_version": "148.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 149,
+      "profile_id": "chrome_149",
+      "binary_version": "149.0.7827.155",
+      "user_agent_version": "149.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 150,
+      "profile_id": "chrome_150",
+      "binary_version": "150.0.7871.124",
+      "user_agent_version": "150.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 151,
+      "profile_id": "chrome_151",
+      "binary_version": "151.0.7922.138",
+      "user_agent_version": "151.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 152,
+      "profile_id": "chrome_152",
+      "binary_version": "152.0.7977.82",
+      "user_agent_version": "152.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 153,
+      "profile_id": "chrome_153",
+      "binary_version": "153.0.8010.52",
+      "user_agent_version": "153.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 154,
+      "profile_id": "chrome_154",
+      "binary_version": "154.0.8037.92",
+      "user_agent_version": "154.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 155,
+      "profile_id": "chrome_155",
+      "binary_version": "155.0.8059.84",
+      "user_agent_version": "155.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 156,
+      "profile_id": "chrome_156",
+      "binary_version": "156.0.8078.80",
+      "user_agent_version": "156.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 157,
+      "profile_id": "chrome_157",
+      "binary_version": "157.0.8103.78",
+      "user_agent_version": "157.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 158,
+      "profile_id": "chrome_158",
+      "binary_version": "158.0.8127.107",
+      "user_agent_version": "158.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    },
+    {
+      "major": 159,
+      "profile_id": "chrome_159",
+      "binary_version": "159.0.8154.59",
+      "user_agent_version": "159.0.0.0",
+      "header_count": 14,
+      "sec_ch_ua_brands": 2,
+      "h3_supported": true
+    }
+  ]
+}
