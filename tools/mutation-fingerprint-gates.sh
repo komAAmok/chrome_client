@@ -69,7 +69,7 @@ hits = [i for i, line in enumerate(lines)
         if 'max_sockets_per_group=0,' in line]
 assert len(hits) == 2, ("expected two constructor tails, found %d; update this "
                                   "mutation" % len(hits))
-lines[hits[-1]] = lines[hits[-1]].replace('platform="auto"', 'platform="windows"')
+lines[hits[-1]] = lines[hits[-1]].replace('platform=None', 'platform="windows"')
 p.write_text("\n".join(lines))
 PY
 check "session-parity: a shared option defaults differently" \

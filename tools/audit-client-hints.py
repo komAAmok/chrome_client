@@ -183,9 +183,10 @@ def check_runtime_agrees(verbose):
         verbose: Print the checked symbol count.
     """
     text = RUNTIME.read_text(encoding="utf-8")
-    if "from .client_hints import CAPTURED_HEADERS" not in text:
-        errors.append("browser_headers.py does not import CAPTURED_HEADERS; a second "
-                      "copy of the table would drift from the evidence")
+    if "from .client_hints import CAPTURED_HEADERS, LINUX_IDENTITIES" not in text:
+        errors.append("browser_headers.py does not import CAPTURED_HEADERS and "
+                      "LINUX_IDENTITIES; a second copy of either table would "
+                      "drift from the evidence")
     for symbol in ("def browser_headers(", "def header_order(", "def profile_major("):
         if symbol not in text:
             errors.append("browser_headers.py is missing %r" % symbol.strip())

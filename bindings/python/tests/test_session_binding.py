@@ -140,14 +140,14 @@ class BindingTests(unittest.TestCase):
         previous ``not in (None, False)`` test answered something else: it
         dropped every falsy value, so ``verify=False`` (whose default is
         ``True``, i.e. a real choice that forks the cache key) was missing from
-        the summary, while ``verify=True``/``cache=True``/``platform='auto'``
+        the summary, while ``verify=True``/``cache=True``/``platform='windows'``
         were listed for a caller who set none of them.
         """
         cases = (
             (EngineConfig(), ""),
             (EngineConfig(verify=False), "verify=False"),
             (EngineConfig(cache=False), "cache=False"),
-            (EngineConfig(verify=True, cache=True, platform="auto",
+            (EngineConfig(verify=True, cache=True, platform="windows",
                           dns_secure_mode=0), ""),
             (EngineConfig(max_sockets_per_group=0), ""),
             (EngineConfig(dns_secure_mode=3, max_sockets_per_group=4),

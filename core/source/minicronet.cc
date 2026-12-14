@@ -212,16 +212,18 @@ std::string HistoricalUserAgent(const minicronet::ProfileContext& profile,
     }
   }
   constexpr int kFirstProfileMajor = 86;
-  // Derived from the generated table, not restated: every profile in
-  // profiles/normalized_profiles.json emits exactly one header set, so the
-  // count IS the range. The literal that used to sit here still said 158 after
-  // the table had grown to 159, and nothing caught it: chrome_159 then fell
-  // through to this Chromium build's own version and sent Chrome/156.0.0.0
-  // where its capture says 159.0.0.0 (measured by
-  // tools/audit-profile-addition.py --levels 3, six connections).
-  constexpr int kLastProfileMajor =
-      kFirstProfileMajor +
-      static_cast<int>(std::size(minicronet::kBrowserHeaderSets)) - 1;
+  // Explicit, not derived. It used to be
+  //   kFirstProfileMajor + std::size(kBrowserHeaderSets) - 1
+  // which happens to be 159 today only because all 74 header sets are distinct
+  // -- each release's User-Agent version differs, so nothing is deduplicated.
+  // That is a property of the capture, not of the table's span: the day two
+  // releases share a header set the endpoint would silently shrink by one and
+  // the oldest or newest profile would fall back to this build's own version.
+  // The span itself is asserted where the table is built
+  // (tools/generate-profile-table.py requires normalized_profiles.json to be
+  // chrome_86..chrome_159 in order), so it is named here instead of recomputed
+  // from an unrelated array.
+  constexpr int kLastProfileMajor = 159;
   // User-Agent Reduction: from this major Chrome sends <major>.0.0.0.
   constexpr int kReducedUserAgentFirstMajor = 105;
   static_assert(std::size(kFullVersions) ==
@@ -230,6 +232,21 @@ std::string HistoricalUserAgent(const minicronet::ProfileContext& profile,
                 "one full version string per profile before the reduction");
   if (major < kFirstProfileMajor || major > kLastProfileMajor) {
     return std::string();
+  }
+  // A Linux build of the same release is a different client: for 86..104 its
+  // User-Agent version ends in .0 where the Windows build reports a patch
+  // number (86.0.4240.0 against 86.0.4240.198), and its platform group is the
+  // fixed x86_64 string the Linux capture ran on. Both come from that release's
+  // own Linux capture, and only apply when this engine presents Linux -- a
+  // Windows identity stays byte-identical to the Windows capture in
+  // profiles/chrome_<major>/h1/captures.json.
+  const minicronet::RuntimeProfileData* data = profile.data();
+  if (minicronet::EffectivePlatform(platform) == MN_PLATFORM_LINUX && data &&
+      data->linux_identity) {
+    return std::string("Mozilla/5.0 (") +
+           data->linux_identity->user_agent_group +
+           ") AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" +
+           data->linux_identity->user_agent_version + " Safari/537.36";
   }
   const std::string version =
       major < kReducedUserAgentFirstMajor

@@ -728,7 +728,7 @@ class BaseSession:
         dns_rotate: bool = False,
         hsts_bypass: Optional[str] = None,
         proxy_chain: Optional[str] = None,
-        platform: str = "auto",
+        platform: Optional[str] = None,
         max_sockets_per_group: int = 0,
         header_policy: Optional[str] = None,
         header_allow: Optional[Sequence[str]] = None,
@@ -2219,7 +2219,7 @@ class AsyncSession(BaseSession):
         dns_rotate: bool = False,
         hsts_bypass: Optional[str] = None,
         proxy_chain: Optional[str] = None,
-        platform: str = "auto",
+        platform: Optional[str] = None,
         max_sockets_per_group: int = 0,
         header_policy: Optional[str] = None,
         header_allow: Optional[Sequence[str]] = None,
@@ -2277,7 +2277,8 @@ class AsyncSession(BaseSession):
             hsts_bypass: Single-label hosts that skip HSTS.
             proxy_chain: Proxy chain rules.
             platform: UA/platform group: ``"windows"``, ``"macos"``,
-                ``"linux"`` or ``"auto"``.
+                ``"linux"`` or ``"auto"``; ``None`` means ``"windows"``, the
+                platform the captured header table came from.
             max_sockets_per_group: Per-origin TCP connection cap; 0 keeps
                 Chromium's own limit.
             max_clients: Maximum concurrently in-flight requests; ``None``

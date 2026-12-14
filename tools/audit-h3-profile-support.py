@@ -90,7 +90,11 @@ def main():
                 # here because the reader below counts bare true/false tokens
                 # positionally; a non-bool field missing from this set shifts the
                 # HTTP/3 flags by one and the audit fails on a good table.
-                'browser_header_set'}
+                'browser_header_set',
+                # A pointer to this release's Linux row. Same reason: it is the
+                # last field, so leaving it out makes every entry look one
+                # boolean short.
+                'linux_identity'}
     bool_fields = [name for name in names if name not in NON_BOOL]
     h3_index = bool_fields.index('h3_supported')
     datagram_index = bool_fields.index('advertise_h3_datagram')

@@ -10,15 +10,19 @@ This module closes it from the *evidence*: ``client_hints.CAPTURED_HEADERS`` is
 generated from the six h1 captures each profile already carries, and this file
 turns one entry into the ordered header list a request should carry.
 
-Two deliberate deviations from the captures, both of which the evidence cannot
-settle on its own:
+Two deliberate choices, both of which the evidence cannot settle on its own:
 
-* **The platform follows the host, not the capture.**  The captures came from a
-  Windows desktop; a client must not claim a platform the socket is not on.  The
-  Core already derives ``User-Agent`` from ``BUILDFLAG(IS_WIN/IS_MAC)`` and
-  ``ARCH_CPU_*`` (``core/source/minicronet.cc``), so ``sec-ch-ua-platform`` is
-  rewritten to match what the Core will actually send.  A ``"Windows"`` hint next
-  to an ``X11; Linux`` User-Agent is a louder contradiction than a missing hint.
+* **Windows is the default platform.**  The captures came from a Windows
+  desktop, so a caller that names no platform gets them without a single
+  substitution: that is the only choice which reproduces the evidence exactly.
+  Naming another platform is an explicit claim, and then every field that
+  describes the platform is rewritten to match it -- the ``User-Agent`` group
+  and version, ``sec-ch-ua``, ``sec-ch-ua-platform`` and ``Accept-Language``.
+  On Linux those four come from ``LINUX_IDENTITIES``, the same release's headful
+  Linux capture; every other header is shared.  The Windows and macOS strings,
+  and the platform ``"auto"`` resolves to, are read out of the Core rather than
+  guessed from ``sys.platform``, so the facade and the Core cannot disagree
+  about which platform a connection is claiming.
 * **``Sec-Fetch-*`` describe a top-level navigation.**  Every capture is a
   navigation, because that is what a browser does when a person opens a URL, and
   ``session.get(url)`` is the same act.  A subresource fetch wants
@@ -38,7 +42,9 @@ every non-impersonating caller look like Chrome.
 """
 
 
-from .client_hints import CAPTURED_HEADERS
+import re
+
+from .client_hints import CAPTURED_HEADERS, LINUX_IDENTITIES
 from .exceptions import UnsupportedFeature
 
 #: Header names no capture can contain, with the position they must occupy.
@@ -81,6 +87,12 @@ SEEDED_HEADERS = (
     ("Pragma", "no-cache"),
     ("Cache-Control", "no-cache"),
 )
+
+#: The ``Chrome/<version>`` token inside a captured User-Agent.  Only the Linux
+#: overlay rewrites it, and only that substring: the captured string is the
+#: source of the rest of the UA, including the ``AppleWebKit`` and ``Safari``
+#: tokens, which are identical in both builds.
+_CHROME_VERSION = re.compile(r"Chrome/[\d.]+")
 
 
 
@@ -146,6 +158,38 @@ def _sec_ch_ua_platform(platform="auto"):
     return _platform_identity(platform)[1]
 
 
+#: The Core's ``sec-ch-ua-platform`` spelling, mapped to the names this facade
+#: uses for the same three platforms.
+_HINT_TO_PLATFORM = {"Windows": "windows", "macOS": "macos", "Linux": "linux"}
+
+
+def _effective_platform(platform=None):
+    """Returns ``"windows"``, ``"macos"`` or ``"linux"`` for *platform*.
+
+    ``None`` means Windows, not the host: the captures are a Windows desktop, so
+    that is the only value which reproduces them without rewriting a field.
+    ``"auto"`` still means the host, and it is answered by the Core's own hint
+    rather than by ``sys.platform`` -- the Core decides from the flags it was
+    built with, and a 32-bit Core on a 64-bit machine must not be described by
+    Python's view of the host.
+
+    Args:
+        platform: ``None``, ``"auto"``, ``"windows"``, ``"macos"`` or ``"linux"``.
+
+    Returns:
+        The platform the header set has to claim.
+
+    Raises:
+        UnsupportedFeature: ``"auto"`` was asked for and the loaded Core cannot
+            answer, which means it predates ABI v14.
+    """
+    if platform is None:
+        return "windows"
+    if platform != "auto":
+        return platform
+    return _HINT_TO_PLATFORM[_sec_ch_ua_platform("auto").strip('"')]
+
+
 def profile_major(profile):
     """Parses the major version out of a canonical profile name.
 
@@ -163,6 +207,35 @@ def profile_major(profile):
         return None
     major = int(digits)
     return major if major in CAPTURED_HEADERS else None
+
+
+def default_accept_language(profile, platform=None):
+    """Returns the ``Accept-Language`` the profile's build of *platform* sends.
+
+    Both builds ship a different UI locale, so a session that takes its default
+    language from here keeps the engine field and the header set saying the same
+    thing. Asking per platform is what makes that true; the Windows value is
+    also what the capture carries, and Linux ships ``en-US,en;q=0.9`` for every
+    release.
+
+    Args:
+        profile: A ``chrome_<major>`` name, or ``None``.
+        platform: The engine's platform identity; ``None`` is Windows.
+
+    Returns:
+        The header value, or ``None`` when *profile* is not a pinned profile.
+    """
+    major = profile_major(profile)
+    if major is None:
+        return None
+    if _effective_platform(platform) == "linux":
+        # LINUX_IDENTITIES entry layout: (group, version, sec_ch_ua, language,
+        # send_http2_enable_push_setting).
+        return LINUX_IDENTITIES[major][3]
+    for name, value in CAPTURED_HEADERS[major]:
+        if name == "Accept-Language":
+            return value
+    return None
 
 
 #: Memoised results for the two pure functions below.
@@ -183,17 +256,17 @@ _FULL_HEADER_ORDER_CACHE = {}
 _CACHE_LIMIT = 256
 
 
-def browser_headers(profile, accept_language=None, platform="auto"):
+def browser_headers(profile, accept_language=None, platform=None):
     """Returns the ordered headers Chrome of *profile* would send.
 
     Args:
         profile: A ``chrome_<major>`` name, or ``None`` for no browser headers.
-        accept_language: Overrides the captured ``Accept-Language``.  The Core
-            sends its own value from the engine field, so passing the same string
-            here keeps the two from disagreeing.
-        platform: The engine's platform identity. The User-Agent group and
-            ``sec-ch-ua-platform`` are derived from it, so they agree with what
-            the Core writes for the same field.
+        accept_language: Overrides the profile's own ``Accept-Language``.  The
+            Core sends its own value from the engine field, so passing the same
+            string here keeps the two from disagreeing.
+        platform: The engine's platform identity.  ``None`` is Windows -- the
+            captured values verbatim -- and ``"linux"`` overlays that release's
+            Linux identity.  ``"auto"`` asks the Core for the host platform.
 
     Returns:
         A list of ``(name, value)`` pairs in capture order, or an empty list when
@@ -202,6 +275,7 @@ def browser_headers(profile, accept_language=None, platform="auto"):
     major = profile_major(profile)
     if major is None:
         return []
+    platform = _effective_platform(platform)
     key = (major, accept_language, platform)
     cached = _BROWSER_HEADERS_CACHE.get(key)
     if cached is None:
@@ -220,12 +294,14 @@ def _build_browser_headers(major, accept_language, platform):
 
     Args:
         major: The profile major, already known to be a captured one.
-        accept_language: Overrides the captured Accept-Language.
-        platform: The engine's platform identity.
+        accept_language: Overrides the profile's own Accept-Language.
+        platform: An already resolved platform name, not ``None`` or ``"auto"``.
 
     Returns:
         A tuple of (name, value) pairs in capture order.
     """
+    if platform == "linux":
+        return _linux_browser_headers(major, accept_language)
     token = _platform_token(platform)
     platform_hint = _sec_ch_ua_platform(platform)
     pairs = []
@@ -240,6 +316,50 @@ def _build_browser_headers(major, accept_language, platform):
             value = platform_hint
         elif name == "Accept-Language" and accept_language:
             value = accept_language
+        pairs.append((name, value))
+    return tuple(pairs)
+
+
+def _linux_browser_headers(major, accept_language):
+    """Builds the pair list for the Linux build of *major*.
+
+    The Linux build of a release is not the Windows build with one string
+    swapped: the User-Agent carries a different version (86..104 replace the
+    patch number with ``.0``, so ``86.0.4240.0`` against ``86.0.4240.198``) and
+    ``sec-ch-ua`` lists two brands instead of three. Both values are taken
+    from the release's own Linux capture, and the ``sec-ch-ua`` one cannot be
+    computed by deleting the ``Google Chrome`` brand -- the brand order and the
+    GREASE position differ per release, so the stored string is the only correct
+    answer.
+
+    The HTTP/2 ``SETTINGS_ENABLE_PUSH`` flag from the same table is applied in
+    the Core (``core/source/engine.cc``): the SETTINGS frame is sent before the
+    first request, so a header-level fix could not reach it.
+
+    Args:
+        major: The profile major, already known to be a captured one.
+        accept_language: Overrides the profile's own Accept-Language.
+
+    Returns:
+        A tuple of (name, value) pairs in capture order.
+    """
+    # LINUX_IDENTITIES entry layout: (group, version, sec_ch_ua, language,
+    # send_http2_enable_push_setting).
+    group, version, sec_ch_ua, language, _send_push = LINUX_IDENTITIES[major]
+    platform_hint = _sec_ch_ua_platform("linux")
+    pairs = []
+    for name, value in CAPTURED_HEADERS[major]:
+        if name == "User-Agent":
+            head, _, rest = value.partition("(")
+            _group, _, tail = rest.partition(")")
+            tail = _CHROME_VERSION.sub("Chrome/" + version, tail, count=1)
+            value = "%s(%s)%s" % (head, group, tail)
+        elif name == "sec-ch-ua" and sec_ch_ua is not None:
+            value = sec_ch_ua
+        elif name == "sec-ch-ua-platform":
+            value = platform_hint
+        elif name == "Accept-Language":
+            value = accept_language or language
         pairs.append((name, value))
     return tuple(pairs)
 

@@ -19,32 +19,44 @@
 
 namespace minicronet {
 
+// What this build actually runs on. Defined once: EffectivePlatform, the
+// User-Agent group and the client hint all resolve MN_PLATFORM_AUTO through it,
+// so an AUTO engine cannot put a Linux token in the User-Agent and a Windows
+// hint in sec-ch-ua-platform.
+inline constexpr mn_platform_t kHostPlatform =
+#if BUILDFLAG(IS_WIN)
+    MN_PLATFORM_WINDOWS;
+#elif BUILDFLAG(IS_MAC)
+    MN_PLATFORM_MACOS;
+#else
+    MN_PLATFORM_LINUX;
+#endif
+
+// The platform this engine presents, with MN_PLATFORM_AUTO resolved.
+//
+// AUTO still means "whatever this build is", but the Python facade no longer
+// sends it: the frozen per-release header table is a Windows capture, and an
+// AUTO engine on a Linux host would combine a Linux User-Agent group with the
+// Windows release strings stored next to it -- a pair no real browser sends.
+// The facade therefore passes Windows unless the caller named a platform, and
+// AUTO stays available for embedders that do want the host.
+inline mn_platform_t EffectivePlatform(mn_platform_t platform) {
+  return platform == MN_PLATFORM_AUTO ? kHostPlatform : platform;
+}
+
 // The User-Agent parenthesised group, without the parentheses.
 inline const char *PlatformToken(mn_platform_t platform) {
-  switch (platform) {
-  case MN_PLATFORM_WINDOWS:
+  const mn_platform_t resolved = EffectivePlatform(platform);
+  if (resolved == MN_PLATFORM_WINDOWS) {
     return "Windows NT 10.0; Win64; x64";
-  case MN_PLATFORM_MACOS:
-    return "Macintosh; Intel Mac OS X 10_15_7";
-  case MN_PLATFORM_LINUX:
-    // Which Linux token is decided by the architecture this Core was built for,
-    // exactly as a real Chrome build decides it. The override selects the
-    // family, not a fabricated machine type.
-#if defined(ARCH_CPU_ARM64)
-    return "X11; Linux aarch64";
-#elif defined(ARCH_CPU_X86)
-    return "X11; Linux i686";
-#else
-    return "X11; Linux x86_64";
-#endif
-  case MN_PLATFORM_AUTO:
-    break;
   }
-#if BUILDFLAG(IS_WIN)
-  return "Windows NT 10.0; Win64; x64";
-#elif BUILDFLAG(IS_MAC)
-  return "Macintosh; Intel Mac OS X 10_15_7";
-#elif defined(ARCH_CPU_ARM64)
+  if (resolved == MN_PLATFORM_MACOS) {
+    return "Macintosh; Intel Mac OS X 10_15_7";
+  }
+  // Linux: which token is decided by the architecture this Core was built for,
+  // exactly as a real Chrome build decides it. The override selects the family,
+  // not a fabricated machine type.
+#if defined(ARCH_CPU_ARM64)
   return "X11; Linux aarch64";
 #elif defined(ARCH_CPU_X86)
   return "X11; Linux i686";
@@ -55,23 +67,14 @@ inline const char *PlatformToken(mn_platform_t platform) {
 
 // The sec-ch-ua-platform value, quotes included, e.g. "Linux".
 inline const char *PlatformHint(mn_platform_t platform) {
-  switch (platform) {
-  case MN_PLATFORM_WINDOWS:
+  const mn_platform_t resolved = EffectivePlatform(platform);
+  if (resolved == MN_PLATFORM_WINDOWS) {
     return "\"Windows\"";
-  case MN_PLATFORM_MACOS:
-    return "\"macOS\"";
-  case MN_PLATFORM_LINUX:
-    return "\"Linux\"";
-  case MN_PLATFORM_AUTO:
-    break;
   }
-#if BUILDFLAG(IS_WIN)
-  return "\"Windows\"";
-#elif BUILDFLAG(IS_MAC)
-  return "\"macOS\"";
-#else
+  if (resolved == MN_PLATFORM_MACOS) {
+    return "\"macOS\"";
+  }
   return "\"Linux\"";
-#endif
 }
 
 }  // namespace minicronet

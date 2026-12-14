@@ -1,14 +1,16 @@
 """
 Per-profile request headers, generated from the captured evidence.
 
-Do not edit by hand: run tools/generate-client-hints.py.  Each entry is the
-exact ordered header list that release sent, minus Host and Connection
-(transport level, never extra headers).
+Do not edit by hand: run tools/generate-client-hints.py.
 
-User-Agent and sec-ch-ua-platform are stored as captured -- a Windows
-desktop -- and rewritten at runtime to the host platform.  A client may not
-claim a platform the socket is not on, which is the same rule
-core/source/minicronet.cc applies to the User-Agent it derives.
+CAPTURED_HEADERS holds the exact ordered header list each release sent, minus
+Host and Connection (transport level, never extra headers).  It was captured
+on a Windows desktop, which is also the default platform: a caller that names
+no platform gets these values byte for byte.
+
+LINUX_IDENTITIES holds the six values the same release sends when it is built
+for Linux.  browser_headers() overlays them for platform='linux'; every other
+field is shared between the two builds.
 """
 
 #: Ordered header list per pinned profile, as captured.
@@ -1034,4 +1036,90 @@ CAPTURED_HEADERS = {
         ('Accept-Encoding', 'gzip, deflate, br, zstd'),
         ('Accept-Language', 'zh-CN,zh;q=0.9'),
     ),
+}
+
+#: Field order of each LINUX_IDENTITIES entry:
+#:   (user_agent_group, user_agent_version, sec_ch_ua,
+#:    accept_language, send_http2_enable_push_setting)
+#:
+#: sec_ch_ua is None before 90: neither build sends the header.
+#: send_http2_enable_push_setting is the one HTTP/2 framing difference
+#: between the platforms: the Windows build of 106 sends
+#: SETTINGS_ENABLE_PUSH, the Linux build of 106 does not, and 107+ send
+#: it on both.
+LINUX_IDENTITIES = {
+    86: ('X11; Linux x86_64', '86.0.4240.0', None, 'en-US,en;q=0.9', False),
+    87: ('X11; Linux x86_64', '87.0.4280.0', None, 'en-US,en;q=0.9', False),
+    88: ('X11; Linux x86_64', '88.0.4324.0', None, 'en-US,en;q=0.9', False),
+    89: ('X11; Linux x86_64', '89.0.4389.0', None, 'en-US,en;q=0.9', False),
+    90: ('X11; Linux x86_64', '90.0.4430.0', '" Not A;Brand";v="99", "Chromium";v="90"', 'en-US,en;q=0.9', False),
+    91: ('X11; Linux x86_64', '91.0.4472.0', '"Chromium";v="91", " Not;A Brand";v="99"', 'en-US,en;q=0.9', False),
+    92: ('X11; Linux x86_64', '92.0.4515.0', '" Not A;Brand";v="99", "Chromium";v="92"', 'en-US,en;q=0.9', False),
+    93: ('X11; Linux x86_64', '93.0.4577.0', '"Chromium";v="93", " Not;A Brand";v="99"', 'en-US,en;q=0.9', False),
+    94: ('X11; Linux x86_64', '94.0.4606.0', '";Not A Brand";v="99", "Chromium";v="94"', 'en-US,en;q=0.9', False),
+    95: ('X11; Linux x86_64', '95.0.4638.0', '"Chromium";v="95", ";Not A Brand";v="99"', 'en-US,en;q=0.9', False),
+    96: ('X11; Linux x86_64', '96.0.4664.0', '" Not A;Brand";v="99", "Chromium";v="96"', 'en-US,en;q=0.9', False),
+    97: ('X11; Linux x86_64', '97.0.4692.0', '"Chromium";v="97", " Not;A Brand";v="99"', 'en-US,en;q=0.9', False),
+    98: ('X11; Linux x86_64', '98.0.4758.0', '" Not A;Brand";v="99", "Chromium";v="98"', 'en-US,en;q=0.9', False),
+    99: ('X11; Linux x86_64', '99.0.4844.0', '" Not A;Brand";v="99", "Chromium";v="99"', 'en-US,en;q=0.9', False),
+    100: ('X11; Linux x86_64', '100.0.4896.0', '" Not A;Brand";v="99", "Chromium";v="100"', 'en-US,en;q=0.9', False),
+    101: ('X11; Linux x86_64', '101.0.4951.0', '" Not A;Brand";v="99", "Chromium";v="101"', 'en-US,en;q=0.9', False),
+    102: ('X11; Linux x86_64', '102.0.5005.0', '" Not A;Brand";v="99", "Chromium";v="102"', 'en-US,en;q=0.9', False),
+    103: ('X11; Linux x86_64', '103.0.5060.0', '"Chromium";v="103", ".Not/A)Brand";v="99"', 'en-US,en;q=0.9', False),
+    104: ('X11; Linux x86_64', '104.0.5112.0', '"/Not)A;Brand";v="24", "Chromium";v="104"', 'en-US,en;q=0.9', False),
+    105: ('X11; Linux x86_64', '105.0.0.0', '"Chromium";v="105", "Not)A;Brand";v="8"', 'en-US,en;q=0.9', False),
+    106: ('X11; Linux x86_64', '106.0.0.0', '"Not;A=Brand";v="99", "Chromium";v="106"', 'en-US,en;q=0.9', False),
+    107: ('X11; Linux x86_64', '107.0.0.0', '"Chromium";v="107", "Not=A?Brand";v="24"', 'en-US,en;q=0.9', True),
+    108: ('X11; Linux x86_64', '108.0.0.0', '"Not?A_Brand";v="8", "Chromium";v="108"', 'en-US,en;q=0.9', True),
+    109: ('X11; Linux x86_64', '109.0.0.0', '"Chromium";v="109", "Not_A Brand";v="99"', 'en-US,en;q=0.9', True),
+    110: ('X11; Linux x86_64', '110.0.0.0', '"Not A(Brand";v="24", "Chromium";v="110"', 'en-US,en;q=0.9', True),
+    111: ('X11; Linux x86_64', '111.0.0.0', '"Chromium";v="111", "Not(A:Brand";v="8"', 'en-US,en;q=0.9', True),
+    112: ('X11; Linux x86_64', '112.0.0.0', '"Not:A-Brand";v="99", "Chromium";v="112"', 'en-US,en;q=0.9', True),
+    113: ('X11; Linux x86_64', '113.0.0.0', '"Chromium";v="113", "Not-A.Brand";v="24"', 'en-US,en;q=0.9', True),
+    114: ('X11; Linux x86_64', '114.0.0.0', '"Not.A/Brand";v="8", "Chromium";v="114"', 'en-US,en;q=0.9', True),
+    115: ('X11; Linux x86_64', '115.0.0.0', '"Chromium";v="115", "Not/A)Brand";v="99"', 'en-US,en;q=0.9', True),
+    116: ('X11; Linux x86_64', '116.0.0.0', '"Not)A;Brand";v="24", "Chromium";v="116"', 'en-US,en;q=0.9', True),
+    117: ('X11; Linux x86_64', '117.0.0.0', '"Chromium";v="117", "Not;A=Brand";v="8"', 'en-US,en;q=0.9', True),
+    118: ('X11; Linux x86_64', '118.0.0.0', '"Not=A?Brand";v="99", "Chromium";v="118"', 'en-US,en;q=0.9', True),
+    119: ('X11; Linux x86_64', '119.0.0.0', '"Chromium";v="119", "Not?A_Brand";v="24"', 'en-US,en;q=0.9', True),
+    120: ('X11; Linux x86_64', '120.0.0.0', '"Not_A Brand";v="8", "Chromium";v="120"', 'en-US,en;q=0.9', True),
+    121: ('X11; Linux x86_64', '121.0.0.0', '"Chromium";v="121", "Not A(Brand";v="99"', 'en-US,en;q=0.9', True),
+    122: ('X11; Linux x86_64', '122.0.0.0', '"Not(A:Brand";v="24", "Chromium";v="122"', 'en-US,en;q=0.9', True),
+    123: ('X11; Linux x86_64', '123.0.0.0', '"Chromium";v="123", "Not:A-Brand";v="8"', 'en-US,en;q=0.9', True),
+    124: ('X11; Linux x86_64', '124.0.0.0', '"Not-A.Brand";v="99", "Chromium";v="124"', 'en-US,en;q=0.9', True),
+    125: ('X11; Linux x86_64', '125.0.0.0', '"Chromium";v="125", "Not.A/Brand";v="24"', 'en-US,en;q=0.9', True),
+    126: ('X11; Linux x86_64', '126.0.0.0', '"Not/A)Brand";v="8", "Chromium";v="126"', 'en-US,en;q=0.9', True),
+    127: ('X11; Linux x86_64', '127.0.0.0', '"Chromium";v="127", "Not)A;Brand";v="99"', 'en-US,en;q=0.9', True),
+    128: ('X11; Linux x86_64', '128.0.0.0', '"Not;A=Brand";v="24", "Chromium";v="128"', 'en-US,en;q=0.9', True),
+    129: ('X11; Linux x86_64', '129.0.0.0', '"Chromium";v="129", "Not=A?Brand";v="8"', 'en-US,en;q=0.9', True),
+    130: ('X11; Linux x86_64', '130.0.0.0', '"Not?A_Brand";v="99", "Chromium";v="130"', 'en-US,en;q=0.9', True),
+    131: ('X11; Linux x86_64', '131.0.0.0', '"Chromium";v="131", "Not_A Brand";v="24"', 'en-US,en;q=0.9', True),
+    132: ('X11; Linux x86_64', '132.0.0.0', '"Not A(Brand";v="8", "Chromium";v="132"', 'en-US,en;q=0.9', True),
+    133: ('X11; Linux x86_64', '133.0.0.0', '"Chromium";v="133", "Not(A:Brand";v="99"', 'en-US,en;q=0.9', True),
+    134: ('X11; Linux x86_64', '134.0.0.0', '"Not:A-Brand";v="24", "Chromium";v="134"', 'en-US,en;q=0.9', True),
+    135: ('X11; Linux x86_64', '135.0.0.0', '"Chromium";v="135", "Not-A.Brand";v="8"', 'en-US,en;q=0.9', True),
+    136: ('X11; Linux x86_64', '136.0.0.0', '"Not.A/Brand";v="99", "Chromium";v="136"', 'en-US,en;q=0.9', True),
+    137: ('X11; Linux x86_64', '137.0.0.0', '"Chromium";v="137", "Not/A)Brand";v="24"', 'en-US,en;q=0.9', True),
+    138: ('X11; Linux x86_64', '138.0.0.0', '"Not)A;Brand";v="8", "Chromium";v="138"', 'en-US,en;q=0.9', True),
+    139: ('X11; Linux x86_64', '139.0.0.0', '"Chromium";v="139", "Not;A=Brand";v="99"', 'en-US,en;q=0.9', True),
+    140: ('X11; Linux x86_64', '140.0.0.0', '"Not=A?Brand";v="24", "Chromium";v="140"', 'en-US,en;q=0.9', True),
+    141: ('X11; Linux x86_64', '141.0.0.0', '"Chromium";v="141", "Not?A_Brand";v="8"', 'en-US,en;q=0.9', True),
+    142: ('X11; Linux x86_64', '142.0.0.0', '"Not_A Brand";v="99", "Chromium";v="142"', 'en-US,en;q=0.9', True),
+    143: ('X11; Linux x86_64', '143.0.0.0', '"Chromium";v="143", "Not A(Brand";v="24"', 'en-US,en;q=0.9', True),
+    144: ('X11; Linux x86_64', '144.0.0.0', '"Not(A:Brand";v="8", "Chromium";v="144"', 'en-US,en;q=0.9', True),
+    145: ('X11; Linux x86_64', '145.0.0.0', '"Chromium";v="145", "Not:A-Brand";v="99"', 'en-US,en;q=0.9', True),
+    146: ('X11; Linux x86_64', '146.0.0.0', '"Not-A.Brand";v="24", "Chromium";v="146"', 'en-US,en;q=0.9', True),
+    147: ('X11; Linux x86_64', '147.0.0.0', '"Chromium";v="147", "Not.A/Brand";v="8"', 'en-US,en;q=0.9', True),
+    148: ('X11; Linux x86_64', '148.0.0.0', '"Not/A)Brand";v="99", "Chromium";v="148"', 'en-US,en;q=0.9', True),
+    149: ('X11; Linux x86_64', '149.0.0.0', '"Chromium";v="149", "Not)A;Brand";v="24"', 'en-US,en;q=0.9', True),
+    150: ('X11; Linux x86_64', '150.0.0.0', '"Not;A=Brand";v="8", "Chromium";v="150"', 'en-US,en;q=0.9', True),
+    151: ('X11; Linux x86_64', '151.0.0.0', '"Chromium";v="151", "Not=A?Brand";v="99"', 'en-US,en;q=0.9', True),
+    152: ('X11; Linux x86_64', '152.0.0.0', '"Not?A_Brand";v="24", "Chromium";v="152"', 'en-US,en;q=0.9', True),
+    153: ('X11; Linux x86_64', '153.0.0.0', '"Chromium";v="153", "Not_A Brand";v="8"', 'en-US,en;q=0.9', True),
+    154: ('X11; Linux x86_64', '154.0.0.0', '"Not A(Brand";v="99", "Chromium";v="154"', 'en-US,en;q=0.9', True),
+    155: ('X11; Linux x86_64', '155.0.0.0', '"Chromium";v="155", "Not(A:Brand";v="24"', 'en-US,en;q=0.9', True),
+    156: ('X11; Linux x86_64', '156.0.0.0', '"Not:A-Brand";v="8", "Chromium";v="156"', 'en-US,en;q=0.9', True),
+    157: ('X11; Linux x86_64', '157.0.0.0', '"Chromium";v="157", "Not-A.Brand";v="99"', 'en-US,en;q=0.9', True),
+    158: ('X11; Linux x86_64', '158.0.0.0', '"Not.A/Brand";v="24", "Chromium";v="158"', 'en-US,en;q=0.9', True),
+    159: ('X11; Linux x86_64', '159.0.0.0', '"Chromium";v="159", "Not/A)Brand";v="8"', 'en-US,en;q=0.9', True),
 }

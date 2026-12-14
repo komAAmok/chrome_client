@@ -33,6 +33,7 @@ import sys
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 PROFILES = REPO / "profiles"
+LINUX_IDENTITY = PROFILES / "linux" / "identity.json"
 TARGET = (REPO / "bindings" / "python" / "chrome_client" / "_python_impl"
           / "client_hints.py")
 
@@ -47,14 +48,16 @@ TRANSPORT_HEADERS = ("Host", "Connection")
 GENERATED_DOCSTRING = (
     "Per-profile request headers, generated from the captured evidence.",
     "",
-    "Do not edit by hand: run tools/generate-client-hints.py.  Each entry is the",
-    "exact ordered header list that release sent, minus Host and Connection",
-    "(transport level, never extra headers).",
+    "Do not edit by hand: run tools/generate-client-hints.py.",
     "",
-    "User-Agent and sec-ch-ua-platform are stored as captured -- a Windows",
-    "desktop -- and rewritten at runtime to the host platform.  A client may not",
-    "claim a platform the socket is not on, which is the same rule",
-    "core/source/minicronet.cc applies to the User-Agent it derives.",
+    "CAPTURED_HEADERS holds the exact ordered header list each release sent, minus",
+    "Host and Connection (transport level, never extra headers).  It was captured",
+    "on a Windows desktop, which is also the default platform: a caller that names",
+    "no platform gets these values byte for byte.",
+    "",
+    "LINUX_IDENTITIES holds the six values the same release sends when it is built",
+    "for Linux.  browser_headers() overlays them for platform='linux'; every other",
+    "field is shared between the two builds.",
 )
 
 
@@ -123,6 +126,38 @@ def majors():
     return sorted(found)
 
 
+def linux_identities():
+    """Returns the Linux identity rows keyed by major.
+
+    These come from profiles/linux/identity.json, built by
+    tools/import-linux-platform-identity.py out of the headful Linux captures.
+    The same six values are also compiled into the Core by
+    tools/generate-profile-table.py; this copy exists because the facade has to
+    answer the same question for a request that never reaches the Core's header
+    table (a caller assembling headers itself), and both are generated from one
+    capture so they cannot drift.
+
+    Returns:
+        A dict of major -> identity row.
+
+    Raises:
+        SystemExit: The table is missing, or covers fewer profiles than the
+            header table does.
+    """
+    if not LINUX_IDENTITY.is_file():
+        raise SystemExit(
+            "missing Linux identity table: %s\n"
+            "run: python3 tools/import-linux-platform-identity.py" % LINUX_IDENTITY)
+    rows = json.loads(LINUX_IDENTITY.read_text(encoding="utf-8"))["profiles"]
+    result = {row["major"]: row for row in rows}
+    missing = [major for major in majors() if major not in result]
+    if missing:
+        raise SystemExit(
+            "Linux identity table has no row for chrome_%d; %d of %d profiles "
+            "are covered" % (missing[0], len(result), len(majors())))
+    return result
+
+
 def render():
     """Returns the full text of the generated module.
 
@@ -140,6 +175,29 @@ def render():
         for name, value in frozen_headers(major):
             out.append("        (%r, %r)," % (name, value))
         out.append("    ),")
+    out.append("}")
+    out.append("")
+    out.append("#: Field order of each LINUX_IDENTITIES entry:")
+    out.append("#:   (user_agent_group, user_agent_version, sec_ch_ua,")
+    out.append("#:    accept_language, send_http2_enable_push_setting)")
+    out.append("#:")
+    out.append("#: sec_ch_ua is None before 90: neither build sends the header.")
+    out.append("#: send_http2_enable_push_setting is the one HTTP/2 framing difference")
+    out.append("#: between the platforms: the Windows build of 106 sends")
+    out.append("#: SETTINGS_ENABLE_PUSH, the Linux build of 106 does not, and 107+ send")
+    out.append("#: it on both.")
+    out.append("LINUX_IDENTITIES = {")
+    identity = linux_identities()
+    for major in majors():
+        row = identity[major]
+        out.append("    %d: (%r, %r, %r, %r, %r)," % (
+            major,
+            row["user_agent_group"],
+            row["user_agent_version"],
+            row["sec_ch_ua"],
+            row["accept_language"],
+            row["linux_send_http2_enable_push_setting"],
+        ))
     out.append("}")
     out.append("")
     return "\n".join(out)

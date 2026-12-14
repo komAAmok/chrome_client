@@ -81,6 +81,10 @@ public:
   const std::string& proxy_username() const { return proxy_username_; }
   const std::string& proxy_password() const { return proxy_password_; }
   mn_protocol_mode_t protocol_mode() const { return protocol_mode_; }
+  // The platform this engine presents, MN_PLATFORM_AUTO resolved to the host.
+  // The User-Agent group, sec-ch-ua-platform, the Linux request-header overlay
+  // and the HTTP/2 SETTINGS frame all read this one value.
+  mn_platform_t platform() const;
   // sec-ch-ua-platform for this engine, derived from the same mn_platform_t as
   // the User-Agent group so the two cannot disagree.
   const char *platform_hint() const;

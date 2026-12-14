@@ -724,8 +724,16 @@ void Engine::InitializeOnNetworkThread() {
     session_params.enable_early_data = session_params.enable_tls13_early_data;
     session_params.enable_alps_for_http2 = HasNetworkFeature(
         feature_flags, NetworkFeature::kAlpsForHttp2);
+    // SETTINGS_ENABLE_PUSH is the one HTTP/2 frame-level difference between the
+    // platforms: the Windows build of 106 sends it, the Linux build of the same
+    // release does not, and every release from 107 on sends it on both. It is
+    // part of the session, not of a request, so it cannot be corrected by
+    // rewriting headers later: the frame goes out before the first request.
+    const LinuxIdentity *linux_identity = LinuxIdentityFor(
+        *profile, platform() == MN_PLATFORM_LINUX);
     session_params.send_http2_enable_push_setting =
-        profile->send_http2_enable_push_setting;
+        linux_identity ? linux_identity->send_http2_enable_push_setting
+                       : profile->send_http2_enable_push_setting;
     session_params.randomize_socket_pool_limit =
         profile->randomize_socket_pool_limit;
     session_params.randomize_proxy_socket_pool_limit =
@@ -1490,6 +1498,13 @@ mn_result_t Engine::ClearClientCertificateOnNetworkThread(
   }
   ssl->ClearClientCertificate(net::HostPortPair(host, port));
   return MN_OK;
+}
+
+mn_platform_t Engine::platform() const {
+  // AUTO is resolved in one place (platform_identity.h); this accessor exists so
+  // the request path and the session setup compare an already-resolved value
+  // instead of each deciding what AUTO means.
+  return EffectivePlatform(options_.platform);
 }
 
 const char *Engine::platform_hint() const {

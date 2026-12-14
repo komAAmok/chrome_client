@@ -32,7 +32,7 @@ except ImportError:  # Python 3.6
 
 from . import multipart as _multipart
 from ._native import native as _native
-from .browser_headers import (browser_headers,
+from .browser_headers import (browser_headers, default_accept_language,
                               full_header_order as browser_header_order)
 from .header_plan import build_plan as build_header_plan, infer_context
 from .auth import build_auth
@@ -1403,19 +1403,26 @@ def normalize_platform(value):
     """Validates the platform identity the engine presents.
 
     The User-Agent group, ``sec-ch-ua-platform`` and ``sec-ch-ua-mobile`` are
-    three statements of one fact, so all three derive from this value. AUTO
-    follows the host the Core runs on.
+    three statements of one fact, so all three derive from this value.
+
+    Unset is Windows, not AUTO.  The per-release header table is a Windows
+    capture, so Windows is the only value that reproduces it without rewriting a
+    field; an AUTO engine on a Linux host would pair a Linux User-Agent group
+    with the Windows-versioned release strings stored beside it, which is a
+    combination no real browser sends.  ``"auto"`` remains available for a
+    caller that really does want the platform the Core runs on.
 
     Args:
-        value: ``"auto"``, ``"windows"``, ``"macos"`` or ``"linux"``.
+        value: ``None`` (Windows), ``"auto"``, ``"windows"``, ``"macos"`` or
+            ``"linux"``.
 
     Returns:
-        The lower-cased name, or ``"auto"`` when unset.
+        The lower-cased name; ``"windows"`` when unset.
 
     Raises:
         UnsupportedFeature: The name is not one of the four.
     """
-    name = "auto" if value is None else str(value).strip().lower()
+    name = "windows" if value is None else str(value).strip().lower()
     if name not in ("auto", "windows", "macos", "linux"):
         raise UnsupportedFeature(
             "platform must be auto, windows, macos or linux, not %r" % (value,))
@@ -2852,7 +2859,7 @@ class BaseSession(object):
                  response_class=None, host_mapping=None, dns_nameservers=None,
                  doh_template=None, dns_secure_mode=None,
                  dns_rotate=False, hsts_bypass=None,
-                 proxy_chain=None, platform="auto", max_sockets_per_group=0,
+                 proxy_chain=None, platform=None, max_sockets_per_group=0,
                  header_policy=None, header_allow=None, cache_max_bytes=None):
         """Configures defaults shared by requests made through this session.
 
@@ -2988,13 +2995,12 @@ class BaseSession(object):
         # fallback is only for the profile path; default_headers=False means
         # the caller asked for the bare transport and gets no profile value.
         if self.accept_language is None and self.impersonate and self.default_headers:
-            from .client_hints import CAPTURED_HEADERS
-            major = self.impersonate.split("_", 1)[-1]
-            if major.isdigit():
-                for name, value in CAPTURED_HEADERS.get(int(major), ()):
-                    if name.lower() == "accept-language":
-                        self.accept_language = value
-                        break
+            # Per platform, not per profile alone: the Linux build of the same
+            # release ships a different UI locale, and taking the Windows value
+            # here would leave the engine field disagreeing with the header set
+            # for every Linux session.
+            self.accept_language = default_accept_language(
+                self.impersonate, self.platform)
         self.headers = Headers(_default_headers() if self.default_headers else None)
         #: "strict" refuses a hop-by-hop field; "drop" removes it and counts it
         #: in dropped_headers. See _apply_header_policy for what each removed
@@ -5993,7 +5999,7 @@ class AsyncSession(BaseSession):
                  host_mapping=None, dns_nameservers=None,
                  doh_template=None, dns_secure_mode=None,
                  dns_rotate=False, hsts_bypass=None,
-                 proxy_chain=None, platform="auto", max_sockets_per_group=0,
+                 proxy_chain=None, platform=None, max_sockets_per_group=0,
                  header_policy=None, header_allow=None,
                  max_active_streams=None, cache_max_bytes=None):
         if max_active_streams is not None:

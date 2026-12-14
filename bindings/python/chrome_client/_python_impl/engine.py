@@ -60,7 +60,7 @@ BINDING_FIELDS = ("impersonate", "proxy", "proxy_username", "proxy_password",
 #: names that has to be kept in step with the constructor by hand.
 BINDING_DEFAULTS = {"verify": True, "cache": True, "dns_secure_mode": 0,
                     "dns_over_tls": False, "dns_rotate": False,
-                    "dns_padding": False, "platform": "auto",
+                    "dns_padding": False, "platform": "windows",
                     "max_sockets_per_group": 0}
 
 
@@ -164,7 +164,7 @@ class SessionBinding(object):
                  profile_namespace=None, host_mapping=None, dns_nameservers=None,
                  doh_template=None, dns_secure_mode=0, dns_over_tls=False,
                  dns_rotate=False, dns_padding=False, hsts_bypass=None,
-                 proxy_chain=None, platform="auto", max_sockets_per_group=0):
+                 proxy_chain=None, platform="windows", max_sockets_per_group=0):
         """Describes one transport context.
 
         Args:
@@ -344,7 +344,7 @@ class EngineConfig(object):
                  profile_namespace=None, host_mapping=None, dns_nameservers=None,
                  doh_template=None, dns_secure_mode=0, dns_over_tls=False,
                  dns_rotate=False, dns_padding=False, hsts_bypass=None,
-                 proxy_chain=None, platform="auto", max_sockets_per_group=0):
+                 proxy_chain=None, platform="windows", max_sockets_per_group=0):
         """Describes one engine.
 
         Args:
@@ -471,7 +471,7 @@ class EngineConfig(object):
         dropped every falsy value, so ``verify=False`` (a field whose default is
         ``True``, i.e. a choice that separates this key from the default one) was
         missing from the summary while ``describe()`` reported it, and it listed
-        ``verify=True``/``cache=True``/``platform='auto'`` for a caller who set
+        ``verify=True``/``cache=True``/``platform='windows'`` for a caller who set
         none of them.
 
         Returns:

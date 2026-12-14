@@ -26,6 +26,29 @@ struct BrowserHeaderSet {
   base::span<const BrowserHeader> headers;
 };
 
+// The Linux build of a release. Only the values that differ from the
+// Windows capture live here; a field that is not listed is shared.
+struct LinuxIdentity {
+  // 'X11; Linux x86_64' for every release. Captured on x86_64 and
+  // deliberately not derived from the build's architecture: an ARM host
+  // still claims the machine the reference browser ran on.
+  const char* user_agent_group;
+  // 86..104 keep the Windows build's third component and end in .0
+  // (90.0.4430.0 against 90.0.4430.212); 105+ report N.0.0.0. Neither
+  // matches the Windows patch number of the same release.
+  const char* user_agent_version;
+  // nullptr through 89: those releases send no sec-ch-ua at all. From 90
+  // the Linux build advertises Chromium plus GREASE -- two brands, where
+  // Windows advertises three.
+  const char* sec_ch_ua;
+  const char* accept_language;
+  // HTTP/2 SETTINGS_ENABLE_PUSH. The Windows build sends it from 106;
+  // Linux's 106 still omits it and starts at 107. It lives in the session
+  // parameters, not in a request header, so it has to be selected here
+  // rather than patched up per request.
+  bool send_http2_enable_push_setting;
+};
+
 struct RuntimeProfileData {
   const char* id;
   base::span<const uint16_t> cipher_suites;
@@ -107,6 +130,10 @@ struct RuntimeProfileData {
   // extension off the wire for them.
   base::span<const uint8_t> trust_anchor_ids;
   bool wire_verified;
+  // The same release built for Linux. Never null -- every pinned profile
+  // has a Linux capture -- and read only when the engine presents Linux.
+  // See LinuxIdentityFor().
+  const LinuxIdentity* linux_identity;
 };
 
 enum class NetworkFeature : uint8_t {
@@ -1475,6 +1502,83 @@ inline constexpr BrowserHeaderSet kBrowserHeaderSets[] = {
 };
 
 
+inline constexpr LinuxIdentity kLinuxIdentities[] = {
+  {"X11; Linux x86_64", "86.0.4240.0", nullptr, "en-US,en;q=0.9", false},
+  {"X11; Linux x86_64", "87.0.4280.0", nullptr, "en-US,en;q=0.9", false},
+  {"X11; Linux x86_64", "88.0.4324.0", nullptr, "en-US,en;q=0.9", false},
+  {"X11; Linux x86_64", "89.0.4389.0", nullptr, "en-US,en;q=0.9", false},
+  {"X11; Linux x86_64", "90.0.4430.0", "\" Not A;Brand\";v=\"99\", \"Chromium\";v=\"90\"", "en-US,en;q=0.9", false},
+  {"X11; Linux x86_64", "91.0.4472.0", "\"Chromium\";v=\"91\", \" Not;A Brand\";v=\"99\"", "en-US,en;q=0.9", false},
+  {"X11; Linux x86_64", "92.0.4515.0", "\" Not A;Brand\";v=\"99\", \"Chromium\";v=\"92\"", "en-US,en;q=0.9", false},
+  {"X11; Linux x86_64", "93.0.4577.0", "\"Chromium\";v=\"93\", \" Not;A Brand\";v=\"99\"", "en-US,en;q=0.9", false},
+  {"X11; Linux x86_64", "94.0.4606.0", "\";Not A Brand\";v=\"99\", \"Chromium\";v=\"94\"", "en-US,en;q=0.9", false},
+  {"X11; Linux x86_64", "95.0.4638.0", "\"Chromium\";v=\"95\", \";Not A Brand\";v=\"99\"", "en-US,en;q=0.9", false},
+  {"X11; Linux x86_64", "96.0.4664.0", "\" Not A;Brand\";v=\"99\", \"Chromium\";v=\"96\"", "en-US,en;q=0.9", false},
+  {"X11; Linux x86_64", "97.0.4692.0", "\"Chromium\";v=\"97\", \" Not;A Brand\";v=\"99\"", "en-US,en;q=0.9", false},
+  {"X11; Linux x86_64", "98.0.4758.0", "\" Not A;Brand\";v=\"99\", \"Chromium\";v=\"98\"", "en-US,en;q=0.9", false},
+  {"X11; Linux x86_64", "99.0.4844.0", "\" Not A;Brand\";v=\"99\", \"Chromium\";v=\"99\"", "en-US,en;q=0.9", false},
+  {"X11; Linux x86_64", "100.0.4896.0", "\" Not A;Brand\";v=\"99\", \"Chromium\";v=\"100\"", "en-US,en;q=0.9", false},
+  {"X11; Linux x86_64", "101.0.4951.0", "\" Not A;Brand\";v=\"99\", \"Chromium\";v=\"101\"", "en-US,en;q=0.9", false},
+  {"X11; Linux x86_64", "102.0.5005.0", "\" Not A;Brand\";v=\"99\", \"Chromium\";v=\"102\"", "en-US,en;q=0.9", false},
+  {"X11; Linux x86_64", "103.0.5060.0", "\"Chromium\";v=\"103\", \".Not/A)Brand\";v=\"99\"", "en-US,en;q=0.9", false},
+  {"X11; Linux x86_64", "104.0.5112.0", "\"/Not)A;Brand\";v=\"24\", \"Chromium\";v=\"104\"", "en-US,en;q=0.9", false},
+  {"X11; Linux x86_64", "105.0.0.0", "\"Chromium\";v=\"105\", \"Not)A;Brand\";v=\"8\"", "en-US,en;q=0.9", false},
+  {"X11; Linux x86_64", "106.0.0.0", "\"Not;A=Brand\";v=\"99\", \"Chromium\";v=\"106\"", "en-US,en;q=0.9", false},
+  {"X11; Linux x86_64", "107.0.0.0", "\"Chromium\";v=\"107\", \"Not=A?Brand\";v=\"24\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "108.0.0.0", "\"Not?A_Brand\";v=\"8\", \"Chromium\";v=\"108\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "109.0.0.0", "\"Chromium\";v=\"109\", \"Not_A Brand\";v=\"99\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "110.0.0.0", "\"Not A(Brand\";v=\"24\", \"Chromium\";v=\"110\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "111.0.0.0", "\"Chromium\";v=\"111\", \"Not(A:Brand\";v=\"8\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "112.0.0.0", "\"Not:A-Brand\";v=\"99\", \"Chromium\";v=\"112\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "113.0.0.0", "\"Chromium\";v=\"113\", \"Not-A.Brand\";v=\"24\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "114.0.0.0", "\"Not.A/Brand\";v=\"8\", \"Chromium\";v=\"114\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "115.0.0.0", "\"Chromium\";v=\"115\", \"Not/A)Brand\";v=\"99\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "116.0.0.0", "\"Not)A;Brand\";v=\"24\", \"Chromium\";v=\"116\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "117.0.0.0", "\"Chromium\";v=\"117\", \"Not;A=Brand\";v=\"8\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "118.0.0.0", "\"Not=A?Brand\";v=\"99\", \"Chromium\";v=\"118\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "119.0.0.0", "\"Chromium\";v=\"119\", \"Not?A_Brand\";v=\"24\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "120.0.0.0", "\"Not_A Brand\";v=\"8\", \"Chromium\";v=\"120\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "121.0.0.0", "\"Chromium\";v=\"121\", \"Not A(Brand\";v=\"99\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "122.0.0.0", "\"Not(A:Brand\";v=\"24\", \"Chromium\";v=\"122\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "123.0.0.0", "\"Chromium\";v=\"123\", \"Not:A-Brand\";v=\"8\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "124.0.0.0", "\"Not-A.Brand\";v=\"99\", \"Chromium\";v=\"124\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "125.0.0.0", "\"Chromium\";v=\"125\", \"Not.A/Brand\";v=\"24\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "126.0.0.0", "\"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"126\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "127.0.0.0", "\"Chromium\";v=\"127\", \"Not)A;Brand\";v=\"99\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "128.0.0.0", "\"Not;A=Brand\";v=\"24\", \"Chromium\";v=\"128\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "129.0.0.0", "\"Chromium\";v=\"129\", \"Not=A?Brand\";v=\"8\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "130.0.0.0", "\"Not?A_Brand\";v=\"99\", \"Chromium\";v=\"130\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "131.0.0.0", "\"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "132.0.0.0", "\"Not A(Brand\";v=\"8\", \"Chromium\";v=\"132\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "133.0.0.0", "\"Chromium\";v=\"133\", \"Not(A:Brand\";v=\"99\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "134.0.0.0", "\"Not:A-Brand\";v=\"24\", \"Chromium\";v=\"134\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "135.0.0.0", "\"Chromium\";v=\"135\", \"Not-A.Brand\";v=\"8\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "136.0.0.0", "\"Not.A/Brand\";v=\"99\", \"Chromium\";v=\"136\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "137.0.0.0", "\"Chromium\";v=\"137\", \"Not/A)Brand\";v=\"24\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "138.0.0.0", "\"Not)A;Brand\";v=\"8\", \"Chromium\";v=\"138\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "139.0.0.0", "\"Chromium\";v=\"139\", \"Not;A=Brand\";v=\"99\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "140.0.0.0", "\"Not=A?Brand\";v=\"24\", \"Chromium\";v=\"140\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "141.0.0.0", "\"Chromium\";v=\"141\", \"Not?A_Brand\";v=\"8\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "142.0.0.0", "\"Not_A Brand\";v=\"99\", \"Chromium\";v=\"142\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "143.0.0.0", "\"Chromium\";v=\"143\", \"Not A(Brand\";v=\"24\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "144.0.0.0", "\"Not(A:Brand\";v=\"8\", \"Chromium\";v=\"144\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "145.0.0.0", "\"Chromium\";v=\"145\", \"Not:A-Brand\";v=\"99\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "146.0.0.0", "\"Not-A.Brand\";v=\"24\", \"Chromium\";v=\"146\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "147.0.0.0", "\"Chromium\";v=\"147\", \"Not.A/Brand\";v=\"8\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "148.0.0.0", "\"Not/A)Brand\";v=\"99\", \"Chromium\";v=\"148\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "149.0.0.0", "\"Chromium\";v=\"149\", \"Not)A;Brand\";v=\"24\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "150.0.0.0", "\"Not;A=Brand\";v=\"8\", \"Chromium\";v=\"150\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "151.0.0.0", "\"Chromium\";v=\"151\", \"Not=A?Brand\";v=\"99\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "152.0.0.0", "\"Not?A_Brand\";v=\"24\", \"Chromium\";v=\"152\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "153.0.0.0", "\"Chromium\";v=\"153\", \"Not_A Brand\";v=\"8\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "154.0.0.0", "\"Not A(Brand\";v=\"99\", \"Chromium\";v=\"154\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "155.0.0.0", "\"Chromium\";v=\"155\", \"Not(A:Brand\";v=\"24\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "156.0.0.0", "\"Not:A-Brand\";v=\"8\", \"Chromium\";v=\"156\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "157.0.0.0", "\"Chromium\";v=\"157\", \"Not-A.Brand\";v=\"99\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "158.0.0.0", "\"Not.A/Brand\";v=\"24\", \"Chromium\";v=\"158\"", "en-US,en;q=0.9", true},
+  {"X11; Linux x86_64", "159.0.0.0", "\"Chromium\";v=\"159\", \"Not/A)Brand\";v=\"8\"", "en-US,en;q=0.9", true},
+};
+
 inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
   {
     "chrome_86",
@@ -1513,6 +1617,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0000,
     {},
     true,
+    &kLinuxIdentities[0],
   },
   {
     "chrome_87",
@@ -1551,6 +1656,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0000,
     {},
     true,
+    &kLinuxIdentities[1],
   },
   {
     "chrome_88",
@@ -1589,6 +1695,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0000,
     {},
     true,
+    &kLinuxIdentities[2],
   },
   {
     "chrome_89",
@@ -1627,6 +1734,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0000,
     {},
     true,
+    &kLinuxIdentities[3],
   },
   {
     "chrome_90",
@@ -1665,6 +1773,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0000,
     {},
     true,
+    &kLinuxIdentities[4],
   },
   {
     "chrome_91",
@@ -1703,6 +1812,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[5],
   },
   {
     "chrome_92",
@@ -1741,6 +1851,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[6],
   },
   {
     "chrome_93",
@@ -1779,6 +1890,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[7],
   },
   {
     "chrome_94",
@@ -1817,6 +1929,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[8],
   },
   {
     "chrome_95",
@@ -1855,6 +1968,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[9],
   },
   {
     "chrome_96",
@@ -1893,6 +2007,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[10],
   },
   {
     "chrome_97",
@@ -1931,6 +2046,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[11],
   },
   {
     "chrome_98",
@@ -1969,6 +2085,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[12],
   },
   {
     "chrome_99",
@@ -2007,6 +2124,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[13],
   },
   {
     "chrome_100",
@@ -2045,6 +2163,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[14],
   },
   {
     "chrome_101",
@@ -2083,6 +2202,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[15],
   },
   {
     "chrome_102",
@@ -2121,6 +2241,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[16],
   },
   {
     "chrome_103",
@@ -2159,6 +2280,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[17],
   },
   {
     "chrome_104",
@@ -2197,6 +2319,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[18],
   },
   {
     "chrome_105",
@@ -2235,6 +2358,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[19],
   },
   {
     "chrome_106",
@@ -2273,6 +2397,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[20],
   },
   {
     "chrome_107",
@@ -2311,6 +2436,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[21],
   },
   {
     "chrome_108",
@@ -2349,6 +2475,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[22],
   },
   {
     "chrome_109",
@@ -2387,6 +2514,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[23],
   },
   {
     "chrome_110",
@@ -2425,6 +2553,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[24],
   },
   {
     "chrome_111",
@@ -2463,6 +2592,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[25],
   },
   {
     "chrome_112",
@@ -2501,6 +2631,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[26],
   },
   {
     "chrome_113",
@@ -2539,6 +2670,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[27],
   },
   {
     "chrome_114",
@@ -2577,6 +2709,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[28],
   },
   {
     "chrome_115",
@@ -2615,6 +2748,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[29],
   },
   {
     "chrome_116",
@@ -2653,6 +2787,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[30],
   },
   {
     "chrome_117",
@@ -2691,6 +2826,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[31],
   },
   {
     "chrome_118",
@@ -2729,6 +2865,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[32],
   },
   {
     "chrome_119",
@@ -2767,6 +2904,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[33],
   },
   {
     "chrome_120",
@@ -2805,6 +2943,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[34],
   },
   {
     "chrome_121",
@@ -2843,6 +2982,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[35],
   },
   {
     "chrome_122",
@@ -2881,6 +3021,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0001,
     {},
     true,
+    &kLinuxIdentities[36],
   },
   {
     "chrome_123",
@@ -2919,6 +3060,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[37],
   },
   {
     "chrome_124",
@@ -2957,6 +3099,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[38],
   },
   {
     "chrome_125",
@@ -2995,6 +3138,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[39],
   },
   {
     "chrome_126",
@@ -3033,6 +3177,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[40],
   },
   {
     "chrome_127",
@@ -3071,6 +3216,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[41],
   },
   {
     "chrome_128",
@@ -3109,6 +3255,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[42],
   },
   {
     "chrome_129",
@@ -3147,6 +3294,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[43],
   },
   {
     "chrome_130",
@@ -3185,6 +3333,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[44],
   },
   {
     "chrome_131",
@@ -3223,6 +3372,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[45],
   },
   {
     "chrome_132",
@@ -3261,6 +3411,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[46],
   },
   {
     "chrome_133",
@@ -3299,6 +3450,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[47],
   },
   {
     "chrome_134",
@@ -3337,6 +3489,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[48],
   },
   {
     "chrome_135",
@@ -3375,6 +3528,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[49],
   },
   {
     "chrome_136",
@@ -3413,6 +3567,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[50],
   },
   {
     "chrome_137",
@@ -3451,6 +3606,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[51],
   },
   {
     "chrome_138",
@@ -3489,6 +3645,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[52],
   },
   {
     "chrome_139",
@@ -3527,6 +3684,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[53],
   },
   {
     "chrome_140",
@@ -3565,6 +3723,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[54],
   },
   {
     "chrome_141",
@@ -3603,6 +3762,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[55],
   },
   {
     "chrome_142",
@@ -3641,6 +3801,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[56],
   },
   {
     "chrome_143",
@@ -3679,6 +3840,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[57],
   },
   {
     "chrome_144",
@@ -3717,6 +3879,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[58],
   },
   {
     "chrome_145",
@@ -3755,6 +3918,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[59],
   },
   {
     "chrome_146",
@@ -3793,6 +3957,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[60],
   },
   {
     "chrome_147",
@@ -3831,6 +3996,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[61],
   },
   {
     "chrome_148",
@@ -3869,6 +4035,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[62],
   },
   {
     "chrome_149",
@@ -3907,6 +4074,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[63],
   },
   {
     "chrome_150",
@@ -3945,6 +4113,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[64],
   },
   {
     "chrome_151",
@@ -3983,6 +4152,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     {},
     true,
+    &kLinuxIdentities[65],
   },
   {
     "chrome_152",
@@ -4021,6 +4191,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     base::span(trust_anchor_ids_0),
     true,
+    &kLinuxIdentities[66],
   },
   {
     "chrome_153",
@@ -4059,6 +4230,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     base::span(trust_anchor_ids_1),
     true,
+    &kLinuxIdentities[67],
   },
   {
     "chrome_154",
@@ -4097,6 +4269,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     base::span(trust_anchor_ids_2),
     true,
+    &kLinuxIdentities[68],
   },
   {
     "chrome_155",
@@ -4135,6 +4308,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     base::span(trust_anchor_ids_2),
     true,
+    &kLinuxIdentities[69],
   },
   {
     "chrome_156",
@@ -4173,6 +4347,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     base::span(trust_anchor_ids_2),
     true,
+    &kLinuxIdentities[70],
   },
   {
     "chrome_157",
@@ -4211,6 +4386,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     base::span(trust_anchor_ids_2),
     true,
+    &kLinuxIdentities[71],
   },
   {
     "chrome_158",
@@ -4249,6 +4425,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     base::span(trust_anchor_ids_2),
     true,
+    &kLinuxIdentities[72],
   },
   {
     "chrome_159",
@@ -4287,6 +4464,7 @@ inline constexpr RuntimeProfileData kRuntimeProfiles[] = {
     0x0003,
     base::span(trust_anchor_ids_2),
     true,
+    &kLinuxIdentities[73],
   },
 };
 // (kRuntimeProfileCount is emitted below the header-set accessor.)
@@ -4304,6 +4482,14 @@ inline const BrowserHeaderSet& GetBrowserHeaderSet(uint8_t index) {
   // Through a span: indexing a raw array is an unsafe buffer access in this
   // build, and the bound is exactly the array the index was validated against.
   return base::span(kBrowserHeaderSets)[index];
+}
+// The Linux identity of a profile, or nullptr when the connection is not
+// claiming to be Linux. One rule for both call sites -- the request
+// headers and the HTTP/2 session parameters -- so a connection can never
+// send Linux headers over a Windows SETTINGS frame.
+inline const LinuxIdentity* LinuxIdentityFor(
+    const RuntimeProfileData& profile, bool platform_is_linux) {
+  return platform_is_linux ? profile.linux_identity : nullptr;
 }
 inline constexpr size_t kRuntimeProfileCount = std::size(kRuntimeProfiles);
 }  // namespace minicronet

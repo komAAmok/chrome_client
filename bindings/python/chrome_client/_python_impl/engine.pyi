@@ -94,7 +94,7 @@ class SessionBinding:
         dns_padding: bool = False,
         hsts_bypass: Optional[str] = None,
         proxy_chain: Optional[str] = None,
-        platform: str = "auto",
+        platform: str = "windows",
         max_sockets_per_group: int = 0,
     ) -> None:
         """Describes one transport context.
@@ -269,7 +269,7 @@ class EngineConfig:
         dns_padding: bool = False,
         hsts_bypass: Optional[str] = None,
         proxy_chain: Optional[str] = None,
-        platform: str = "auto",
+        platform: str = "windows",
         max_sockets_per_group: int = 0,
     ) -> None:
         """Describes one engine.

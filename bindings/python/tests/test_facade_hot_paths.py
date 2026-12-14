@@ -142,7 +142,9 @@ class BrowserHeaderMemoTests(unittest.TestCase):
 
     def test_the_memo_is_keyed_by_every_input_that_changes_the_answer(self):
         base = bh.browser_headers("chrome_120")
-        other_platform = bh.browser_headers("chrome_120", None, "windows")
+        # The default is Windows, so the differing platform has to be another
+        # one: "windows" is now the same answer as no platform at all.
+        other_platform = bh.browser_headers("chrome_120", None, "linux")
         # The captured Accept-Language for this profile is already zh-CN, so the
         # override has to name a different one to be visible at all.
         self.assertIn(("Accept-Language", "zh-CN,zh;q=0.9"), base)

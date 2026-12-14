@@ -18,6 +18,12 @@ and the other not is invisible to both.
 The comparison is ordered. Field order is part of the fingerprint, which is why
 tools/audit-frozen-headers.py compares order rather than a set.
 
+The same two generators also carry the Linux half of each profile: the Python
+table has ``LINUX_IDENTITIES`` and the Core has ``kLinuxIdentities``. Those are
+compared here too, for the same reason -- a platform overlay that reaches the
+facade but not the Core would send Windows ``sec-ch-ua`` over a Linux
+User-Agent, and neither generator's own gate would notice.
+
     python3 tools/audit-header-table-parity.py
     python3 tools/audit-header-table-parity.py --json
 """
@@ -86,6 +92,76 @@ def core_table():
     return sets
 
 
+def python_linux_table():
+    """Returns [(major, (group, version, sec_ch_ua, language, push))]."""
+    tree = ast.parse(PYTHON_TABLE.read_text(encoding='utf-8'))
+    for node in tree.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        if not any(getattr(target, 'id', None) == 'LINUX_IDENTITIES'
+                   for target in node.targets):
+            continue
+        entries = ast.literal_eval(node.value)
+        return [(int(major), tuple(entry))
+                for major, entry in sorted(entries.items())]
+    raise SystemExit('client_hints.py: no LINUX_IDENTITIES assignment found')
+
+
+_LINUX_BLOCK = re.compile(r'kLinuxIdentities\[\] = \{(.*?)\n\};', re.S)
+
+
+def core_linux_table():
+    """Returns [(group, version, sec_ch_ua, language, push)] in file order.
+
+    Read from the emitted text rather than a C++ build: the point is to catch a
+    generator that wrote something the other one did not, which is visible in
+    the file.
+    """
+    text = CORE_TABLE.read_text(encoding='utf-8')
+    match = _LINUX_BLOCK.search(text)
+    if not match:
+        raise SystemExit('profile_table_generated.h: no kLinuxIdentities found')
+    rows = []
+    for line in match.group(1).splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if not (line.startswith('{') and line.endswith('},')):
+            raise SystemExit(f'kLinuxIdentities: unexpected row {line!r}')
+        fields = _fields(line[1:-2])
+        if len(fields) != 5:
+            raise SystemExit(
+                f'kLinuxIdentities: {len(fields)} fields in {line!r}')
+        rows.append((fields[0], fields[1],
+                     None if fields[2] == 'nullptr' else fields[2],
+                     fields[3], fields[4] == 'true'))
+    return rows
+
+
+def _fields(row):
+    """Splits one emitted initialiser into its C-level field spellings."""
+    fields = []
+    index = 0
+    while index < len(row):
+        character = row[index]
+        if character in ' ,':
+            index += 1
+            continue
+        if character == '"':
+            end = index + 1
+            while end < len(row) and row[end] != '"':
+                end += 2 if row[end] == '\\' else 1
+            fields.append(unescape(row[index + 1:end]))
+            index = end + 1
+            continue
+        end = index
+        while end < len(row) and row[end] not in ', ':
+            end += 1
+        fields.append(row[index:end])
+        index = end
+    return fields
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--json', action='store_true')
@@ -131,7 +207,22 @@ def main():
                 detail.append('same pairs, different length or order')
         failures.append(f'chrome_{major} (set {index}): ' + '; '.join(detail))
 
+    python_linux = python_linux_table()
+    core_linux = core_linux_table()
+    if len(python_linux) != len(core_linux):
+        failures.append(
+            f'{len(python_linux)} Linux identities in client_hints.py against '
+            f'{len(core_linux)} in profile_table_generated.h')
+    for (major, entry), core_entry in zip(python_linux, core_linux):
+        if tuple(entry) == core_entry:
+            continue
+        failures.append(
+            f'chrome_{major} Linux identity differs:\n'
+            f'      client_hints.py            {tuple(entry)!r}\n'
+            f'      profile_table_generated.h  {core_entry!r}')
+
     report = {'profiles': len(python), 'sets': len(core),
+              'linux_identities': len(python_linux),
               'mismatches': len(failures)}
     if args.json:
         print(json.dumps(report, indent=1))
@@ -141,7 +232,8 @@ def main():
             print('  ' + failure, file=sys.stderr)
         return 1
     print(f'header table parity audit passed: {len(python)} profiles, '
-          f'{len(core)} Core header sets, identical names, values and order')
+          f'{len(core)} Core header sets, {len(python_linux)} Linux identities, '
+          f'identical names, values and order')
     return 0
 
 

@@ -1188,7 +1188,7 @@ impl PyEngine {
         dns_padding=false,
         hsts_bypass=None,
         proxy_chain=None,
-        platform="auto",
+        platform="windows",
         max_sockets_per_group=0,
     ))]
     #[allow(clippy::too_many_arguments)]

@@ -289,6 +289,12 @@ void Request::StartOnNetworkThread() {
   const RuntimeProfileData *profile = engine_->profile().data();
   if (profile && engine_->inject_client_hints()) {
     const BrowserHeaderSet &set = GetBrowserHeaderSet(profile->browser_header_set);
+    // The captured set is the Windows build's. When this engine presents Linux
+    // the same release sends a different sec-ch-ua (two brands, not three) and
+    // a different Accept-Language, both taken from that release's Linux
+    // capture; every other header is shared verbatim.
+    const LinuxIdentity *linux =
+        LinuxIdentityFor(*profile, engine_->platform() == MN_PLATFORM_LINUX);
     for (const BrowserHeader &entry : set.headers) {
       const std::string_view name(entry.name);
       // Two fields describe the host, not the release, so they are rewritten
@@ -301,6 +307,24 @@ void Request::StartOnNetworkThread() {
       }
       if (base::EqualsCaseInsensitiveASCII(name, "sec-ch-ua-platform")) {
         block.SetHeader(name, engine_->platform_hint());
+        continue;
+      }
+      // sec-ch-ua names the product set, and the two builds of one release
+      // disagree about it: Windows advertises three brands, Linux two. The
+      // value cannot be derived by deleting an entry (the order and the GREASE
+      // position differ per release), so the Linux string is stored per
+      // profile. Before 90 neither build sends the header at all.
+      if (linux && linux->sec_ch_ua &&
+          base::EqualsCaseInsensitiveASCII(name, "sec-ch-ua")) {
+        block.SetHeader(name, linux->sec_ch_ua);
+        continue;
+      }
+      // Accept-Language follows the UI locale of the build, and the Linux
+      // build's is not the Windows one. As on Windows, the profile's value is
+      // what goes out and a per-request header still overrides it (caller
+      // headers are applied after this block).
+      if (linux && base::EqualsCaseInsensitiveASCII(name, "accept-language")) {
+        block.SetHeader(name, linux->accept_language);
         continue;
       }
       block.SetHeader(name, entry.value);

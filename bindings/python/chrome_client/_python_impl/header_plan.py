@@ -416,8 +416,9 @@ def build_plan(profile, context, method, url, caller_headers=(),
     suppressed = {name.lower() for name in suppressed}
 
     # Values come from the same captured navigation table the rest of the
-    # facade uses, so User-Agent and sec-ch-ua-platform are rewritten to the
-    # host platform in one place rather than duplicated here.
+    # facade uses, so User-Agent, sec-ch-ua, sec-ch-ua-platform and
+    # Accept-Language are resolved against the platform the engine presents in
+    # one place rather than duplicated here.
     from .browser_headers import browser_headers
     base = {}
     for name, value in browser_headers(profile, accept_language, platform):

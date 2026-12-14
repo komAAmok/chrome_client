@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 INPUT = ROOT / "profiles" / "normalized_profiles.json"
 EFFECTIVE = ROOT / "profiles" / "effective_protocol_params.json"
 FEATURES = ROOT / "profiles" / "network_feature_snapshots.json"
+LINUX_IDENTITY = ROOT / "profiles" / "linux" / "identity.json"
 OUTPUT = ROOT / "core" / "source" / "minicronet" / "profile_table_generated.h"
 
 # The table's span. Both ends name their evidence: FIRST_PROFILE_MAJOR is
@@ -45,6 +46,65 @@ def load_feature_flags():
                 raise SystemExit(f"overlapping feature range for {profile_id}")
             flags[profile_id] = value
     return snapshot, flags
+
+
+def load_linux_identities():
+    """Returns {major: identity row} for the same releases the table covers.
+
+    The rows come from profiles/linux/identity.json, which
+    tools/import-linux-platform-identity.py builds out of the headful Linux
+    captures in MoreProfiles/profiles/linux. Everything here is re-checked
+    against the *rules* the import tool already enforced, because a table that
+    silently lost a row would fall back to the Windows values for one release
+    and nobody would notice: the span, the platform group, the sec-ch-ua
+    presence boundary (90) and the SETTINGS_ENABLE_PUSH boundary (107) are all
+    asserted again at this seam.
+
+    Raises:
+        SystemExit: The identity table is missing, incomplete, or contradicts a
+            captured boundary.
+    """
+    if not LINUX_IDENTITY.is_file():
+        raise SystemExit(
+            f"missing Linux identity table: {LINUX_IDENTITY}\n"
+            "run: python3 tools/import-linux-platform-identity.py")
+    document = json.loads(LINUX_IDENTITY.read_text())
+    rows = document.get("profiles") or []
+    majors = [row["major"] for row in rows]
+    expected = list(range(FIRST_PROFILE_MAJOR, LAST_PROFILE_MAJOR + 1))
+    if majors != expected:
+        raise SystemExit(
+            "Linux identity table must cover chrome_%d..chrome_%d in order; "
+            "got %d rows" % (FIRST_PROFILE_MAJOR, LAST_PROFILE_MAJOR, len(majors)))
+    result = {}
+    for row in rows:
+        major = row["major"]
+        if row["user_agent_group"] != "X11; Linux x86_64":
+            raise SystemExit(
+                f"unexpected Linux UA platform group for chrome_{major}: "
+                f"{row['user_agent_group']!r}")
+        if not row["user_agent_version"].startswith(f"{major}."):
+            raise SystemExit(
+                f"Linux UA version does not start with the major version: "
+                f"chrome_{major}")
+        if not row["accept_language"]:
+            raise SystemExit(f"empty Linux Accept-Language for chrome_{major}")
+        has_hints = row["sec_ch_ua"] is not None
+        if has_hints != (major >= 90):
+            raise SystemExit(
+                f"sec-ch-ua presence boundary is 90, chrome_{major} disagrees")
+        if (row["sec_ch_ua_platform"] == '"Linux"') != (major >= 93):
+            raise SystemExit(
+                f"sec-ch-ua-platform boundary is 93, chrome_{major} disagrees")
+        # Windows sends SETTINGS_ENABLE_PUSH from 106; the Linux build of 106
+        # still omits it and starts at 107. That one release is the only
+        # HTTP/2 framing difference between the two platforms.
+        if row["linux_send_http2_enable_push_setting"] != (major >= 107):
+            raise SystemExit(
+                f"Linux SETTINGS_ENABLE_PUSH boundary is 107, chrome_{major} "
+                "disagrees")
+        result[major] = row
+    return result
 
 
 def c(s):
@@ -233,6 +293,7 @@ def main():
     profiles = json.loads(INPUT.read_text())["profiles"]
     effective = json.loads(EFFECTIVE.read_text())["profiles"]
     _, feature_flags = load_feature_flags()
+    linux_identities = load_linux_identities()
     if [p["profile_id"] for p in profiles] != [
             f"chrome_{n}" for n in range(FIRST_PROFILE_MAJOR,
                                           LAST_PROFILE_MAJOR + 1)]:
@@ -393,6 +454,38 @@ def main():
         "  base::span<const BrowserHeader> headers;",
         "};",
         "",
+        # ---- Linux identity.
+        #
+        # One release ships one binary per platform, and the two builds of the
+        # same release do not send the same request: the UA platform group, the
+        # UA version string, sec-ch-ua, sec-ch-ua-platform and Accept-Language
+        # all differ, and chrome_106 disagrees about
+        # SETTINGS_ENABLE_PUSH. Everything else -- TLS, HTTP/2 SETTINGS values,
+        # header order -- is shared, which is why the platform is a second axis
+        # over the existing 74 profiles instead of 74 more profiles.
+        "// The Linux build of a release. Only the values that differ from the",
+        "// Windows capture live here; a field that is not listed is shared.",
+        "struct LinuxIdentity {",
+        "  // 'X11; Linux x86_64' for every release. Captured on x86_64 and",
+        "  // deliberately not derived from the build's architecture: an ARM host",
+        "  // still claims the machine the reference browser ran on.",
+        "  const char* user_agent_group;",
+        "  // 86..104 keep the Windows build's third component and end in .0",
+        "  // (90.0.4430.0 against 90.0.4430.212); 105+ report N.0.0.0. Neither",
+        "  // matches the Windows patch number of the same release.",
+        "  const char* user_agent_version;",
+        "  // nullptr through 89: those releases send no sec-ch-ua at all. From 90",
+        "  // the Linux build advertises Chromium plus GREASE -- two brands, where",
+        "  // Windows advertises three.",
+        "  const char* sec_ch_ua;",
+        "  const char* accept_language;",
+        "  // HTTP/2 SETTINGS_ENABLE_PUSH. The Windows build sends it from 106;",
+        "  // Linux's 106 still omits it and starts at 107. It lives in the session",
+        "  // parameters, not in a request header, so it has to be selected here",
+        "  // rather than patched up per request.",
+        "  bool send_http2_enable_push_setting;",
+        "};",
+        "",
         "struct RuntimeProfileData {",
         "  const char* id;",
         "  base::span<const uint16_t> cipher_suites;",
@@ -474,6 +567,10 @@ def main():
         "  // extension off the wire for them.",
         "  base::span<const uint8_t> trust_anchor_ids;",
         "  bool wire_verified;",
+        "  // The same release built for Linux. Never null -- every pinned profile",
+        "  // has a Linux capture -- and read only when the engine presents Linux.",
+        "  // See LinuxIdentityFor().",
+        "  const LinuxIdentity* linux_identity;",
         "};",
         "",
         "enum class NetworkFeature : uint8_t {",
@@ -603,6 +700,21 @@ def main():
     header_set_of = emit_header_sets(load_captured_headers(), out)
     out.append("")
 
+    # One row per profile, in profile order, so the RuntimeProfileData below can
+    # point at its own row by position.
+    out.append("inline constexpr LinuxIdentity kLinuxIdentities[] = {")
+    for position, p in enumerate(profiles):
+        major = FIRST_PROFILE_MAJOR + position
+        row = linux_identities[major]
+        out.append("  {%s, %s, %s, %s, %s}," % (
+            c(row["user_agent_group"]),
+            c(row["user_agent_version"]),
+            "nullptr" if row["sec_ch_ua"] is None else c(row["sec_ch_ua"]),
+            c(row["accept_language"]),
+            "true" if row["linux_send_http2_enable_push_setting"] else "false"))
+    out.append("};")
+    out.append("")
+
     out.append("inline constexpr RuntimeProfileData kRuntimeProfiles[] = {")
 
     def anchor_span(profile):
@@ -611,7 +723,7 @@ def main():
             return "{}"
         return f"base::span({anchor_arrays[bytes.fromhex(encoded)]})"
 
-    for p in profiles:
+    for position, p in enumerate(profiles):
         ident = p["profile_id"].replace("-", "_")
         tls = p["tls"]
         protocol = effective[p["profile_id"]]
@@ -714,6 +826,7 @@ def main():
             f"    0x{flags:04x},",
             f"    {anchor_span(p)},",
             f"    {'true' if p['evidence']['wire_verified'] else 'false'},",
+            f"    &kLinuxIdentities[{position}],",
         ])
         out.append("  },")
     out.extend([
@@ -733,6 +846,14 @@ def main():
         "  // Through a span: indexing a raw array is an unsafe buffer access in this",
         "  // build, and the bound is exactly the array the index was validated against.",
         "  return base::span(kBrowserHeaderSets)[index];",
+        "}",
+        "// The Linux identity of a profile, or nullptr when the connection is not",
+        "// claiming to be Linux. One rule for both call sites -- the request",
+        "// headers and the HTTP/2 session parameters -- so a connection can never",
+        "// send Linux headers over a Windows SETTINGS frame.",
+        "inline const LinuxIdentity* LinuxIdentityFor(",
+        "    const RuntimeProfileData& profile, bool platform_is_linux) {",
+        "  return platform_is_linux ? profile.linux_identity : nullptr;",
         "}",
         "inline constexpr size_t kRuntimeProfileCount = std::size(kRuntimeProfiles);",
         "}  // namespace minicronet",

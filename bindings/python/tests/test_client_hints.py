@@ -8,8 +8,10 @@ tests assert against the evidence itself rather than against a copy of it.
 
 Two properties matter beyond "the headers are there":
 
-* the platform follows the host, because a ``"Windows"`` hint beside an
-  ``X11; Linux`` User-Agent is a louder contradiction than a missing hint;
+* the default platform is Windows, the platform the captures came from, so the
+  wire is the capture with nothing rewritten; naming ``"linux"`` overlays that
+  release's Linux identity instead, which is why a ``"Windows"`` hint beside an
+  ``X11; Linux`` User-Agent can no longer be produced by accident;
 * omitting ``impersonate`` selects the newest pinned major, while a blank
   ``impersonate=""`` still selects the bare transport -- "no value" and "no
   profile" are two different requests and both must stay reachable.
@@ -64,7 +66,10 @@ def expected_pairs(major, port):
     """Returns what this profile should send to a server on *port*.
 
     The capture's ``Host`` and the two platform fields are rewritten the way the
-    runtime rewrites them; everything else must match byte for byte.
+    runtime rewrites them; everything else must match byte for byte.  The
+    runtime defaults to the captured (Windows) platform, so the rewrite is
+    spelled out against ``"windows"`` rather than against the host running this
+    test: on a Linux runner the host answer is not what the session sends.
 
     Args:
         major: The Chrome major version.
@@ -73,8 +78,8 @@ def expected_pairs(major, port):
     Returns:
         A list of (name, value) tuples in emission order.
     """
-    token = hints._platform_token()
-    platform_hint = hints._sec_ch_ua_platform()
+    token = hints._platform_token("windows")
+    platform_hint = hints._sec_ch_ua_platform("windows")
     pairs = []
     for line in captured_lines(major):
         name, _, value = line.partition(":")
