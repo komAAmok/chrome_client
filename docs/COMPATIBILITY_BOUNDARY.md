@@ -385,16 +385,22 @@ What the facade does add is **profile data, not a constant**: when
 one (`chrome_158` today) -- `browser_headers.browser_headers()` supplies
 the exact ordered header list that release's own build sent, taken from
 `profiles/chrome_<major>/h1/captures.json`, and
-`BaseSession._browser_headers` merges it *under* the caller's headers.  All 73
+`BaseSession._browser_headers` merges it *under* the caller's headers.  All 74
 pinned profiles reproduce their capture byte for byte, order included.
 
 Three limits on that:
 
-* **The platform follows the host.** The captures are from a Windows desktop;
-  `User-Agent`'s parenthesised group and `sec-ch-ua-platform` are rewritten to
-  what the Core itself derives from `BUILDFLAG(IS_WIN/IS_MAC)` and
-  `ARCH_CPU_*`.  A `"Windows"` hint beside an `X11; Linux` User-Agent is a louder
-  contradiction than a missing hint.
+* **The platform is a second axis, and Windows is the default.** The captures are
+  from a Windows desktop, so a caller that names no `platform` gets that identity:
+  the UA group is `Windows NT 10.0; Win64; x64` and `sec-ch-ua-platform` is
+  `"Windows"` on every host.  `platform="linux"` overlays the same release's
+  headful Linux capture instead: UA group `X11; Linux x86_64`, two-brand
+  `sec-ch-ua` (no `Google Chrome`), `Accept-Language: en-US,en;q=0.9`, and
+  `chrome_106` drops `SETTINGS_ENABLE_PUSH` (Windows sends it, Linux does not,
+  107+ sends it on both).  `platform="auto"` follows the host the Core was built
+  for.  A `"Windows"` hint beside an `X11; Linux` User-Agent is a louder
+  contradiction than a missing hint, which is why the two never mix inside one
+  identity.
 * **`Sec-Fetch-*` describe a top-level navigation**, which is what every capture
   is and what `session.get(url)` does.  A subresource fetch passes its own two or
   three fields; the rest of the set stays.
@@ -1119,16 +1125,26 @@ session setting.
 
 ### User-Agent platform token
 
-The pinned profile owns the Chrome **version** in the User-Agent, because that is
-the part the version-level wire evidence actually differs on. It does not own the
-**platform** token: that follows the host the Core is built for, the way a real
-Chrome build does, so `HistoricalUserAgent()` emits `X11; Linux x86_64` on Linux,
-`Windows NT 10.0; Win64; x64` on Windows and `Macintosh; Intel Mac OS X 10_15_7`
-on macOS (with `X11; Linux i686` / `X11; Linux aarch64` for the other Linux
-architectures). The committed captures were taken from a Windows client, so a
-Linux build does not reproduce their platform token -- a profile cannot claim a
-platform the socket is not on. A caller that needs the captured token verbatim
-passes `user_agent=` explicitly, which overrides the derived value.
+The pinned profile owns the Chrome **version** in the User-Agent, and since the
+platform axis it also owns the **platform** token once `platform` is named:
+
+* omitted (default `"windows"`) — the token `Windows NT 10.0; Win64; x64` and hint
+  `"Windows"`, the identity every committed capture was taken with;
+* `platform="linux"` — the Linux identity from `profiles/linux/identity.json` for
+  that release: `X11; Linux x86_64` for every profile (including ARM builds), the
+  Linux User-Agent version (86–104 keep the full `N.0.P.0` patch, 105+ `N.0.0.0`),
+  the two-brand `sec-ch-ua`, `Accept-Language: en-US,en;q=0.9`, and at
+  `chrome_106` no `SETTINGS_ENABLE_PUSH`;
+* `platform="auto"` — the old host-following behaviour: the Core derives the token
+  from `BUILDFLAG(IS_WIN/IS_MAC)` and `ARCH_CPU_*`, so `HistoricalUserAgent()`
+  emits `X11; Linux x86_64` on Linux, `Windows NT 10.0; Win64; x64` on Windows and
+  `Macintosh; Intel Mac OS X 10_15_7` on macOS (with `X11; Linux i686` /
+  `X11; Linux aarch64` for the other Linux architectures).
+
+`platform="macos"` has no capture: it only rewrites the UA group and
+`sec-ch-ua-platform`, leaving the rest of the Windows block in place. A caller
+that needs a different token still passes `user_agent=` explicitly, which
+overrides the derived value.
 
 ### Concurrency
 

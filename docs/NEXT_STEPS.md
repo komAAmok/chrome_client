@@ -1551,3 +1551,29 @@ python3 tools/audit-profile-addition.py --profile chrome_159 --levels 1
 
 **抓包存放**：`profiles/chrome_159/` 已入库（h1/h2/h3 各 6 条，`meta.json` 记录来源与完整性）；
 它现在是 74 个 profile 之一，六条按目录发现的门禁都会检查它。
+
+## Linux 平台轴已落地（2026-12-16）：P0–P3 完成
+
+`platform` 现在是 profile 之上的第二轴（`54d8366` / `91e314e` / `98bec88` / `b5c9e3a`）：
+`profiles/linux/identity.json` 74 行由有头 Linux 抓包生成，Core 生成表多 `kLinuxIdentities[74]`，
+`platform="linux"` 发该版本的 exact Linux 身份（含 `chrome_106` 不发 `SETTINGS_ENABLE_PUSH`），
+默认 `platform` 改为 Windows（旧行为用 `platform="auto"`）。验收数字与两条行为变化见
+`docs/PROJECT_STATUS.md` 同条目，方案与证据见 `docs/LINUX_86_159_ADAPTATION_PLAN.md`。
+
+**仍然欠的（按优先级）**：
+
+1. **H3 全量活体**：本轮只跑了 h1+h2（Linux 74/74、Windows 74/74、边界 7/7）。
+   `quic.tools.scrapfly.io` 的渲染帧集让 `h3_hash` 不可比，需要在稳定端点或离线
+   QUIC 参数比对上补齐 74 版本的 H3 活体。
+2. **`platform="macos"` 没有抓包**：当前只换 UA 组与 `sec-ch-ua-platform`，其余头仍是
+   Windows 的。要 exact macOS 需要抓一份 macOS 有头包，按 `profiles/linux/` 的形制入
+   `profiles/macos/identity.json`。
+3. **`bindings/python36` 的默认 platform 仍是 `None → Auto`**，与 facade 的默认 Windows
+   不一致；C ABI 零初始化也仍是 AUTO。统一与否待拍板（改则 `bindings/python36` 的
+   `platform = "None"` 默认与 `platform_mode()` 一起动）。
+4. **发布**：`b5c9e3a` 的 `Build Python wheels` 已 success，但 `Publish wheels` 只在
+   `workflow_dispatch` 带 `publish_to_pypi=true` 或打 tag 时才跑；带平台轴的首个版本
+   还没发到 PyPI。
+5. `audit-platform-identity.py` / `audit-platform-parity.py` 没有单独建门禁：判据已由
+   `test_platform_linux.py`（14 条）、`audit-header-table-parity.py`（74+74+74）和双平台
+   全量活体覆盖；如果以后要加，先确认不与这三者重复。

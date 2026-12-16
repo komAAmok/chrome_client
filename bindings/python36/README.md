@@ -42,7 +42,7 @@ Core 产物随包发布（九个目标，ABI 当前 v18）；扩展启动时按�
 | HTTPS/TLS、证书校验 | `verify=False` 跳过，`verify="/path/ca.pem"` 指定 CA |
 | mTLS 客户端证书 | `cert=("c.pem", "k.pem")` 或单个合并 PEM；只在服务端要求时出示 |
 | 浏览器指纹 | `impersonate="chrome_155"`，74 个 profile（86–159） |
-| 平台身份 | `platform="windows"/"macos"/"linux"`：UA 组、`sec-ch-ua-platform`、`sec-ch-ua-mobile` 同源 |
+| 平台身份 | `platform="windows"/"linux"`：默认 Windows；`platform="linux"` 用该版本 Linux 抓包身份（UA 组、`sec-ch-ua`、`Accept-Language`、`SETTINGS_ENABLE_PUSH`） |
 | 会话与 Cookie | `session.cookies` 是 `RequestsCookieJar`，读写都生效 |
 | 代理 | `proxies`、单次 `proxy`、`proxy_chain`、`trust_env`/`NO_PROXY` |
 | 域名映射与 DNS | `host_mapping`、`dns_nameservers`、`doh_template` + `dns_secure_mode` |
@@ -152,13 +152,21 @@ Chromium 原生规则语法（`http=h:p`、`http=h:p;https=h:p`、逗号分隔�
 Session(impersonate="chrome_155")     # 或 curl_cffi 的 "chrome155"
 Session(impersonate="")               # 不要 profile，裸传输
 Session()                             # 本构建支持的最新 profile（当前 chrome_159）
-Session(platform="windows")           # Linux 主机上发 Windows 的 UA 组与 client hints
+Session(impersonate="chrome_155", platform="linux")   # 同一版本的 Linux 有头抓包身份
+Session(impersonate="chrome_155", platform="auto")    # 跟随宿主（旧默认行为）
 ```
 
 `impersonate` 必须写明确的大版本：裸的 `chrome`/`chromium` 会解析到"本构建最后
 收录的 profile"，一旦新增 profile 调用方的指纹就会在无人要求的情况下改变，因此抛
 `ImpersonateError`。范围外的版本、以及 Edge/Safari/Firefox 等非 Chromium 目标同样
-抛错。`available_profiles()` 返回全部 73 个 id。
+抛错。`available_profiles()` 返回全部 74 个 id。
+
+`platform` 是 profile 之上的第二轴。不传时默认 Windows——74 个 profile 的抓包都来自
+Windows 桌面，所以不传就与抓包逐字节一致；`platform="linux"` 换成该版本有头 Linux
+抓包的 exact 身份：UA 组 `X11; Linux x86_64`、两品牌 `sec-ch-ua`（没有 `Google Chrome`）、
+`Accept-Language: en-US,en;q=0.9`。HTTP/2 帧层唯一的平台差异是 `chrome_106`：Windows
+发 `SETTINGS_ENABLE_PUSH`，Linux 不发，107 起两个平台都发。`platform="auto"` 跟随宿主。
+`platform="macos"` 目前只是把 UA 组与 `sec-ch-ua-platform` 改成 macOS，没有 macOS 抓包。
 
 TLS ClientHello、ALPN、HTTP/2 设置与优先级、HTTP/3 传输参数、默认请求头全部来自所选
 profile——这也是 `ja3=`/`akamai=`/`perk=` 不存在的原因：接受一个 JA3 字符串却仍发
@@ -387,6 +395,9 @@ with Session(impersonate="chrome_155") as session:
   `HTTPResponse`；`Response.ok` 用 requests 语义（`status_code < 400`）。
 - **`HTTPAdapter(pool_connections=..., pool_maxsize=...)`** 接受但不生效，连接池由
   Chromium 拥有；`HTTPDigestAuth` 需要用 `parse_challenge()`/`handle_401()` 显式驱动。
+- **`platform` 默认值变了（行为变化）**：不传 `platform` 过去跟随宿主，现在固定
+  Windows 身份；`platform="linux"` 过去只换 UA 组与 `sec-ch-ua-platform` 的混合体，
+  现在是该版本 Linux 抓包的 exact 身份。需要旧行为请显式写 `platform="auto"`。
 
 ## 文档
 

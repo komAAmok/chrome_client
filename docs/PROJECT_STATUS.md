@@ -14,7 +14,7 @@
 - Chromium revision：`58bcc148f76b8975bbe59f1a6012d4ae409d62a9`（Chrome 156.0.8078.31 stable）
 - Python 发布版本与 crate 版本同号（不再有四段版本号映射）；具体版本号只在根
   `Cargo.toml` 的 `workspace.package.version` 里，本文件不再复述，以免再次漂移
-- Chrome profile：`chrome_86` — `chrome_158`，73 个
+- Chrome profile：`chrome_86` — `chrome_159`，74 个（Linux 平台身份另见 `profiles/linux/identity.json`，74 行）
 
 ## 已完成
 
@@ -1702,3 +1702,76 @@ WebSocket 完全不可用。
   `bindings/python/tests` 760 通过 / 1 skip（`test_unreachable_host_is_a_connection_error`
   ——本机解析器对 `.invalid` 也作答）；`cargo test --workspace` 全绿；两个 crate 的
   clippy 均 `-D warnings` 干净；cp36 wheel 重建后 artifact 门禁通过。
+
+## Linux 平台轴：`platform` 成为 profile 之上的第二轴（2026-12-14 ~ 2026-12-16）
+
+`MoreProfiles` 重采了 86–159 的**有头** Linux 抓包后，Linux 不再需要 74 个独立 profile：
+同一版本的 TLS/HTTP2/HTTP3 参数与 Windows 完全相同，差异只在请求头四个值与 HTTP/2 帧层
+一处。于是把 `platform` 做成 profile 之上的覆盖轴，`platform="linux"` 在同一个
+`chrome_<major>` 上叠加 Linux 身份。方案与证据见 `docs/LINUX_86_159_ADAPTATION_PLAN.md`。
+
+### 数据：`profiles/linux/identity.json`（74 行）
+
+`tools/import-linux-platform-identity.py` 从 `MoreProfiles/profiles/linux/` 的三份抓包生成并自校验：
+
+- UA 组唯一 `X11; Linux x86_64`；`Accept-Language` 唯一 `en-US,en;q=0.9`；
+- UA 版本 86–104 为 `N.0.<同 Windows 的第三段>.0`，105+ 为 `N.0.0.0`（Windows 是真实补丁号）；
+- `sec-ch-ua`：86–89 缺失，90–159 恰 2 品牌（`Chromium` + GREASE，无 `Google Chrome`），逐版本存原样值；
+- `sec-ch-ua-platform`：93 起才有，93+ 必须是 `"Linux"`；
+- `linux_send_http2_enable_push_setting`：86–106 false，107–159 true（Windows 106 已发 `2:0`）；
+- 头数量 11 / 13 / 14 对应 86 / 90 / 93 三个边界；H3 86–92 不支持。
+
+无头抓包（UA 含 `HeadlessChrome/`）被生成器硬拒。
+
+### Core 与绑定
+
+| 层 | 改动 |
+| --- | --- |
+| 生成表 | `profile_table_generated.h` 新增 `struct LinuxIdentity`、`kLinuxIdentities[74]`、`RuntimeProfileData::linux_identity` 与 `LinuxIdentityFor()` |
+| `platform_identity.h` | 新增 `kHostPlatform` 与 `EffectivePlatform()`，`PlatformToken`/`PlatformHint` 都经它解析 AUTO |
+| `minicronet.cc` | `HistoricalUserAgent()` 在 Linux 身份下用该版本 Linux 行的 UA 组与版本串 |
+| `engine.cc` | `send_http2_enable_push_setting` 由 `LinuxIdentityFor()` 选择（106 边界在帧发出前决定，不能靠改头补救） |
+| `request.cc` | Linux 时只覆盖 `sec-ch-ua` 与 `Accept-Language`，其余头原样 |
+| Python | `client_hints.py` 的 `LINUX_IDENTITIES`（74 行）、`browser_headers(platform=...)` 覆盖层、`default_accept_language()`、`sessions`/`engine` 默认 `platform="windows"`、pyo3 签名与 `.pyi` 同步 |
+
+### 两条行为变化（发布说明）
+
+1. **不传 `platform` 不再跟随宿主，固定 Windows 身份。** 74 个 profile 的抓包都来自
+   Windows 桌面，默认取它才能做到"不传 = 与抓包逐字节一致"。需要旧行为显式写
+   `platform="auto"`。
+2. **`platform="linux"` 从混合体改为 exact Linux。** 过去只换 UA 组与
+   `sec-ch-ua-platform`，`sec-ch-ua` 与 `Accept-Language` 仍是 Windows 的；现在四个值
+   连同 `chrome_106` 的 `SETTINGS_ENABLE_PUSH` 全部取自该版本 Linux 有头抓包。
+   `platform="windows"` 与 `platform="macos"` 行为不变（后者仍无抓包，只换 UA 组与提示头）。
+
+### 门禁与验收
+
+- `audit-frozen-headers.py` 的默认块基线按新默认重钉为 Windows（`98bec88`）；门禁
+  docstring 写明这两个字段描述平台，改默认平台必须重录基线。
+- `audit-header-table-parity.py` 同时比对 Python 表、Core 的 74 个 header set 与 74 行
+  Linux 身份；`audit-client-hints.py` 的 import 检查同步；`audit-h3-profile-support.py`
+  把 `linux_identity` 归为指针字段。
+- 新增 `bindings/python/tests/test_platform_linux.py`（14 条）：identity 逐字段对
+  `identity.json`、头长度不变、只有四个平台字段可变、86/90/106/159 边界值、默认平台
+  = Windows、默认语言随平台、显式 override 生效。
+- 九平台 Core 按平台轴重建并安装（`b5c9e3a`）：linux-x86_64 8,666,672→8,683,056、
+  linux-arm64 8,329,760、linux-armv7 6,263,064、linux-x86 8,278,200、macos-x86_64
+  8,152,520、macos-arm64 7,510,032、windows-x86_64 9,644,544、windows-x86 7,676,416、
+  windows-arm64 8,339,968；`MAX_BYTES` 按各自规则重推为 8,860,000 / 9,840,000 / 8,320,000。
+- 活体：边界版本 86/90/93/106/123/128/159 h1+h2 7/7 PASS；`74×h1,h2` 全量 Linux
+  74/74 PASS、Windows 74/74 PASS；`chrome_106` Linux 无 `ENABLE_PUSH` / Windows 有 /
+  107 Linux 有，方向正确。
+- `cargo test --workspace`、clippy `-D warnings` 全绿；Python 882 条：881 通过 + 1 skip
+  （`test_stream_buffer_stats` 单跑 5 次 4 通过，内存峰值阈值 flaky，与 platform 无关）。
+- CI：`Rust structure CI` 与 `Build Python wheels` 在 `b5c9e3a` 均 success（19 个 wheel
+  job 成功，`Publish wheels` 按默认输入跳过）。
+
+### 如实记录的缺口
+
+- **H3 全量活体未纳入**：`quic.tools.scrapfly.io` 的渲染帧集导致 `h3_hash` 不可比，
+  H3 的稳定字段由 P2 的门禁覆盖；活体以 h1+h2 逐字段 PASS 为准。
+- **`platform="macos"` 没有抓包**：本轮保持现状。
+- **原始绑定 `bindings/python36` 的 `platform=None` 仍映射到 Auto（跟随宿主）**，
+  C ABI 的零初始化也仍是 AUTO；与 Python facade 的默认 Windows 不同，是否统一待定。
+- `audit-platform-identity.py` / `audit-platform-parity.py` 未单独落地：判据已由
+  `test_platform_linux.py`、`audit-header-table-parity.py` 与双平台全量活体覆盖。

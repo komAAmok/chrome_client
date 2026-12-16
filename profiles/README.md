@@ -1,21 +1,31 @@
 # profiles/
 
-One directory per Chromium major, 86 through 157, each holding the reference
+One directory per Chromium major, 86 through 159, each holding the reference
 wire captures for that release under all three protocols. Nothing here is
 hand-written: every file is written by `tools/import-reference-captures.py`
 from the reference capture set.
+
+`linux/` is the one directory here that is not a profile: it holds the Linux
+platform identity for all 74 releases, an overlay on the release profile rather
+than a row of its own. See `profiles/linux/README.md`.
 
 ## Layout
 
 ```text
 profiles/
-  chrome_<major>/                     one per release, 72 directories
+  chrome_<major>/                     one per release, 74 directories
     meta.json                         version, targets, per-protocol status
     source-evidence.json              audited Chromium source lines for this tag
     README.md                         what this release's captures are
     h1/  captures.json  samples.json
     h2/  captures.json  samples.json
     h3/  captures.json  samples.json     (86..92: unsupported.json instead)
+  linux/                              Linux identity overlay for chrome_86..159
+    identity.json                     one row per major: UA group/version, sec-ch-ua,
+                                      sec-ch-ua-platform, Accept-Language,
+                                      linux_send_http2_enable_push_setting
+    manifest.json                     same data in review form
+    README.md                         what the overlay replaces and why
   normalized_profiles.json            runtime input for the table generator
   effective_protocol_params.json      runtime input
   network_feature_snapshots.json      runtime input
@@ -62,11 +72,11 @@ narrows ALPN to `[h2]` and, because the ClientHello then loses the
 
 | Protocol | Releases with captures | Note |
 | --- | --- | --- |
-| h1 | 73 (86..158) | 6 connections each |
-| h2 | 73 (86..158) | 6 connections each |
-| h3 | 66 (93..158) | 86..92 could not complete a QUIC handshake against the reference endpoint; the failure is recorded per release |
+| h1 | 74 (86..159) | 6 connections each |
+| h2 | 74 (86..159) | 6 connections each |
+| h3 | 67 (93..159) | 86..92 could not complete a QUIC handshake against the reference endpoint; the failure is recorded per release |
 
-212 protocol/release pairs in total. The h3 gap is a property of those Chrome
+215 protocol/release pairs in total. The h3 gap is a property of those Chrome
 builds, not a missing capture: they predate Chrome's QUIC fingerprint reaching
 the shape the endpoint requires, and the Core rejects a forced-H3 engine on
 those profiles with `MN_ERROR_PROFILE_UNSUPPORTED` rather than pretending
@@ -81,8 +91,9 @@ otherwise.
 | `tools/audit-h1-alps-absence.py` | h1 never offers ALPS while h2 does from 91, and both protocols agree on the protocol-independent extensions |
 | `tools/audit-h3-profile-support.py` | which releases can do HTTP/3 at all |
 | `tools/align-live-fingerprint.py` | our built Core against these captures, field by field, live or `--offline` |
+| `tools/audit-header-table-parity.py` | the Python header table, the Core's 74 header sets and the 74 Linux identity rows agree (reads the generated tables and `linux/identity.json`, not captures) |
 
-All five read `captures.json` directly through `tools/profile_captures.py`.
+All gates except the parity one read `captures.json` directly through `tools/profile_captures.py`.
 Nothing reads a pre-recorded alignment report any more: those recorded our
 Core's output from one run on one machine, could not be re-derived, and omitted
 `supported_versions` entirely -- which is why three separate conclusions in the

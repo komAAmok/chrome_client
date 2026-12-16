@@ -42,7 +42,7 @@ The Core artifacts ship inside the wheel (nine targets, ABI is v18); the extensi
 | HTTPS/TLS, certificate checks | `verify=False` to skip, `verify="/path/ca.pem"` for a private CA |
 | mTLS client certificates | `cert=("c.pem", "k.pem")` or one combined PEM; presented only when the server asks |
 | Browser fingerprint | `impersonate="chrome_155"`, 74 profiles (86–159) |
-| Platform identity | `platform="windows"/"macos"/"linux"`: UA group, `sec-ch-ua-platform` and `sec-ch-ua-mobile` stay consistent |
+| Platform identity | `platform="windows"/"linux"`: Windows by default; `platform="linux"` uses that release's Linux capture identity (UA group, `sec-ch-ua`, `Accept-Language`, `SETTINGS_ENABLE_PUSH`) |
 | Session and cookies | `session.cookies` is a `RequestsCookieJar`; reads and writes both take effect |
 | Proxies | `proxies`, per-call `proxy`, `proxy_chain`, `trust_env`/`NO_PROXY` |
 | Host mapping and DNS | `host_mapping`, `dns_nameservers`, `doh_template` + `dns_secure_mode` |
@@ -157,14 +157,24 @@ least the pool size or every request rebuilds its context.
 Session(impersonate="chrome_155")     # or the curl_cffi spelling "chrome155"
 Session(impersonate="")               # no profile, bare transport
 Session()                             # the newest profile this build has (chrome_159 today)
-Session(platform="windows")           # Windows UA group and client hints from a Linux host
+Session(impersonate="chrome_155", platform="linux")   # the same release's headful Linux capture identity
+Session(impersonate="chrome_155", platform="auto")    # follow the host (the old default)
 ```
 
 `impersonate` must name an exact major: a bare `chrome`/`chromium` would resolve to
 "the last profile this build happens to include", so adding a profile would change the
 caller's fingerprint with nobody asking, and it raises `ImpersonateError`. Out-of-range
 releases and non-Chromium targets (Edge, Safari, Firefox) raise too.
-`available_profiles()` lists all 73 ids.
+`available_profiles()` lists all 74 ids.
+
+`platform` is a second axis over the profile. When omitted it is Windows — all 74
+profiles were captured from a Windows desktop, so the default matches the capture byte
+for byte; `platform="linux"` switches to that release's headful Linux capture: UA group
+`X11; Linux x86_64`, two-brand `sec-ch-ua` (no `Google Chrome`), and
+`Accept-Language: en-US,en;q=0.9`. The one HTTP/2 frame-level platform difference is
+`chrome_106`: Windows sends `SETTINGS_ENABLE_PUSH`, Linux does not, and from 107 both
+do. `platform="auto"` follows the host. `platform="macos"` only rewrites the UA group
+and `sec-ch-ua-platform`; there is no macOS capture.
 
 The TLS ClientHello, ALPN, HTTP/2 settings and priorities, HTTP/3 transport parameters
 and default request headers all come from the chosen profile — which is why `ja3=`/
@@ -415,6 +425,11 @@ are deliberate:
 - **`HTTPAdapter(pool_connections=..., pool_maxsize=...)`** is accepted but inert —
   Chromium owns the connection pool; `HTTPDigestAuth` needs an explicit
   `parse_challenge()`/`handle_401()` drive.
+- **The `platform` default changed (behaviour change)**: omitting `platform` used to
+  follow the host and now pins the Windows identity; `platform="linux"` used to swap
+  only the UA group and `sec-ch-ua-platform` (a mixed identity) and now sends the
+  release's exact Linux capture identity. Pass `platform="auto"` explicitly for the
+  old host-following behaviour.
 
 ## Documentation
 
