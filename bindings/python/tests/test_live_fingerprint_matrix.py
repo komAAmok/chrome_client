@@ -190,5 +190,39 @@ class MatrixSelectionTests(unittest.TestCase):
         self.assertEqual(summary["result"], "FAIL")
 
 
+    def test_linux_106_reference_drops_enable_push(self):
+        # Linux 106 does not send SETTINGS_ENABLE_PUSH.  The platform adapter
+        # must strip it from the Windows reference, driven by identity.json.
+        reference = all_records(106, "h2")
+        matrix.ACTIVE_PLATFORM = "linux"
+        try:
+            adapted = matrix.adapt_reference_for_platform(106, "h2", reference)
+        finally:
+            matrix.ACTIVE_PLATFORM = "windows"
+        before = matrix.http2_settings(reference[0])
+        after = matrix.http2_settings(adapted[0])
+        self.assertTrue(any("ENABLE_PUSH" in line for line in before))
+        self.assertFalse(any("ENABLE_PUSH" in line for line in after))
+        # the source reference must not be mutated
+        self.assertTrue(any("ENABLE_PUSH" in line
+                            for line in matrix.http2_settings(reference[0])))
+
+    def test_windows_reference_passes_through_unchanged(self):
+        reference = all_records(106, "h2")
+        matrix.ACTIVE_PLATFORM = "windows"
+        adapted = matrix.adapt_reference_for_platform(106, "h2", reference)
+        self.assertEqual(matrix.http2_settings(adapted[0]),
+                         matrix.http2_settings(reference[0]))
+
+    def test_h1_reference_is_not_touched_for_linux(self):
+        reference = all_records(159, "h1")
+        matrix.ACTIVE_PLATFORM = "linux"
+        try:
+            adapted = matrix.adapt_reference_for_platform(159, "h1", reference)
+        finally:
+            matrix.ACTIVE_PLATFORM = "windows"
+        self.assertEqual(adapted, reference)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -8,7 +8,7 @@
 //
 //   MINICRONET_PROTOCOL=native|h1|h2|h3 \
 //     fingerprint_probe chrome_86 https://tls.peet.ws/api/all
-use minicronet::{Engine, EngineConfig, ProtocolMode, RequestConfig};
+use minicronet::{Engine, EngineConfig, Platform, ProtocolMode, RequestConfig};
 use std::env;
 
 fn main() {
@@ -22,10 +22,21 @@ fn main() {
         Ok("h3") => ProtocolMode::ForceH3,
         _ => ProtocolMode::Native,
     };
+    // The platform axis is part of the engine key: the same release ships a
+    // Windows and a Linux build, and the identity overlay changes the UA
+    // group, sec-ch-ua and Accept-Language. MINICRONET_PLATFORM selects it.
+    let platform = match env::var("MINICRONET_PLATFORM").as_deref() {
+        Ok("linux") => Platform::Linux,
+        Ok("windows") => Platform::Windows,
+        Ok("macos") => Platform::Macos,
+        Ok("auto") => Platform::Auto,
+        _ => Platform::Auto,
+    };
     let engine = Engine::new(EngineConfig {
         profile_id: Some(profile.clone()),
         profile_namespace: Some(format!("minicronet/{profile}")),
         protocol,
+        platform,
         ..EngineConfig::default()
     })
     .expect("engine");

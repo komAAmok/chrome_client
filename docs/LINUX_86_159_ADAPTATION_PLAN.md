@@ -851,3 +851,81 @@ UA 组单一 `X11; Linux x86_64`、语言单一 `en-US,en;q=0.9`；头数量 11/
    确认：Windows。抓包与 74 个 header set 都是 Windows 的，默认取它才能做到
 
    "不传 = 与抓包一致"；`"auto"` 保留为显式跟随宿主。
+
+---
+
+## 10. P3 执行结果（全量活体与发布，2026-12-16）
+
+P0（身份入库）、P1（platform 第二轴 + 垂直切片）、P2（74 行 LinuxIdentity + 门禁）
+已随 `54d8366` / `91e314e` / `98bec88` 落地。本节记录 P3 的执行与验收。
+
+### 9 平台 Core 重建
+
+平台轴改动进入 `core/source/`（`platform_identity.h`、`engine.cc`、`request.cc`、
+`minicronet.cc`、74 行 `profile_table_generated.h`），旧产物与源码不一致：
+`audit-core-source-fingerprint.py` 在 9 个目标上全部报 "built from different
+sources"。逐个重建并 `install-core-binaries.py --abi-version 18` 安装：
+
+| 目标 | size | sha256(前 16) |
+| --- | --- | --- |
+| linux-x86_64 | 8,683,056 | ed252f7e9a8efdfe |
+| linux-arm64 | 8,329,760 | e4bd4ddebbdad6c8 |
+| linux-armv7 | 6,263,064 | 7a91e60619d27a4c |
+| linux-x86 | 8,278,200 | ff9691d633a23013 |
+| macos-x86_64 | 8,152,520 | 759844028f9485cf |
+| macos-arm64 | 7,510,032 | 76152586b59a5fb3 |
+| windows-x86_64 | 9,644,544 | abafd4ceefb3ca7e |
+| windows-x86 | 7,676,416 | 4fc900be7bbbcfd6 |
+| windows-arm64 | 8,339,968 | 787ad83ccd4884c9 |
+
+重建后 `audit-core-source-fingerprint.py` 9/9 通过（源码 22 文件指纹
+`87f0323c…`）。三个平台的 `MAX_BYTES` 按各自脚本自身的规则（最大产物 ×1.02，
+进位到 10,000）重推：linux 8,850,000→8,860,000、windows 9,830,000→9,840,000、
+macos 8,310,000→8,320,000，注释与数值同改；`audit-core-size-ceilings.py` 通过。
+
+### 活体矩阵平台维度
+
+`tools/audit-live-fingerprint-matrix.py` 此前只有 Windows 参考（`profiles/chrome_*/
+{h1,h2,h3}/captures.json`），在 Linux 平台下 probe 与参考不一致：
+`chrome_106` 的 `http2_settings` 报 FAIL——Windows 106 发 `SETTINGS_ENABLE_PUSH`，
+Linux 106 不发。这是**工具缺口，不是产品缺陷**：探针实测 106 linux 无、106 windows
+有、107 linux 有、107 windows 有，与 `identity.json` 的 `linux_send_http2_enable_push_setting`
+边界一致。
+
+给工具加 `--platform` 与参考适配器：
+
+- `--platform windows|linux|macos|auto` 同时决定 probe 的 `MINICRONET_PLATFORM`
+  和参考的规范化。显式传值，不靠宿主 Auto，避免 Linux runner 上 "windows" 变成 Linux 身份。
+- Linux 的 h2 参考按 `profiles/linux/identity.json` 去掉 `ENABLE_PUSH`（事实来源，不硬编码 106）。
+- 新增 3 条离线单测：Linux 106 去 push、Windows 参考原样、h1 参考不动。
+- 变异测试：把 identity.json 的 106 push 边界改成 true，Linux 106 立刻回到 FAIL——
+  证明适配器确实由事实表驱动，不是放过差异。
+
+### 验收数字
+
+| 项 | 结果 |
+| --- | --- |
+| 9 平台源码指纹 | 9/9 PASS |
+| `audit-core-binaries` / payloads / size ceilings / abi | 全 PASS（35 符号、27 产物/载荷对） |
+| `audit-abi-layout` / client-hints / h2-framing / h3-support | 全 PASS |
+| `audit-header-table-parity` | 74 profile + 74 Core header set + 74 Linux identity 一致 |
+| `audit-frozen-headers` / discard-fingerprint / session-parity | 全 PASS（重建 native 扩展后） |
+| `cargo test --workspace` / `cargo clippy -D warnings` | 全绿 |
+| Python 全量 | 882 条：881 通过、1 skipped；`test_stream_buffer_stats` 单跑 5 次 4 通过，属内存峰值阈值 flaky，与 platform 改动无关 |
+| 边界版本活体（86/90/93/106/123/128/159，h1+h2） | 7/7 PASS |
+| P3 全量 Linux 活体（74×h1,h2） | 74/74 PASS，0 FAIL/PARTIAL/BLOCKED |
+| P3 全量 Windows 活体（74×h1,h2） | 74/74 PASS，0 FAIL/PARTIAL/BLOCKED |
+| `chrome_106 + linux` vs `windows` SETTINGS | 唯一差异为 `ENABLE_PUSH`，方向正确 |
+
+活体全量报告：`/tmp/p3-live-linux-full.json`、`/tmp/p3-live-windows-full.json`（执行证据，不入产物）。
+
+### 环境限制（如实记录）
+
+- H3 全量活体未纳入本次验收：`quic.tools.scrapfly.io` 的 HTTP/3 渲染帧集会随服务端更新，
+  `h3_hash` 在本机历史上即不可比（见 `LIVE_FINGERPRINT_MATRIX_157_159.md` 的 PARTIAL），
+  P3 以 h1+h2 的逐字段 PASS 为准；H3 的 TLS/QUIC 稳定字段已在 P2 门禁覆盖。
+- wheel 发布（PyPI / GitHub）需 CI 与凭据，不在本机执行范围；`build-wheels.yml`
+  已含 armv7 的 armhf 容器路径，本地只验证了 9 平台 Core 产物。
+- `audit-platform-identity.py` / `audit-platform-parity.py` 未单独落地：其判据已由
+  `test_platform_linux.py`（14 条）、`audit-header-table-parity.py`（74+74+74）与
+  本次双平台全量活体覆盖，不重复造门禁。

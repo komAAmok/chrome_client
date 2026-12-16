@@ -24,13 +24,13 @@ CHROMIUM_SRC=$(resolve_chromium_src)
 # the chrome_86..chrome_98 profiles joined the table, and again for ABI v9. The
 # rule has not changed: the largest artifact plus 2%, rounded up to 10,000.
 #
-# ABI v16 adds the batch wakeup queue and the token setter (+4,096 bytes on
-# x86_64). The four committed artifacts are 8,268,624 (x86) / 8,666,672
-# (x86_64) / 8,312,096 (arm64) / 6,253,704 (armv7), so 8,666,672 x 1.02 =
-# 8,840,005.44 rounds up to the 8,850,000 below. Quote the artifacts, not an
+# ABI v18 adds the LinuxIdentity table and the platform axis (+16,384 bytes on
+# x86_64). The four committed artifacts are 8,278,200 (x86) / 8,683,056
+# (x86_64) / 8,329,760 (arm64) / 6,263,064 (armv7), so 8,683,056 x 1.02 =
+# 8,856,717.12 rounds up to the 8,860,000 below. Quote the artifacts, not an
 # earlier build: the number is derived from them, and a comment naming a
 # superseded size reads as if the ceiling had drifted from its own rule.
-MAX_BYTES=${MAX_BYTES:-8850000}
+MAX_BYTES=${MAX_BYTES:-8860000}
 LIB=$OUT_DIR/libminicronet.so
 READELF=$CHROMIUM_SRC/third_party/llvm-build/Release+Asserts/bin/llvm-readelf
 NM=$CHROMIUM_SRC/third_party/llvm-build/Release+Asserts/bin/llvm-nm

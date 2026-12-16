@@ -33,6 +33,7 @@ h2 capture.  h3 is independent of that TCP path.
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime
 import json
 import os
@@ -56,6 +57,47 @@ DEFAULT_URL = {
     "h3": "https://quic.tools.scrapfly.io/api/fp/quic",
 }
 PROBE_PROTOCOL = {"h1": "h1", "h2": "native", "h3": "h3"}
+
+# The reference captures are Windows.  The same release also ships a Linux
+# build, whose only wire difference is HTTP/2 SETTINGS_ENABLE_PUSH: Linux omits
+# it through 106 and sends it from 107.  profiles/linux/identity.json records
+# that boundary as the fact source; never hard-code a major here.
+ACTIVE_PLATFORM = "windows"
+
+
+def linux_identity(major):
+    path = ROOT / "profiles/linux/identity.json"
+    if not path.is_file():
+        return None
+    data = json.loads(path.read_text())
+    for row in data.get("profiles", []):
+        if int(row.get("major", -1)) == int(major):
+            return row
+    return None
+
+
+def adapt_reference_for_platform(major, protocol, reference):
+    """Return a reference shaped for ACTIVE_PLATFORM.
+
+    Windows is the stored reference and passes through unchanged.  On Linux the
+    SETTINGS_ENABLE_PUSH line is removed at releases whose identity row says the
+    Linux build does not send it.  A missing or disagreeing identity row is left
+    alone so the live probe is compared against the real capture, not a guess.
+    """
+    if ACTIVE_PLATFORM != "linux" or protocol != "h2":
+        return reference
+    row = linux_identity(major)
+    if row is None or row.get("linux_send_http2_enable_push_setting") is not False:
+        return reference
+    adapted = []
+    for record in reference:
+        clone = copy.deepcopy(record)
+        for frame in (clone.get("http2") or {}).get("sent_frames") or []:
+            if frame.get("frame_type") == "SETTINGS" and isinstance(frame.get("settings"), list):
+                frame["settings"] = [line for line in frame["settings"]
+                                     if "ENABLE_PUSH" not in str(line)]
+        adapted.append(clone)
+    return adapted
 
 # GREASE is per-connection by design.  The stable comparison removes it; the
 # stochastic check (not this matrix) is the place that asserts it was present.
@@ -307,6 +349,10 @@ def probe_env():
     env = dict(os.environ)
     env["LD_LIBRARY_PATH"] = str(CORE_DIR) + (
         ":" + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
+    # Always pass the platform explicitly. Leaving it unset makes the Core
+    # resolve Auto to the host platform, so a Linux runner probing "windows"
+    # would silently send a Linux identity against a Windows reference.
+    env["MINICRONET_PLATFORM"] = ACTIVE_PLATFORM
     return env
 
 
@@ -501,6 +547,7 @@ def check_h2(major, profile, issuer, repeat, delay, retry):
             },
         }
 
+    reference = adapt_reference_for_platform(major, "h2", reference)
     checks = compare_h2(major, reference, http2_records)
     return {
         "protocol": "h2",
@@ -699,7 +746,11 @@ def summarize(results):
 
 
 def main(argv):
+    global ACTIVE_PLATFORM
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--platform", choices=("windows", "linux", "macos", "auto"),
+                        default="windows",
+                        help="which platform build to probe; references are adjusted for linux")
     parser.add_argument("--from-major", type=int, default=86)
     parser.add_argument("--to-major", type=int, default=156)
     parser.add_argument("--protocols", default="h2,h3",
@@ -714,6 +765,7 @@ def main(argv):
     parser.add_argument("--summary-only", action="store_true")
     parser.add_argument("--fail-fast", action="store_true")
     args = parser.parse_args(argv)
+    ACTIVE_PLATFORM = args.platform
 
     protocols = [p.strip() for p in args.protocols.split(",") if p.strip()]
     unknown = [p for p in protocols if p not in DEFAULT_URL]
@@ -769,6 +821,7 @@ def main(argv):
         "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "range": [args.from_major, args.to_major],
         "protocols": protocols,
+        "platform": ACTIVE_PLATFORM,
         "repeat": args.repeat,
         "tcp_tls": {
             "issuer": issuer,
