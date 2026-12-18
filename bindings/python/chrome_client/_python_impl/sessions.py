@@ -2231,7 +2231,6 @@ class _AsyncState(object):
         if self.closed:
             return
         self.notify_calls += 1
-        self._sample_native()
         if self.stream and self.buffered >= STREAM_BUFFER_LIMIT:
             if not self.throttled:
                 self.throttled = True
@@ -2290,7 +2289,6 @@ class _AsyncState(object):
                 self._fail(map_native_error(message or "request failed"))
             if self.closed:
                 return
-        self._sample_native()
         if len(events) == batch:
             # The requested ceiling, not an empty queue, ended the drain, so
             # nothing else will wake us: re-arm explicitly.  A narrowed batch
@@ -2355,7 +2353,11 @@ class _AsyncState(object):
 
     @property
     def buffer_stats(self):
-        """Returns the Python and Rust buffer high-water marks and pauses."""
+        """Returns the Python and Rust buffer high-water marks and pauses.
+
+        Rust statistics are sampled only when requested, so diagnostic reads do
+        not add a native mutex/FFI round trip to each asyncio wakeup.
+        """
         self._sample_native()
         return {
             "python_peak": self.python_buffer_peak,
@@ -2453,7 +2455,6 @@ class _AsyncState(object):
     def finish(self, cancel=False):
         if self.closed:
             return
-        self._sample_native()
         self.closed = True
         self._cancel_timer()
         if cancel:
@@ -3037,7 +3038,8 @@ class BaseSession(object):
                                  "or None")
         self.cache_max_bytes = cache_max_bytes
         #: ``(host, path) -> body size last seen``, bounded by _CACHE_HINT_SIZE.
-        self._body_size_hint = OrderedDict()
+        # Sessions without this optional policy do not need a hint container.
+        self._body_size_hint = OrderedDict() if cache_max_bytes is not None else None
         if headers:
             self.headers.update(headers)
         self.cookies = cookiejar_from_dict(cookies) \
@@ -3802,10 +3804,10 @@ class BaseSession(object):
             raise InvalidProxyURL(
                 "binding() needs a URL to resolve the session's per-scheme "
                 "proxies= mapping; pass binding(url)")
-        return self._binding(None, proxy, None, None, url, None, None)
+        return self._binding(None, proxy, None, None, url)
 
     def _binding(self, impersonate, proxy, verify, http_version, url=None,
-                 request_proxy=None, request_proxies=None, *,
+                 request_proxies=None, *,
                  result_type=SessionBinding):
         """Resolves one request into the transport context it will use.
 
@@ -3819,7 +3821,6 @@ class BaseSession(object):
             verify: Per-request certificate policy, or ``None``.
             http_version: Per-request protocol pin, or ``None``.
             url: The request URL, for ``proxy_auth`` scoping.
-            request_proxy: The caller's per-request ``proxy=`` argument.
             request_proxies: The caller's per-request ``proxies=`` mapping.
             result_type: ``SessionBinding`` for callers, ``EngineConfig`` for
                 the cache. Both take the same resolved fields by keyword.
@@ -3856,8 +3857,7 @@ class BaseSession(object):
             verify_flag = bool(verify)
         username, password = url_user, url_password
         if username is None and self.proxy_auth \
-                and self._proxy_auth_applies(proxy, url, request_proxy,
-                                            request_proxies):
+                and self._proxy_auth_applies(proxy, url, request_proxies):
             username, password = self.proxy_auth
         return result_type(
             # Normalise here, not only in __init__: a per-call ``impersonate=``
@@ -3937,7 +3937,7 @@ class BaseSession(object):
         return data
 
     def _engine_config(self, impersonate, proxy, verify, http_version, url=None,
-                        request_proxy=None, request_proxies=None):
+                        request_proxies=None):
         """Wraps the resolved binding in the engine cache key.
 
         The key is the binding, and nothing else: every
@@ -3950,7 +3950,6 @@ class BaseSession(object):
             verify: Per-request certificate policy, or ``None``.
             http_version: Per-request protocol pin, or ``None``.
             url: The request URL, for ``proxy_auth`` scoping.
-            request_proxy: The caller's per-request ``proxy=`` argument.
             request_proxies: The caller's per-request ``proxies=`` mapping.
 
         Returns:
@@ -3959,11 +3958,10 @@ class BaseSession(object):
         # Build only the object the cache needs, not a second keyed object
         # plus an intermediate dict on every request (including cache hits).
         return self._binding(impersonate, proxy, verify, http_version, url,
-                             request_proxy, request_proxies,
+                             request_proxies,
                              result_type=EngineConfig)
 
-    def _proxy_auth_applies(self, rule, url=None, request_proxy=None,
-                            request_proxies=None):
+    def _proxy_auth_applies(self, rule, url=None, request_proxies=None):
         """True when *rule* is the proxy this session's ``proxy_auth`` belongs to.
 
         ``proxy_auth`` is configured once on the session, while an Engine -- and
@@ -3973,8 +3971,8 @@ class BaseSession(object):
         pool.
 
         The session names its proxy directly (``proxy=``) or through the
-        ``proxies`` mapping, and a single call may override either, so all four
-        spellings are candidates. When none of them names a proxy there is
+        ``proxies`` mapping, and a single call may override mapping entries.
+        When none of the session spellings names a proxy there is
         nothing to scope against and the request's own proxy is the only
         candidate, which is what makes the credentials apply there.
         """
@@ -4080,7 +4078,7 @@ class BaseSession(object):
         # configured, and a per-request mapping can select a different one.
         config = self._engine_config(
             impersonate, self._effective_proxy(url, proxy, proxies), verify,
-            http_version, url, proxy, proxies)
+            http_version, url, proxies)
         return self._engines.get(config)
 
     def _lease(self, url, impersonate, proxy, proxies, verify, http_version):
@@ -4107,7 +4105,7 @@ class BaseSession(object):
         self._ensure_open()
         config = self._engine_config(
             impersonate, self._effective_proxy(url, proxy, proxies), verify,
-            http_version, url, proxy, proxies)
+            http_version, url, proxies)
         return self._engines.acquire(config)
 
     def _throwaway_slot(self, config):
@@ -4569,7 +4567,7 @@ class BaseSession(object):
                     continue
         return fresh
 
-    def _jar_holds(self, row, url):
+    def _jar_holds(self, row):
         """Whether the session jar corroborates a stored row.
 
         Only a row the jar actually holds is a session value worth restoring.
@@ -4578,9 +4576,6 @@ class BaseSession(object):
 
         Args:
             row: A 9-tuple from :meth:`EngineSlot.cookies`.
-            url: The request URL, used to check the jar the same way the store
-                scoped the row.
-
         Returns:
             ``True`` when the jar holds this exact ``(domain, path, name)``.
         """
@@ -4669,7 +4664,7 @@ class BaseSession(object):
             for row in previous:
                 if (row[2], row[3], row[0]) in kept:
                     continue
-                if not self._jar_holds(row, url):
+                if not self._jar_holds(row):
                     # ``previous`` is read from the shared store, so under
                     # concurrency it can also hold the value ANOTHER request
                     # borrowed for the same triple. Restoring that value would
@@ -5241,14 +5236,13 @@ class BaseSession(object):
     def _prepare_call(self, values):
         """Splits a ``request()`` call into a ``Request`` plus transport options.
 
-        Takes ``locals()`` from the caller so the sync and async signatures stay
-        identical without repeating 40 argument names three times.
+        Reads the caller's ``locals()`` snapshot so the sync and async signatures
+        stay identical without repeating 40 argument names three times. The
+        mapping is neither copied nor modified.
         """
-        values = dict(values)
-        values.pop("self", None)
-        method = values.pop("method")
-        url = values.pop("url")
-        request_context = values.pop("request_context", None)
+        method = values["method"]
+        url = values["url"]
+        request_context = values.get("request_context")
         header_order, form_boundary = self.header_order, self.form_boundary
         if values.get("extra_fp") is not None:
             header_order, form_boundary = validate_extra_fp(values["extra_fp"])
@@ -6025,6 +6019,8 @@ class AsyncSession(BaseSession):
             max_sockets_per_group=max_sockets_per_group,
             header_policy=header_policy,
             header_allow=header_allow,
+            strip_authorization=strip_authorization,
+            take_body_buffers=take_body_buffers,
             cache_max_bytes=cache_max_bytes,
         )
         self.max_clients = max_clients
@@ -6322,9 +6318,6 @@ class AsyncSession(BaseSession):
             state.finish(cancel=True)
             raise
         response = execution.new_response(async_mode=True)
-        # Diagnostic handle for the wakeup and buffer counters.  Private: the
-        # public surface remains the response and its body.
-        response._async_state = state
         if options.get("default_encoding") is not None:
             response.default_encoding = options["default_encoding"]
         if stream:
@@ -6347,6 +6340,10 @@ class AsyncSession(BaseSession):
                 stream_permit.transfer()
         else:
             response.content = b"".join(state.body) if state.body is not None else b""
+            # The joined bytes now own the response body; release all per-chunk
+            # objects before callbacks run or the response is returned.
+            if state.body is not None:
+                state.body.clear()
             state.finish()
             callback = options.get("content_callback")
             if callback is not None:

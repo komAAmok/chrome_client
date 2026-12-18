@@ -401,6 +401,10 @@ with Session(impersonate="chrome_155") as session:
 
 ## 文档
 
+`cache_max_bytes` 是 facade 的缓存策略提示：根据 endpoint 已有的响应体大小，
+后续超过阈值的请求使用 `cache_mode="no_store"`。它不影响首次响应，也不限制响应体大小；
+显式传入的 `cache_mode` 优先。
+
 - [English README](https://github.com/komAAmok/chrome_client/blob/main/README.en.md)
 - [兼容边界](https://github.com/komAAmok/chrome_client/blob/main/docs/COMPATIBILITY_BOUNDARY.md)
 - [构建说明](https://github.com/komAAmok/chrome_client/blob/main/docs/BUILD.md)

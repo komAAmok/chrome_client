@@ -1523,7 +1523,7 @@ class EngineOptionForwardingTests(unittest.TestCase):
     defect.
     """
 
-    def _forwarded(self, **session_options):
+    def _forwarded(self, session_class=chrome_client.Session, **session_options):
         """Returns the kwargs ``engine.request`` received for one call."""
         recorded = {}
 
@@ -1536,11 +1536,14 @@ class EngineOptionForwardingTests(unittest.TestCase):
         class _Slot:
             engine = _Engine()
 
-        with chrome_client.Session(**session_options) as session:
+        session = session_class(**session_options)
+        try:
             prepared = session.prepare_request(
                 chrome_client.Request("GET", "http://127.0.0.1:1/"))
             with self.assertRaises(chrome_client.RequestException):
                 session._native_request(_Slot(), prepared, None, True, None, None)
+        finally:
+            session.close()
         return recorded
 
     def test_take_body_buffers_reaches_the_engine(self):
@@ -1557,6 +1560,15 @@ class EngineOptionForwardingTests(unittest.TestCase):
         recorded = self._forwarded(strip_authorization=True)
         self.assertIn(True, recorded.get("positional", ()),
                       "strip_authorization is the eleventh positional argument")
+
+    def test_async_constructor_options_reach_the_engine(self):
+        recorded = self._forwarded(
+            chrome_client.AsyncSession,
+            strip_authorization=True, take_body_buffers=True)
+        self.assertIn(True, recorded.get("positional", ()),
+                      "AsyncSession must forward strip_authorization")
+        self.assertIs(recorded.get("take_body_buffers"), True,
+                      "AsyncSession must forward take_body_buffers")
 
 
 class Py36BindingShapeTests(unittest.TestCase):

@@ -166,7 +166,7 @@ class CacheCeilingTests(unittest.TestCase):
     def test_no_ceiling_leaves_the_hint_alone(self):
         with chrome_client.Session() as session:
             session._note_body_size("https://example.com/big", 4096)
-            self.assertEqual(session._body_size_hint, {})
+            self.assertIsNone(session._body_size_hint)
             self.assertIsNone(session._effective_cache_mode(
                 "https://example.com/big", None))
 

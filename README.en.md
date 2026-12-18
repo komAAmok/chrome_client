@@ -433,6 +433,10 @@ are deliberate:
 
 ## Documentation
 
+`cache_max_bytes` is a facade cache policy hint: a previously observed endpoint
+response size above the threshold selects `cache_mode="no_store"` for later requests.
+It does not affect the first response or cap body size; an explicit `cache_mode` wins.
+
 - [Chinese README](https://github.com/komAAmok/chrome_client/blob/main/README.md)
 - [Compatibility boundary](https://github.com/komAAmok/chrome_client/blob/main/docs/COMPATIBILITY_BOUNDARY.md)
 - [Building](https://github.com/komAAmok/chrome_client/blob/main/docs/BUILD.md)

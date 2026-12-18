@@ -116,6 +116,9 @@ SURFACE = {
     "max_clients": "REQUEST",
     # Body-lifetime stream budget, resolved by the asyncio facade; no ABI field.
     "max_active_streams": "REQUEST",
+    # Facade policy hint: a learned endpoint size can select no_store; this
+    # does not configure Chromium's cache or cap the response body.
+    "cache_max_bytes": "FACADE",
     # ---- facade only: containers, hooks, auth, environment
     "headers": "FACADE",
     "cookies": "FACADE",

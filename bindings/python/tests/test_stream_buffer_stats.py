@@ -73,10 +73,11 @@ class StreamBufferStatsTests(unittest.TestCase):
         # bounded by a few chunks rather than a whole batch.
         self.assertLessEqual(stats["python_peak"],
                              STREAM_BUFFER_LIMIT + 4 * 65536, stats)
-        # The Rust side pauses after adding the chunk that crossed the ceiling,
-        # so one chunk of overshoot is expected; a whole body is not.
+        # Core reads can be 128 KiB even though this fixture writes 64 KiB at
+        # a time. Pause crosses from the callback runner to the network
+        # sequence, so allow one maximum Core read in flight.
         self.assertLessEqual(stats["native_peak"],
-                             STREAM_BUFFER_LIMIT + 65536, stats)
+                             STREAM_BUFFER_LIMIT + 128 * 1024, stats)
         self.assertFalse(stats["native_paused"], stats)
 
 

@@ -226,8 +226,8 @@ class CookieIsolationTests(unittest.TestCase):
                         None, False, False, False, None)
             own = ("k", "S", "127.0.0.1", "/",
                    None, False, False, False, None)
-            self.assertFalse(session._jar_holds(borrowed, url))
-            self.assertTrue(session._jar_holds(own, url))
+            self.assertFalse(session._jar_holds(borrowed))
+            self.assertTrue(session._jar_holds(own))
 
     def test_a_request_scoped_value_does_not_replace_the_session_value(self):
         with chrome_client.Session(trust_env=False) as session:

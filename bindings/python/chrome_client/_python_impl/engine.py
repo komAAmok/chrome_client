@@ -1077,8 +1077,11 @@ class EngineCache(object):
                 # Miss. Claim the construction under the lock -- one claim per
                 # key, so two threads cannot build the same engine twice -- and
                 # build it OUTSIDE the lock. EngineConfig.build() creates a whole
-                # Chromium URLRequestContext (its own thread, socket pool, DNS and
-                # TLS session caches) and measures p50 4.24 ms / max 8.07 ms;
+                # Chromium URLRequestContext with its own socket pool, DNS and TLS
+                # session caches. The Core shares one MiniCronetNet thread across
+                # contexts (`Engine::task_runner()` returns the Runtime runner in
+                # core/source/engine.cc). Context creation measures p50 4.24 ms /
+                # max 8.07 ms;
                 # holding the lock across it made every other thread's HIT and
                 # EVICTION queue behind it (measured: a concurrent hit's max went
                 # from 0.392 ms to 17.013 ms when one build was mixed in).
@@ -1161,8 +1164,9 @@ class EngineCache(object):
                 # A cache that has never hit and keeps evicting is not a
                 # performance smell, it is a configuration mismatch: every one of
                 # those evictions built and tore down a whole Chromium
-                # ``URLRequestContext`` (its own thread, socket pool, DNS cache and
-                # TLS session cache) and opened a fresh TCP connection.  The counter
+                # ``URLRequestContext`` (its own socket pool, DNS cache and TLS
+                # session cache; all contexts share the Core network thread) and
+                # opened a fresh TCP connection. The counter
                 # existed but nobody read it; README documents the same measurement,
                 # and `docs/LESSONS.md` 29 is why it is worth interrupting the
                 # caller over.  Threshold: eight evictions with zero hits, or twice
