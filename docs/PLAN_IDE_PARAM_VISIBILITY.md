@@ -288,6 +288,9 @@ PyCharm 里依旧只有 `url`/`params`。
   `Session.put/patch` 的 `json` 位置参数已改为关键字；`send(request, ...)` 的 19 个
   options 已从 `**options: Any` 展开为显式参数（`request()` 参数的子集 +
   `native_redirects`/`python_redirects`）。
+- 后续运行时复核发现 `native_redirects` / `python_redirects` 没有消费者，且真实 `send()`
+  只接受关键字 options；当前生成签名已移除这两个空选项、加入 `allow_redirects` 并标为
+  keyword-only。Core 路径拒绝未知名字，自定义 adapter 的扩展关键字仍会转发。
 - 验证：审计 0 error；mypy 存根 0 错误；pyright `.pyi` 诊断与改动前完全相同（8 条既有项）；
   参数覆盖测试——正面 30+ 个关键字全部通过，负面 `chrome_200`/`timout` 被 mypy 与
   pyright 同时标红；回归 103 用例 OK（2 skip 既有）。

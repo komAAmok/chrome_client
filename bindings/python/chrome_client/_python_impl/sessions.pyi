@@ -434,7 +434,8 @@ class _StreamFlag(int):
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
-                payloads. Passing both raises ``ValueError``.
+                payloads. It cannot be combined with ``data=``, ``json=`` or
+                ``files=``; conflicts raise ``ValueError``.
             impersonate: Profile override for this call, either an exact
                 ``chrome_<major>`` name or a curl_cffi ``chrome<major>`` alias.
             proxy: Proxy URL for this call; wins over ``proxies``.
@@ -525,7 +526,8 @@ class _AsyncStreamFlag(int):
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
-                payloads. Passing both raises ``ValueError``.
+                payloads. It cannot be combined with ``data=``, ``json=`` or
+                ``files=``; conflicts raise ``ValueError``.
             impersonate: Profile override for this call, either an exact
                 ``chrome_<major>`` name or a curl_cffi ``chrome<major>`` alias.
             proxy: Proxy URL for this call; wins over ``proxies``.
@@ -1103,7 +1105,8 @@ class Session(BaseSession):
             json: JSON body. Implies ``Content-Type: application/json`` unless
                 a header already sets it.
             content: Raw body bytes; an alternative to ``data=`` for
-                pre-encoded payloads. Passing both raises ``ValueError``.
+                pre-encoded payloads. It cannot be combined with ``data=``,
+                ``json=`` or ``files=``; conflicts raise ``ValueError``.
             impersonate: Profile override for this call, either an exact
                 ``chrome_<major>`` name or a curl_cffi ``chrome<major>`` alias.
             proxy: Proxy URL for this call; wins over ``proxies``.
@@ -1151,7 +1154,9 @@ class Session(BaseSession):
     def send(
         self,
         request: PreparedRequest,
+        *,
         timeout: Timeout = None,
+        allow_redirects: Optional[bool] = None,
         proxies: Optional[Proxies] = None,
         stream: Optional[bool] = None,
         verify: Optional[Verify] = None,
@@ -1167,8 +1172,6 @@ class Session(BaseSession):
         priority: RequestPriority = None,
         content_callback: Optional[ContentCallback] = None,
         raise_for_status: Optional[bool] = None,
-        native_redirects: Optional[bool] = None,
-        python_redirects: Optional[bool] = None,
     ) -> Response:
         """Sends a prepared request, as ``requests.Session.send`` does.
 
@@ -1177,6 +1180,7 @@ class Session(BaseSession):
                 whose URL matches a non-default adapter is delegated to that
                 adapter.
             timeout: One deadline or ``(connect, read)``.
+            allow_redirects: ``False`` returns the first 3xx instead of following it.
             proxies: Per-call proxy mapping, merged over the session's.
             stream: ``True`` leaves the body unread so ``iter_content`` can consume it
                 incrementally.
@@ -1196,10 +1200,6 @@ class Session(BaseSession):
             content_callback: Called with the fully buffered body on non-streaming
                 requests.
             raise_for_status: Check the response before returning it.
-            native_redirects: ``True`` lets Chromium follow redirects internally (the
-                default).
-            python_redirects: ``True`` follows redirects from Python instead, honouring
-                ``max_redirects``.
 
         Returns:
             The :class:`~chrome_client.Response`.
@@ -1276,7 +1276,8 @@ class Session(BaseSession):
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
-                payloads. Passing both raises ``ValueError``.
+                payloads. It cannot be combined with ``data=``, ``json=`` or
+                ``files=``; conflicts raise ``ValueError``.
             impersonate: Profile override for this call, either an exact
                 ``chrome_<major>`` name or a curl_cffi ``chrome<major>`` alias.
             proxy: Proxy URL for this call; wins over ``proxies``.
@@ -1362,7 +1363,8 @@ class Session(BaseSession):
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
-                payloads. Passing both raises ``ValueError``.
+                payloads. It cannot be combined with ``data=``, ``json=`` or
+                ``files=``; conflicts raise ``ValueError``.
             impersonate: Profile override for this call, either an exact
                 ``chrome_<major>`` name or a curl_cffi ``chrome<major>`` alias.
             proxy: Proxy URL for this call; wins over ``proxies``.
@@ -1447,7 +1449,8 @@ class Session(BaseSession):
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
-                payloads. Passing both raises ``ValueError``.
+                payloads. It cannot be combined with ``data=``, ``json=`` or
+                ``files=``; conflicts raise ``ValueError``.
             impersonate: Profile override for this call, either an exact
                 ``chrome_<major>`` name or a curl_cffi ``chrome<major>`` alias.
             proxy: Proxy URL for this call; wins over ``proxies``.
@@ -1530,7 +1533,8 @@ class Session(BaseSession):
             cert: Client certificate pair, combined PEM path, or per-call override;
                 presented only when the server asks.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
-                payloads. Passing both raises ``ValueError``.
+                payloads. It cannot be combined with ``data=``, ``json=`` or
+                ``files=``; conflicts raise ``ValueError``.
             impersonate: Profile override for this call, either an exact
                 ``chrome_<major>`` name or a curl_cffi ``chrome<major>`` alias.
             proxy: Proxy URL for this call; wins over ``proxies``.
@@ -1617,7 +1621,8 @@ class Session(BaseSession):
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
-                payloads. Passing both raises ``ValueError``.
+                payloads. It cannot be combined with ``data=``, ``json=`` or
+                ``files=``; conflicts raise ``ValueError``.
             impersonate: Profile override for this call, either an exact
                 ``chrome_<major>`` name or a curl_cffi ``chrome<major>`` alias.
             proxy: Proxy URL for this call; wins over ``proxies``.
@@ -1699,7 +1704,8 @@ class Session(BaseSession):
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
-                payloads. Passing both raises ``ValueError``.
+                payloads. It cannot be combined with ``data=``, ``json=`` or
+                ``files=``; conflicts raise ``ValueError``.
             impersonate: Profile override for this call, either an exact
                 ``chrome_<major>`` name or a curl_cffi ``chrome<major>`` alias.
             proxy: Proxy URL for this call; wins over ``proxies``.
@@ -1781,7 +1787,8 @@ class Session(BaseSession):
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
-                payloads. Passing both raises ``ValueError``.
+                payloads. It cannot be combined with ``data=``, ``json=`` or
+                ``files=``; conflicts raise ``ValueError``.
             impersonate: Profile override for this call, either an exact
                 ``chrome_<major>`` name or a curl_cffi ``chrome<major>`` alias.
             proxy: Proxy URL for this call; wins over ``proxies``.
@@ -1863,7 +1870,8 @@ class Session(BaseSession):
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
-                payloads. Passing both raises ``ValueError``.
+                payloads. It cannot be combined with ``data=``, ``json=`` or
+                ``files=``; conflicts raise ``ValueError``.
             impersonate: Profile override for this call, either an exact
                 ``chrome_<major>`` name or a curl_cffi ``chrome<major>`` alias.
             proxy: Proxy URL for this call; wins over ``proxies``.
@@ -1945,7 +1953,8 @@ class Session(BaseSession):
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
-                payloads. Passing both raises ``ValueError``.
+                payloads. It cannot be combined with ``data=``, ``json=`` or
+                ``files=``; conflicts raise ``ValueError``.
             impersonate: Profile override for this call, either an exact
                 ``chrome_<major>`` name or a curl_cffi ``chrome<major>`` alias.
             proxy: Proxy URL for this call; wins over ``proxies``.
@@ -2396,7 +2405,9 @@ class AsyncSession(BaseSession):
     async def send(
         self,
         request: PreparedRequest,
+        *,
         timeout: Timeout = None,
+        allow_redirects: Optional[bool] = None,
         proxies: Optional[Proxies] = None,
         stream: Optional[bool] = None,
         verify: Optional[Verify] = None,
@@ -2412,8 +2423,6 @@ class AsyncSession(BaseSession):
         priority: RequestPriority = None,
         content_callback: Optional[ContentCallback] = None,
         raise_for_status: Optional[bool] = None,
-        native_redirects: Optional[bool] = None,
-        python_redirects: Optional[bool] = None,
     ) -> AsyncResponse:
         """Sends a prepared request.
 
@@ -2422,6 +2431,7 @@ class AsyncSession(BaseSession):
                 whose URL matches a non-default adapter is delegated to that
                 adapter.
             timeout: One deadline or ``(connect, read)``.
+            allow_redirects: ``False`` returns the first 3xx instead of following it.
             proxies: Per-call proxy mapping, merged over the session's.
             stream: ``True`` leaves the body unread so ``iter_content`` can consume it
                 incrementally.
@@ -2441,10 +2451,6 @@ class AsyncSession(BaseSession):
             content_callback: Called with the fully buffered body on non-streaming
                 requests.
             raise_for_status: Check the response before returning it.
-            native_redirects: ``True`` lets Chromium follow redirects internally (the
-                default).
-            python_redirects: ``True`` follows redirects from Python instead, honouring
-                ``max_redirects``.
 
         Returns:
             The :class:`~chrome_client.AsyncResponse`.
@@ -2513,7 +2519,8 @@ class AsyncSession(BaseSession):
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
-                payloads. Passing both raises ``ValueError``.
+                payloads. It cannot be combined with ``data=``, ``json=`` or
+                ``files=``; conflicts raise ``ValueError``.
             impersonate: Profile override for this call, either an exact
                 ``chrome_<major>`` name or a curl_cffi ``chrome<major>`` alias.
             proxy: Proxy URL for this call; wins over ``proxies``.
@@ -2599,7 +2606,8 @@ class AsyncSession(BaseSession):
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
-                payloads. Passing both raises ``ValueError``.
+                payloads. It cannot be combined with ``data=``, ``json=`` or
+                ``files=``; conflicts raise ``ValueError``.
             impersonate: Profile override for this call, either an exact
                 ``chrome_<major>`` name or a curl_cffi ``chrome<major>`` alias.
             proxy: Proxy URL for this call; wins over ``proxies``.
@@ -2681,7 +2689,8 @@ class AsyncSession(BaseSession):
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
-                payloads. Passing both raises ``ValueError``.
+                payloads. It cannot be combined with ``data=``, ``json=`` or
+                ``files=``; conflicts raise ``ValueError``.
             impersonate: Profile override for this call, either an exact
                 ``chrome_<major>`` name or a curl_cffi ``chrome<major>`` alias.
             proxy: Proxy URL for this call; wins over ``proxies``.
@@ -2763,7 +2772,8 @@ class AsyncSession(BaseSession):
             cert: Client certificate pair, combined PEM path, or per-call override;
                 presented only when the server asks.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
-                payloads. Passing both raises ``ValueError``.
+                payloads. It cannot be combined with ``data=``, ``json=`` or
+                ``files=``; conflicts raise ``ValueError``.
             impersonate: Profile override for this call, either an exact
                 ``chrome_<major>`` name or a curl_cffi ``chrome<major>`` alias.
             proxy: Proxy URL for this call; wins over ``proxies``.
@@ -2845,7 +2855,8 @@ class AsyncSession(BaseSession):
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
-                payloads. Passing both raises ``ValueError``.
+                payloads. It cannot be combined with ``data=``, ``json=`` or
+                ``files=``; conflicts raise ``ValueError``.
             impersonate: Profile override for this call, either an exact
                 ``chrome_<major>`` name or a curl_cffi ``chrome<major>`` alias.
             proxy: Proxy URL for this call; wins over ``proxies``.
@@ -2927,7 +2938,8 @@ class AsyncSession(BaseSession):
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
-                payloads. Passing both raises ``ValueError``.
+                payloads. It cannot be combined with ``data=``, ``json=`` or
+                ``files=``; conflicts raise ``ValueError``.
             impersonate: Profile override for this call, either an exact
                 ``chrome_<major>`` name or a curl_cffi ``chrome<major>`` alias.
             proxy: Proxy URL for this call; wins over ``proxies``.
@@ -3009,7 +3021,8 @@ class AsyncSession(BaseSession):
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
-                payloads. Passing both raises ``ValueError``.
+                payloads. It cannot be combined with ``data=``, ``json=`` or
+                ``files=``; conflicts raise ``ValueError``.
             impersonate: Profile override for this call, either an exact
                 ``chrome_<major>`` name or a curl_cffi ``chrome<major>`` alias.
             proxy: Proxy URL for this call; wins over ``proxies``.
@@ -3091,7 +3104,8 @@ class AsyncSession(BaseSession):
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
-                payloads. Passing both raises ``ValueError``.
+                payloads. It cannot be combined with ``data=``, ``json=`` or
+                ``files=``; conflicts raise ``ValueError``.
             impersonate: Profile override for this call, either an exact
                 ``chrome_<major>`` name or a curl_cffi ``chrome<major>`` alias.
             proxy: Proxy URL for this call; wins over ``proxies``.
@@ -3173,7 +3187,8 @@ class AsyncSession(BaseSession):
             json: JSON body. Implies ``Content-Type: application/json`` unless a header
                 already sets it.
             content: Raw body bytes; an alternative to ``data=`` for pre-encoded
-                payloads. Passing both raises ``ValueError``.
+                payloads. It cannot be combined with ``data=``, ``json=`` or
+                ``files=``; conflicts raise ``ValueError``.
             impersonate: Profile override for this call, either an exact
                 ``chrome_<major>`` name or a curl_cffi ``chrome<major>`` alias.
             proxy: Proxy URL for this call; wins over ``proxies``.

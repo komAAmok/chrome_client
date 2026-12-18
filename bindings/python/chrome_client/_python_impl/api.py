@@ -53,10 +53,6 @@ _SESSION_ONLY = ("base_url", "default_headers", "trust_env", "max_engines",
                  # module-level API (measured on the 0.2.18 wheel).
                  "proxy_auth", "platform", "header_policy")
 
-#: Options curl_cffi accepts that the synchronous path has no equivalent for.
-#: Dropped rather than forwarded: ``Session`` would reject the keyword.
-_IGNORED_ON_SYNC_PATH = ("max_clients", "max_active_streams")
-
 _lock = threading.Lock()
 _shared = {"session": None, "pid": None}
 
@@ -103,18 +99,20 @@ def request(method, url, **kwargs):
 
     Constructor-only options such as ``base_url`` and ``max_engines`` create a
     private session for this call. Other calls reuse the process-wide session.
+    AsyncSession-only limits such as max_clients and max_active_streams are
+    rejected by this synchronous API.
     """
     # Only a value actually supplied builds a private session; `params=None` from
     # the `get()` shim must not cost a whole Chromium context. The test is
     # presence, not truthiness: `trust_env=False` and `cache=False` are
     # meaningful values, and dropping them silently fell back to the shared
     # session's defaults -- the one thing this facade promises never to do.
-    constructor = {name: kwargs.pop(name) for name in _SESSION_ONLY
-                   if name in kwargs and kwargs[name] is not None}
-    # curl_cffi accepts these on every verb, but there is no synchronous
-    # equivalent, so they are accepted and dropped rather than raising.
-    for name in _IGNORED_ON_SYNC_PATH:
-        kwargs.pop(name, None)
+    constructor = {}
+    for name in _SESSION_ONLY:
+        if name in kwargs:
+            value = kwargs.pop(name)
+            if value is not None:
+                constructor[name] = value
     if constructor:
         with Session(**constructor) as private:
             return private.request(method, url, **kwargs)

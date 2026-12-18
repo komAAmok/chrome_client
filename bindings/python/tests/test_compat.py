@@ -836,6 +836,24 @@ class RequestsSurfaceTests(Base):
             with self.assertRaises(ValueError):
                 session.send(request)
 
+    def test_send_rejects_unconsumed_options(self):
+        with chrome_client.Session() as session:
+            prepared = session.prepare_request(
+                chrome_client.Request("GET", self.url))
+            for name in ("native_redirects", "unknown_option"):
+                with self.subTest(option=name):
+                    with self.assertRaisesRegex(TypeError, name):
+                        session.send(prepared, **{name: True})
+
+        async def run():
+            async with chrome_client.AsyncSession() as session:
+                prepared = session.prepare_request(
+                    chrome_client.Request("GET", self.url))
+                with self.assertRaisesRegex(TypeError, "native_redirects"):
+                    await session.send(prepared, native_redirects=True)
+
+        self.run_async(run())
+
     def test_invalid_json_body_is_a_RequestException(self):
         """Non-finite JSON must raise ``InvalidJSONError``, not bare ValueError.
 
@@ -886,6 +904,38 @@ class RequestsSurfaceTests(Base):
         self.assertEqual(response.status_code, 418)
         self.assertEqual(response.content, b"stub")
         self.assertEqual(len(adapter.calls), 1)
+
+    def test_custom_adapter_receives_extension_kwargs_for_sync_and_async_send(self):
+        seen = []
+
+        class Extended(chrome_client.BaseAdapter):
+            def send(self, request, trace_id=None, **kwargs):
+                seen.append((trace_id, kwargs))
+                response = chrome_client.Response()
+                response.status_code = 200
+                response.url = request.url
+                response.content = b"stub"
+                return response
+
+            def close(self):
+                pass
+
+        with chrome_client.Session() as session:
+            session.mount("http://", Extended())
+            prepared = session.prepare_request(
+                chrome_client.Request("GET", self.url))
+            session.send(prepared, trace_id="sync")
+
+        async def run():
+            async with chrome_client.AsyncSession() as session:
+                session.mount("http://", Extended())
+                prepared = session.prepare_request(
+                    chrome_client.Request("GET", self.url))
+                await session.send(prepared, trace_id="async")
+
+        self.run_async(run())
+        self.assertEqual([item[0] for item in seen], ["sync", "async"])
+        self.assertTrue(all("timeout" in kwargs for _, kwargs in seen))
 
     def test_custom_adapter_receives_session_transport_defaults(self):
         """A mounted adapter is still called through the Session.
@@ -1510,6 +1560,48 @@ class CurlCffiSurfaceTests(Base):
                                    content_callback=chunks.append).json()
         self.assertEqual(payload["body"], "exact-bytes")
         self.assertEqual(len(chunks), 1)
+
+    def test_empty_fixed_bodies_keep_zero_length_framing(self):
+        empty_values = (b"", bytearray(), memoryview(b""), "")
+        with chrome_client.Session() as session:
+            session.send = lambda prepared, **_options: prepared
+            for value in empty_values:
+                for name in ("data", "content"):
+                    with self.subTest(kind=name, value_type=type(value).__name__):
+                        prepared = session.post(self.url, **{name: value})
+                        self.assertEqual(prepared.body, b"")
+                        self.assertEqual(prepared.headers.get("Content-Length"), "0")
+
+        async def run():
+            async with chrome_client.AsyncSession() as session:
+                async def capture(prepared, **_options):
+                    return prepared
+
+                session.send = capture
+                for value in empty_values:
+                    for name in ("data", "content"):
+                        with self.subTest(async_kind=name,
+                                          async_value_type=type(value).__name__):
+                            prepared = await session.post(
+                                self.url, **{name: value})
+                            self.assertEqual(prepared.body, b"")
+                            self.assertEqual(
+                                prepared.headers.get("Content-Length"), "0")
+
+        self.run_async(run())
+
+    def test_content_rejects_other_body_arguments_even_when_empty(self):
+        conflicts = (
+            {"data": b""},
+            {"json": {}},
+            {"files": {"upload": ("file.bin", b"payload")}},
+        )
+        with chrome_client.Session() as session:
+            for options in conflicts:
+                with self.subTest(options=options):
+                    with self.assertRaisesRegex(ValueError,
+                                                "content= cannot be combined"):
+                        session.post(self.url, content=b"raw", **options)
 
     def test_stream_context_manager_and_flag(self):
         with chrome_client.Session() as session:

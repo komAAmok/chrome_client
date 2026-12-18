@@ -82,6 +82,13 @@ _HEADER_CACHE_SIZE = 512
 #: are the repeated endpoints, and those are few.
 _CACHE_HINT_SIZE = 2048
 
+_SEND_OPTION_KEYS = frozenset({
+    "timeout", "proxies", "stream", "verify", "cert", "impersonate",
+    "proxy", "http_version", "allow_redirects", "max_response_bytes",
+    "default_encoding", "discard_cookies", "retry", "cache_mode",
+    "priority", "content_callback", "raise_for_status",
+})
+
 #: Hops Chromium follows inside one ``URLRequest``, from
 #: ``net::URLRequest::kMaxRedirects`` (net/url_request/url_request.h:110:
 #: "If request's redirect count is twenty, return a network error"). The Core
@@ -3341,7 +3348,7 @@ class BaseSession(object):
             method=request.method.upper() if request.method else "GET",
             url=self._absolute_url(request.url),
             files=request.files,
-            data=request.data or None,
+            data=request.data,
             json=request.json,
             headers=headers,
             params=merge_setting(request.params, self.params, dict_class=dict),
@@ -5040,6 +5047,8 @@ class BaseSession(object):
 
         A mounted adapter is called by the Session, so it must receive the
         session-level transport defaults when the call did not override them.
+        Adapter-specific extension keywords are forwarded unchanged, as they
+        are by requests.Session.send.
         """
         verify = options.get("verify")
         if verify is None:
@@ -5050,9 +5059,12 @@ class BaseSession(object):
         proxies = options.get("proxies")
         if proxies is None:
             proxies = self.proxies
-        return {"stream": bool(options.get("stream")),
-                "timeout": options.get("timeout"), "verify": verify,
-                "cert": cert, "proxies": proxies}
+        standard = {"stream": bool(options.get("stream")),
+                    "timeout": options.get("timeout"), "verify": verify,
+                    "cert": cert, "proxies": proxies}
+        extensions = {name: value for name, value in options.items()
+                      if name not in _SEND_OPTION_KEYS}
+        return dict(extensions, **standard)
 
     @staticmethod
     def _same_adapter_origin(first, second):
@@ -5253,8 +5265,12 @@ class BaseSession(object):
         data = values.get("data")
         files = values.get("files")
         if values.get("content") is not None:
-            if data:
-                raise ValueError("pass either data= or content=, not both")
+            conflicts = [name for name in ("data", "json", "files")
+                         if values.get(name) is not None]
+            if conflicts:
+                raise ValueError(
+                    "content= cannot be combined with %s=" %
+                    ", ".join(conflicts))
             data = values["content"]
         elif files and form_boundary:
             body, content_type = _multipart.encode_multipart(data, files,
@@ -5423,6 +5439,14 @@ class BaseSession(object):
             resolved["allow_redirects"] = self.allow_redirects
         return resolved
 
+    @staticmethod
+    def _validate_send_options(options):
+        """Rejects send keywords that the Core does not consume."""
+        unknown = set(options).difference(_SEND_OPTION_KEYS)
+        if unknown:
+            name = sorted(unknown)[0]
+            raise TypeError("send() got an unexpected keyword argument %r" % name)
+
 
     def _should_retry_status(self, retry, status_code, prepared, attempt):
         """True when a status-code retry is both configured and safe here.
@@ -5503,7 +5527,8 @@ class Session(BaseSession):
         """Sends one request and returns a :class:`Response`.
 
         Session defaults are used when an option is ``None``. ``params`` appends
-        query fields; ``data``/``json``/``content``/``files`` select the body;
+        query fields. ``data`` and ``files`` may be combined for multipart;
+        raw ``content`` cannot be combined with ``data``, ``json`` or ``files``.
         ``headers`` and ``cookies`` merge with session state. Transport overrides
         include ``timeout``, redirects, proxy, certificate verification, profile,
         HTTP version, response-size limit, cache mode and request priority.
@@ -5534,6 +5559,7 @@ class Session(BaseSession):
             # proxies= silently disappear on every mounted adapter.
             response = self._send_through_adapter(request, options)
             return self._finish_response(response, request, options)
+        self._validate_send_options(options)
         self._check_header_policy(request.headers)
         # Apply the policy to a COPY -- but only when the policy removes
         # something. ``send()`` takes a PreparedRequest the caller owns and
@@ -6080,6 +6106,7 @@ class AsyncSession(BaseSession):
             response = self._send_through_adapter(request, options)
             response = self._as_async_response(response)
             return self._finish_response(response, request, options)
+        self._validate_send_options(options)
         self._check_header_policy(request.headers)
         # Apply the policy to a COPY -- but only when the policy removes
         # something. ``send()`` takes a PreparedRequest the caller owns and

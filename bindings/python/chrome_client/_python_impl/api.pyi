@@ -12,7 +12,7 @@ matters, and :func:`close_shared_session` to drop the shared one.
 
 Passing a constructor-only option (``base_url``, ``default_headers``,
 ``trust_env``, ``max_engines``, ``user_agent``, ``accept_language``, ``cache``,
-``response_class``, ``proxy_auth``, ``max_clients``) builds a private session for
+``response_class``, ``proxy_auth``) builds a private session for
 that one call instead of reconfiguring the shared one.
 
     import chrome_client as requests
@@ -404,14 +404,13 @@ def request(
     header_policy: Optional[str] = None,
     response_class: ResponseClass = None,
     proxy_auth: AuthLike = None,
-    max_clients: Optional[int] = None,
 ) -> Response:
     """Sends one request through the shared session.
 
     Keyword options match :meth:`chrome_client.Session.request`. Constructor-only
     options (``base_url``, ``default_headers``, ``trust_env``, ``max_engines``,
     ``user_agent``, ``accept_language``, ``cache``, ``response_class``,
-    ``proxy_auth``, ``max_clients``, ``header_policy``) create a private session for this call, which
+    ``proxy_auth``, ``header_policy``) create a private session for this call, which
     is closed before returning.
 
     Args:
@@ -429,9 +428,9 @@ def request(
         hooks: Response hooks for this call.
         stream: ``True`` keeps the body unread for ``iter_content``.
         verify: ``True``/``False``/CA bundle path.
-        cert: Rejected; ABI v8 has no client-certificate setting.
+        cert: Client certificate pair, combined PEM path, or None. Presented only when the server asks.
         json: JSON body.
-        content: Raw body bytes; mutually exclusive with ``data=``.
+        content: Raw body bytes; mutually exclusive with ``data=``, ``json=`` and ``files=``.
         impersonate: Profile for this call, e.g. ``"chrome_155"``.
         proxy: Proxy URL for this call.
         http_version: Pin ``"v1"``/``"v2"``/``"v3"``.
@@ -458,7 +457,7 @@ def request(
         response_class: Private-session option: response class to instantiate.
         proxy_auth: Private-session option: ``(username, password)`` for the
             proxy.
-        max_clients: Accepted for curl_cffi parity; ignored on the sync path.
+
 
     Returns:
         The :class:`~chrome_client.Response`.
@@ -516,7 +515,6 @@ def get(
     header_policy: Optional[str] = None,
     response_class: ResponseClass = None,
     proxy_auth: AuthLike = None,
-    max_clients: Optional[int] = None,
 ) -> Response:
     """Sends a ``GET`` through the shared session.
 
@@ -534,9 +532,11 @@ def get(
         hooks: Response hooks for this call.
         stream: ``True`` keeps the body unread for ``iter_content``.
         verify: ``True``/``False``/CA bundle path.
-        cert: Rejected; ABI v8 has no client-certificate setting.
+        cert: Client certificate pair, combined PEM path, or None. Presented only when
+            the server asks.
         json: JSON body.
-        content: Raw body bytes; mutually exclusive with ``data=``.
+        content: Raw body bytes; mutually exclusive with ``data=``, ``json=`` and
+            ``files=``.
         impersonate: Profile for this call, e.g. ``"chrome_155"``.
         proxy: Proxy URL for this call.
         http_version: Pin ``"v1"``/``"v2"``/``"v3"``.
@@ -561,7 +561,6 @@ def get(
         header_policy: Private-session option: "compat" (default), "strict" or "drop".
         response_class: Private-session option: response class to instantiate.
         proxy_auth: Private-session option: ``(username, password)`` for the proxy.
-        max_clients: Accepted for curl_cffi parity; ignored on the sync path.
 
     Returns:
         The :class:`~chrome_client.Response`.
@@ -615,7 +614,6 @@ def options(
     header_policy: Optional[str] = None,
     response_class: ResponseClass = None,
     proxy_auth: AuthLike = None,
-    max_clients: Optional[int] = None,
 ) -> Response:
     """Sends an ``OPTIONS`` through the shared session.
 
@@ -633,9 +631,11 @@ def options(
         hooks: Response hooks for this call.
         stream: ``True`` keeps the body unread for ``iter_content``.
         verify: ``True``/``False``/CA bundle path.
-        cert: Rejected; ABI v8 has no client-certificate setting.
+        cert: Client certificate pair, combined PEM path, or None. Presented only when
+            the server asks.
         json: JSON body.
-        content: Raw body bytes; mutually exclusive with ``data=``.
+        content: Raw body bytes; mutually exclusive with ``data=``, ``json=`` and
+            ``files=``.
         impersonate: Profile for this call, e.g. ``"chrome_155"``.
         proxy: Proxy URL for this call.
         http_version: Pin ``"v1"``/``"v2"``/``"v3"``.
@@ -660,7 +660,6 @@ def options(
         header_policy: Private-session option: "compat" (default), "strict" or "drop".
         response_class: Private-session option: response class to instantiate.
         proxy_auth: Private-session option: ``(username, password)`` for the proxy.
-        max_clients: Accepted for curl_cffi parity; ignored on the sync path.
 
     Returns:
         The :class:`~chrome_client.Response`.
@@ -707,7 +706,6 @@ def head(
     header_policy: Optional[str] = None,
     response_class: ResponseClass = None,
     proxy_auth: AuthLike = None,
-    max_clients: Optional[int] = None,
 ) -> Response:
     """Sends a ``HEAD`` through the shared session.
 
@@ -727,9 +725,11 @@ def head(
         hooks: Response hooks for this call.
         stream: ``True`` keeps the body unread for ``iter_content``.
         verify: ``True``/``False``/CA bundle path.
-        cert: Rejected; ABI v8 has no client-certificate setting.
+        cert: Client certificate pair, combined PEM path, or None. Presented only when
+            the server asks.
         json: JSON body.
-        content: Raw body bytes; mutually exclusive with ``data=``.
+        content: Raw body bytes; mutually exclusive with ``data=``, ``json=`` and
+            ``files=``.
         impersonate: Profile for this call, e.g. ``"chrome_155"``.
         proxy: Proxy URL for this call.
         http_version: Pin ``"v1"``/``"v2"``/``"v3"``.
@@ -754,7 +754,6 @@ def head(
         header_policy: Private-session option: "compat" (default), "strict" or "drop".
         response_class: Private-session option: response class to instantiate.
         proxy_auth: Private-session option: ``(username, password)`` for the proxy.
-        max_clients: Accepted for curl_cffi parity; ignored on the sync path.
 
     Returns:
         The :class:`~chrome_client.Response` with an empty body.
@@ -801,7 +800,6 @@ def post(
     header_policy: Optional[str] = None,
     response_class: ResponseClass = None,
     proxy_auth: AuthLike = None,
-    max_clients: Optional[int] = None,
 ) -> Response:
     """Sends a ``POST`` through the shared session.
 
@@ -820,8 +818,10 @@ def post(
         hooks: Response hooks for this call.
         stream: ``True`` keeps the body unread for ``iter_content``.
         verify: ``True``/``False``/CA bundle path.
-        cert: Rejected; ABI v8 has no client-certificate setting.
-        content: Raw body bytes; mutually exclusive with ``data=``.
+        cert: Client certificate pair, combined PEM path, or None. Presented only when
+            the server asks.
+        content: Raw body bytes; mutually exclusive with ``data=``, ``json=`` and
+            ``files=``.
         impersonate: Profile for this call, e.g. ``"chrome_155"``.
         proxy: Proxy URL for this call.
         http_version: Pin ``"v1"``/``"v2"``/``"v3"``.
@@ -846,7 +846,6 @@ def post(
         header_policy: Private-session option: "compat" (default), "strict" or "drop".
         response_class: Private-session option: response class to instantiate.
         proxy_auth: Private-session option: ``(username, password)`` for the proxy.
-        max_clients: Accepted for curl_cffi parity; ignored on the sync path.
 
     Returns:
         The :class:`~chrome_client.Response`.
@@ -896,7 +895,6 @@ def put(
     header_policy: Optional[str] = None,
     response_class: ResponseClass = None,
     proxy_auth: AuthLike = None,
-    max_clients: Optional[int] = None,
 ) -> Response:
     """Sends a ``PUT`` through the shared session.
 
@@ -914,9 +912,11 @@ def put(
         hooks: Response hooks for this call.
         stream: ``True`` keeps the body unread for ``iter_content``.
         verify: ``True``/``False``/CA bundle path.
-        cert: Rejected; ABI v8 has no client-certificate setting.
+        cert: Client certificate pair, combined PEM path, or None. Presented only when
+            the server asks.
         json: JSON body.
-        content: Raw body bytes; mutually exclusive with ``data=``.
+        content: Raw body bytes; mutually exclusive with ``data=``, ``json=`` and
+            ``files=``.
         impersonate: Profile for this call, e.g. ``"chrome_155"``.
         proxy: Proxy URL for this call.
         http_version: Pin ``"v1"``/``"v2"``/``"v3"``.
@@ -941,7 +941,6 @@ def put(
         header_policy: Private-session option: "compat" (default), "strict" or "drop".
         response_class: Private-session option: response class to instantiate.
         proxy_auth: Private-session option: ``(username, password)`` for the proxy.
-        max_clients: Accepted for curl_cffi parity; ignored on the sync path.
 
     Returns:
         The :class:`~chrome_client.Response`.
@@ -988,7 +987,6 @@ def patch(
     header_policy: Optional[str] = None,
     response_class: ResponseClass = None,
     proxy_auth: AuthLike = None,
-    max_clients: Optional[int] = None,
 ) -> Response:
     """Sends a ``PATCH`` through the shared session.
 
@@ -1006,9 +1004,11 @@ def patch(
         hooks: Response hooks for this call.
         stream: ``True`` keeps the body unread for ``iter_content``.
         verify: ``True``/``False``/CA bundle path.
-        cert: Rejected; ABI v8 has no client-certificate setting.
+        cert: Client certificate pair, combined PEM path, or None. Presented only when
+            the server asks.
         json: JSON body.
-        content: Raw body bytes; mutually exclusive with ``data=``.
+        content: Raw body bytes; mutually exclusive with ``data=``, ``json=`` and
+            ``files=``.
         impersonate: Profile for this call, e.g. ``"chrome_155"``.
         proxy: Proxy URL for this call.
         http_version: Pin ``"v1"``/``"v2"``/``"v3"``.
@@ -1033,7 +1033,6 @@ def patch(
         header_policy: Private-session option: "compat" (default), "strict" or "drop".
         response_class: Private-session option: response class to instantiate.
         proxy_auth: Private-session option: ``(username, password)`` for the proxy.
-        max_clients: Accepted for curl_cffi parity; ignored on the sync path.
 
     Returns:
         The :class:`~chrome_client.Response`.
@@ -1080,7 +1079,6 @@ def delete(
     header_policy: Optional[str] = None,
     response_class: ResponseClass = None,
     proxy_auth: AuthLike = None,
-    max_clients: Optional[int] = None,
 ) -> Response:
     """Sends a ``DELETE`` through the shared session.
 
@@ -1098,9 +1096,11 @@ def delete(
         hooks: Response hooks for this call.
         stream: ``True`` keeps the body unread for ``iter_content``.
         verify: ``True``/``False``/CA bundle path.
-        cert: Rejected; ABI v8 has no client-certificate setting.
+        cert: Client certificate pair, combined PEM path, or None. Presented only when
+            the server asks.
         json: JSON body.
-        content: Raw body bytes; mutually exclusive with ``data=``.
+        content: Raw body bytes; mutually exclusive with ``data=``, ``json=`` and
+            ``files=``.
         impersonate: Profile for this call, e.g. ``"chrome_155"``.
         proxy: Proxy URL for this call.
         http_version: Pin ``"v1"``/``"v2"``/``"v3"``.
@@ -1125,7 +1125,6 @@ def delete(
         header_policy: Private-session option: "compat" (default), "strict" or "drop".
         response_class: Private-session option: response class to instantiate.
         proxy_auth: Private-session option: ``(username, password)`` for the proxy.
-        max_clients: Accepted for curl_cffi parity; ignored on the sync path.
 
     Returns:
         The :class:`~chrome_client.Response`.
@@ -1172,7 +1171,6 @@ def trace(
     header_policy: Optional[str] = None,
     response_class: ResponseClass = None,
     proxy_auth: AuthLike = None,
-    max_clients: Optional[int] = None,
 ) -> Response:
     """Sends a ``TRACE`` through the shared session.
 
@@ -1190,9 +1188,11 @@ def trace(
         hooks: Response hooks for this call.
         stream: ``True`` keeps the body unread for ``iter_content``.
         verify: ``True``/``False``/CA bundle path.
-        cert: Rejected; ABI v8 has no client-certificate setting.
+        cert: Client certificate pair, combined PEM path, or None. Presented only when
+            the server asks.
         json: JSON body.
-        content: Raw body bytes; mutually exclusive with ``data=``.
+        content: Raw body bytes; mutually exclusive with ``data=``, ``json=`` and
+            ``files=``.
         impersonate: Profile for this call, e.g. ``"chrome_155"``.
         proxy: Proxy URL for this call.
         http_version: Pin ``"v1"``/``"v2"``/``"v3"``.
@@ -1217,7 +1217,6 @@ def trace(
         header_policy: Private-session option: "compat" (default), "strict" or "drop".
         response_class: Private-session option: response class to instantiate.
         proxy_auth: Private-session option: ``(username, password)`` for the proxy.
-        max_clients: Accepted for curl_cffi parity; ignored on the sync path.
 
     Returns:
         The :class:`~chrome_client.Response`.
@@ -1264,7 +1263,6 @@ def query(
     header_policy: Optional[str] = None,
     response_class: ResponseClass = None,
     proxy_auth: AuthLike = None,
-    max_clients: Optional[int] = None,
 ) -> Response:
     """Sends a ``QUERY`` through the shared session.
 
@@ -1282,9 +1280,11 @@ def query(
         hooks: Response hooks for this call.
         stream: ``True`` keeps the body unread for ``iter_content``.
         verify: ``True``/``False``/CA bundle path.
-        cert: Rejected; ABI v8 has no client-certificate setting.
+        cert: Client certificate pair, combined PEM path, or None. Presented only when
+            the server asks.
         json: JSON body.
-        content: Raw body bytes; mutually exclusive with ``data=``.
+        content: Raw body bytes; mutually exclusive with ``data=``, ``json=`` and
+            ``files=``.
         impersonate: Profile for this call, e.g. ``"chrome_155"``.
         proxy: Proxy URL for this call.
         http_version: Pin ``"v1"``/``"v2"``/``"v3"``.
@@ -1309,7 +1309,6 @@ def query(
         header_policy: Private-session option: "compat" (default), "strict" or "drop".
         response_class: Private-session option: response class to instantiate.
         proxy_auth: Private-session option: ``(username, password)`` for the proxy.
-        max_clients: Accepted for curl_cffi parity; ignored on the sync path.
 
     Returns:
         The :class:`~chrome_client.Response`.

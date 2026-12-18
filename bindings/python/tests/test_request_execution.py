@@ -45,17 +45,14 @@ class _Handler(BaseHTTPRequestHandler):
 class ModuleLevelSemanticsTests(unittest.TestCase):
     """The module-level API keeps sharing one session, as before."""
 
-    def test_an_ordinary_module_request_uses_the_shared_session(self):
-        sentinel = object()
-        shared = mock.Mock()
-        shared.request.return_value = sentinel
-        with mock.patch.object(api, "shared_session", return_value=shared) as get_shared:
-            result = api.request("GET", "http://example.test/", max_clients=4)
-        self.assertIs(result, sentinel)
-        get_shared.assert_called_once_with()
-        # max_clients is an AsyncSession knob.  The synchronous module path
-        # drops it instead of forwarding it to Session.request.
-        shared.request.assert_called_once_with("GET", "http://example.test/")
+    def test_sync_module_api_rejects_async_only_limits(self):
+        with chrome_client.Session() as shared:
+            with mock.patch.object(api, "shared_session", return_value=shared):
+                for name in ("max_clients", "max_active_streams"):
+                    with self.subTest(option=name):
+                        with self.assertRaisesRegex(TypeError, name):
+                            api.request("GET", "http://example.test/",
+                                        **{name: 4})
 
     def test_a_supplied_constructor_option_still_builds_a_private_session(self):
         sentinel = object()
@@ -70,6 +67,12 @@ class ModuleLevelSemanticsTests(unittest.TestCase):
         session_type.assert_called_once_with(trust_env=False)
         private.request.assert_called_once_with("GET", "http://example.test/")
         private.__exit__.assert_called_once()
+
+    def test_none_constructor_option_is_consumed_without_a_private_session(self):
+        shared = mock.Mock()
+        with mock.patch.object(api, "shared_session", return_value=shared):
+            api.request("GET", "http://example.test/", base_url=None)
+        shared.request.assert_called_once_with("GET", "http://example.test/")
 
     def test_close_shared_session_resets_the_singleton(self):
         shared = mock.Mock()

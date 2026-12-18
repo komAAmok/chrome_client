@@ -458,7 +458,7 @@ class PreparedRequest(object):
             else:
                 body = multipart.encode_params(data).encode("utf-8")
                 content_type = "application/x-www-form-urlencoded"
-        elif isinstance(data, (bytes, bytearray, str)):
+        elif isinstance(data, (bytes, bytearray, memoryview, str)):
             body = data.encode("utf-8") if isinstance(data, str) else bytes(data)
         self.body = body
         self.prepare_content_length(body)

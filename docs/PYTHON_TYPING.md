@@ -111,8 +111,9 @@ docstring（Args/Returns/Yields/Raises/Example）。剩下 14 个是**故意**�
   默认 `False`（运行期强制）；`stream(method, url, …)` 不列 `stream`（被强制打开）。
 - 29 个 verb 方法 + 2 个 `send()` × ~50 个参数由 `tools/expand-verb-signatures.py` 生成，
   `--check` 已并入 `tools/audit-python-stubs.py`（CI 会跑）。手写 30 多份迟早漂移，工具不会。
-- `send(request, ...)` 的 options 是 `request()` 参数的**子集**（body/header 已含在
-  `PreparedRequest` 里），另加 `native_redirects` / `python_redirects` 两个 send 特有键。
+- `send(request, ...)` 的 Core options 是 `request()` 参数的**子集**（body/header 已含在
+  `PreparedRequest` 里），并包含运行时消费的 `allow_redirects`。这些选项只能按关键字传入。
+  Core 路径会拒绝未识别的名字；挂载的自定义 adapter 可以接收自己的扩展关键字。
 - 曾经用 PEP 692（`**kwargs: Unpack[RequestOptions]`）：mypy/pyright 能展开，但
   **PyCharm 等编辑器不认 Unpack**，悬浮只剩 `url`/`params`，故改为显式。
   `_types.RequestOptions` / `SessionOptions` 两个 TypedDict 保留，作为两个参数集合的
@@ -120,8 +121,9 @@ docstring（Args/Returns/Yields/Raises/Example）。剩下 14 个是**故意**�
 - `data` / `json` 现在出现在**每个** verb 上（此前 `get(json=…)` 运行期支持但类型上
   报错——PEP 692 不允许它们出现在 TypedDict 里，这是个副作用，顺带修掉了）。
 
-副作用是签名是封闭的：拼错的选项报 `Unexpected keyword argument`（mypy 还带
-"did you mean"）。这正是想要的效果。
+verb 与 `request()` 的签名保持封闭：拼错的选项报 `Unexpected keyword argument`
+（mypy 还带 "did you mean"）。`send()` 的 Core 路径也会在运行时拒绝未识别的选项；
+自定义 adapter 的扩展关键字由 adapter 自己解释。
 
 ### `@overload`：返回值随参数而变
 

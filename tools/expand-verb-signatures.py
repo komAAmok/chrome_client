@@ -193,7 +193,7 @@ def expected_block(node, prefix, verb, sig_params, docs, returns):
     args_line = next(line for line in doc_lines if line.strip() == "Args:")
     args_indent = " " * (len(args_line) - len(args_line.lstrip()))
     # Args 覆盖签名里除 self 之外的每个参数（含 __call__ 的 method/url）
-    documented = [p for p in sig_params if p[0] != "self"]
+    documented = [p for p in sig_params if p[0] not in ("self", "*")]
     rebuilt = rebuild_docstring(raw, render_args(documented, docs, args_indent))
     # 原始 docstring 的最后一项是三引号前的缩进；它不能自成一个空行，
     # 否则每跑一次就多一个空行（不幂等）。
@@ -268,22 +268,17 @@ def main() -> int:
     stream_lead = [("self", None, None), ("method", "str", None), ("url", "str", None)]
 
     # send() 的 options 是 request() 参数的子集：body/header/params 已含在 PreparedRequest
-    # 里，所以只剩传输与重定向相关的键，另加两个 send 特有的重定向控制键。
+    # 里，只保留运行时消费的传输选项与重定向开关。
     SEND_KEYS = ["timeout", "proxies", "stream", "verify", "cert", "impersonate",
-                 "proxy", "http_version", "max_redirects", "max_response_bytes",
+                 "proxy", "http_version", "allow_redirects", "max_response_bytes",
                  "default_encoding", "discard_cookies", "retry", "cache_mode",
                  "priority", "content_callback", "raise_for_status"]
     send_spec = [p for p in sess_spec if p[0] in SEND_KEYS]
-    send_spec += [("native_redirects", "Optional[bool]", "None"),
-                  ("python_redirects", "Optional[bool]", "None")]
     send_docs = dict(sess_docs)
     send_docs["request"] = ("The :class:`~chrome_client.PreparedRequest` to send. A request "
                             "whose URL matches a non-default adapter is delegated to that adapter.")
-    send_docs["native_redirects"] = ("``True`` lets Chromium follow redirects internally "
-                                     "(the default).")
-    send_docs["python_redirects"] = ("``True`` follows redirects from Python instead, honouring "
-                                     "``max_redirects``.")
-    send_lead = [("self", None, None), ("request", "PreparedRequest", None)]
+    send_lead = [("self", None, None), ("request", "PreparedRequest", None),
+                 ("*", None, None)]
 
     api_jobs = [(None, verb, "def ", "Response", api_spec, api_docs, leading, None)
                 for verb, leading in LEADING_API.items()]
