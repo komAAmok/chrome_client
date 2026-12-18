@@ -774,8 +774,10 @@ class Response:
     def content(self) -> bytes:
         """Returns the body as bytes.
 
-        Reading it on a streaming response drains the native request, so
-        ``iter_content`` cannot be used afterwards. Accessing it twice is free.
+        Reading it on a synchronous streaming response drains the native request,
+        so ``iter_content`` cannot be used afterwards. On ``AsyncResponse``, a live
+        async stream must be read with ``await acontent()`` or ``aiter_content()``.
+        Accessing buffered content twice is free.
 
         Returns:
             The complete body.

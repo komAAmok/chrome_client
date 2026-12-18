@@ -341,6 +341,23 @@ class ClosedResponseTests(Base):
             with self.assertRaises(chrome_client.StreamConsumedError):
                 response.iter_content(16)
 
+    def test_iterator_created_before_close_raises_when_started_after_close(self):
+        with chrome_client.Session() as session:
+            response = session.get(self.url + "bytes/5000", stream=True)
+            iterator = response.iter_content(16)
+            response.close()
+            with self.assertRaises(chrome_client.StreamConsumedError):
+                next(iterator)
+
+    def test_active_iterator_raises_when_close_cancels_its_reader(self):
+        with chrome_client.Session() as session:
+            response = session.get(self.url + "bytes/5000", stream=True)
+            iterator = response.iter_content(16)
+            self.assertEqual(len(next(iterator)), 16)
+            response.close()
+            with self.assertRaises(chrome_client.StreamConsumedError):
+                next(iterator)
+
     def test_iter_lines_after_close_raises_stream_consumed(self):
         with chrome_client.Session() as session:
             response = session.get(self.url + "bytes/5000", stream=True)
@@ -413,6 +430,20 @@ class AssignedContentTests(Base):
 
         buffered, streamed, text = self.run_async(run())
         self.assertEqual((buffered, streamed, text), (100, 100, 100))
+
+    def test_sync_content_does_not_cache_empty_for_an_async_stream(self):
+        async def run():
+            async with chrome_client.AsyncSession() as session:
+                response = await session.get(self.url + "bytes/64",
+                                             stream=True)
+                with self.assertRaises(chrome_client.StreamConsumedError):
+                    response.content
+                streamed = b"".join([chunk async for chunk in
+                                     response.aiter_content(16)])
+                return streamed
+
+        streamed = self.run_async(run())
+        self.assertEqual(streamed, b"z" * 64)
 
     def test_assigning_after_close_still_works(self):
         """The body was cancelled, then replaced: the replacement is readable."""

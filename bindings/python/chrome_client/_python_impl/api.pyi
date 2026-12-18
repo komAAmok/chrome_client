@@ -404,6 +404,7 @@ def request(
     header_policy: Optional[str] = None,
     response_class: ResponseClass = None,
     proxy_auth: AuthLike = None,
+    request_context: Optional[str] = None,
 ) -> Response:
     """Sends one request through the shared session.
 
@@ -457,6 +458,8 @@ def request(
         response_class: Private-session option: response class to instantiate.
         proxy_auth: Private-session option: ``(username, password)`` for the
             proxy.
+        request_context: Optional measured-header context override, e.g.
+            ``fetch_cors`` or ``form_navigation``.
 
 
     Returns:
@@ -515,6 +518,7 @@ def get(
     header_policy: Optional[str] = None,
     response_class: ResponseClass = None,
     proxy_auth: AuthLike = None,
+    request_context: Optional[str] = None,
 ) -> Response:
     """Sends a ``GET`` through the shared session.
 
@@ -561,6 +565,8 @@ def get(
         header_policy: Private-session option: "compat" (default), "strict" or "drop".
         response_class: Private-session option: response class to instantiate.
         proxy_auth: Private-session option: ``(username, password)`` for the proxy.
+        request_context: Optional measured-header context override, e.g. ``fetch_cors``
+            or ``form_navigation``.
 
     Returns:
         The :class:`~chrome_client.Response`.
@@ -614,6 +620,7 @@ def options(
     header_policy: Optional[str] = None,
     response_class: ResponseClass = None,
     proxy_auth: AuthLike = None,
+    request_context: Optional[str] = None,
 ) -> Response:
     """Sends an ``OPTIONS`` through the shared session.
 
@@ -660,6 +667,8 @@ def options(
         header_policy: Private-session option: "compat" (default), "strict" or "drop".
         response_class: Private-session option: response class to instantiate.
         proxy_auth: Private-session option: ``(username, password)`` for the proxy.
+        request_context: Optional measured-header context override, e.g. ``fetch_cors``
+            or ``form_navigation``.
 
     Returns:
         The :class:`~chrome_client.Response`.
@@ -706,6 +715,7 @@ def head(
     header_policy: Optional[str] = None,
     response_class: ResponseClass = None,
     proxy_auth: AuthLike = None,
+    request_context: Optional[str] = None,
 ) -> Response:
     """Sends a ``HEAD`` through the shared session.
 
@@ -754,6 +764,8 @@ def head(
         header_policy: Private-session option: "compat" (default), "strict" or "drop".
         response_class: Private-session option: response class to instantiate.
         proxy_auth: Private-session option: ``(username, password)`` for the proxy.
+        request_context: Optional measured-header context override, e.g. ``fetch_cors``
+            or ``form_navigation``.
 
     Returns:
         The :class:`~chrome_client.Response` with an empty body.
@@ -800,6 +812,7 @@ def post(
     header_policy: Optional[str] = None,
     response_class: ResponseClass = None,
     proxy_auth: AuthLike = None,
+    request_context: Optional[str] = None,
 ) -> Response:
     """Sends a ``POST`` through the shared session.
 
@@ -846,6 +859,8 @@ def post(
         header_policy: Private-session option: "compat" (default), "strict" or "drop".
         response_class: Private-session option: response class to instantiate.
         proxy_auth: Private-session option: ``(username, password)`` for the proxy.
+        request_context: Optional measured-header context override, e.g. ``fetch_cors``
+            or ``form_navigation``.
 
     Returns:
         The :class:`~chrome_client.Response`.
@@ -895,6 +910,7 @@ def put(
     header_policy: Optional[str] = None,
     response_class: ResponseClass = None,
     proxy_auth: AuthLike = None,
+    request_context: Optional[str] = None,
 ) -> Response:
     """Sends a ``PUT`` through the shared session.
 
@@ -941,6 +957,8 @@ def put(
         header_policy: Private-session option: "compat" (default), "strict" or "drop".
         response_class: Private-session option: response class to instantiate.
         proxy_auth: Private-session option: ``(username, password)`` for the proxy.
+        request_context: Optional measured-header context override, e.g. ``fetch_cors``
+            or ``form_navigation``.
 
     Returns:
         The :class:`~chrome_client.Response`.
@@ -987,6 +1005,7 @@ def patch(
     header_policy: Optional[str] = None,
     response_class: ResponseClass = None,
     proxy_auth: AuthLike = None,
+    request_context: Optional[str] = None,
 ) -> Response:
     """Sends a ``PATCH`` through the shared session.
 
@@ -1033,6 +1052,8 @@ def patch(
         header_policy: Private-session option: "compat" (default), "strict" or "drop".
         response_class: Private-session option: response class to instantiate.
         proxy_auth: Private-session option: ``(username, password)`` for the proxy.
+        request_context: Optional measured-header context override, e.g. ``fetch_cors``
+            or ``form_navigation``.
 
     Returns:
         The :class:`~chrome_client.Response`.
@@ -1079,6 +1100,7 @@ def delete(
     header_policy: Optional[str] = None,
     response_class: ResponseClass = None,
     proxy_auth: AuthLike = None,
+    request_context: Optional[str] = None,
 ) -> Response:
     """Sends a ``DELETE`` through the shared session.
 
@@ -1125,6 +1147,8 @@ def delete(
         header_policy: Private-session option: "compat" (default), "strict" or "drop".
         response_class: Private-session option: response class to instantiate.
         proxy_auth: Private-session option: ``(username, password)`` for the proxy.
+        request_context: Optional measured-header context override, e.g. ``fetch_cors``
+            or ``form_navigation``.
 
     Returns:
         The :class:`~chrome_client.Response`.
@@ -1171,6 +1195,7 @@ def trace(
     header_policy: Optional[str] = None,
     response_class: ResponseClass = None,
     proxy_auth: AuthLike = None,
+    request_context: Optional[str] = None,
 ) -> Response:
     """Sends a ``TRACE`` through the shared session.
 
@@ -1217,6 +1242,8 @@ def trace(
         header_policy: Private-session option: "compat" (default), "strict" or "drop".
         response_class: Private-session option: response class to instantiate.
         proxy_auth: Private-session option: ``(username, password)`` for the proxy.
+        request_context: Optional measured-header context override, e.g. ``fetch_cors``
+            or ``form_navigation``.
 
     Returns:
         The :class:`~chrome_client.Response`.
@@ -1263,6 +1290,7 @@ def query(
     header_policy: Optional[str] = None,
     response_class: ResponseClass = None,
     proxy_auth: AuthLike = None,
+    request_context: Optional[str] = None,
 ) -> Response:
     """Sends a ``QUERY`` through the shared session.
 
@@ -1309,6 +1337,8 @@ def query(
         header_policy: Private-session option: "compat" (default), "strict" or "drop".
         response_class: Private-session option: response class to instantiate.
         proxy_auth: Private-session option: ``(username, password)`` for the proxy.
+        request_context: Optional measured-header context override, e.g. ``fetch_cors``
+            or ``form_navigation``.
 
     Returns:
         The :class:`~chrome_client.Response`.

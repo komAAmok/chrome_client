@@ -943,23 +943,32 @@ class Response(object):
         if chunk_size is not None and chunk_size <= 0:
             raise ValueError("chunk_size must be positive")
         chunk_size = chunk_size or CONTENT_CHUNK_SIZE
-        if self._body_reader is not None:
-            # Bind the reader here, not on the generator's first next(): the
-            # body runs lazily, so two iterators over one response used to race
-            # for self._body_reader and the loser dereferenced None.
-            reader, self._body_reader = self._body_reader, None
-            self._claimed_reader = reader
-            self._content_consumed = True
-            generator = self._stream_chunks(reader, chunk_size)
-        elif self._content_consumed and self._content is False:
+        if (self._body_reader is None and self._content_consumed
+                and self._content is False):
             raise StreamConsumedError("the response body was already consumed")
-        else:
-            body = self.content
-            generator = (body[offset:offset + chunk_size]
-                         for offset in range(0, len(body), chunk_size))
+        generator = self._iter_content_chunks(chunk_size)
         if decode_unicode:
             return self._decode_stream(generator)
         return generator
+
+    def _iter_content_chunks(self, chunk_size):
+        """Claims a live reader when its iterator is first advanced.
+
+        Delaying the claim lets close() or a content assignment that happens
+        before iteration take effect. Once one generator starts, the consumed
+        flag prevents every other generator from claiming the same stream.
+        """
+        if self._body_reader is not None:
+            reader, self._body_reader = self._body_reader, None
+            self._claimed_reader = reader
+            self._content_consumed = True
+            yield from self._stream_chunks(reader, chunk_size)
+            return
+        if self._content_consumed and self._content is False:
+            raise StreamConsumedError("the response body was already consumed")
+        body = self.content
+        for offset in range(0, len(body), chunk_size):
+            yield body[offset:offset + chunk_size]
 
     def _stream_chunks(self, reader, chunk_size):
         """Re-chunks the Core's buffers without re-copying them.
@@ -984,6 +993,9 @@ class Response(object):
         available = 0
         try:
             for chunk in reader:
+                if getattr(reader, "_cancelled", False):
+                    raise StreamConsumedError(
+                        "the response body was cancelled while streaming")
                 if chunk:
                     # [buffer, offset]: the offset is where the next unread byte
                     # of that buffer starts.  A list, not a tuple, so advancing
@@ -991,10 +1003,19 @@ class Response(object):
                     pending.append([chunk, 0])
                     available += len(chunk)
                 while available >= chunk_size:
+                    if getattr(reader, "_cancelled", False):
+                        raise StreamConsumedError(
+                            "the response body was cancelled while streaming")
                     block, consumed = self._take(pending, chunk_size)
                     available -= consumed
                     yield block
+            if getattr(reader, "_cancelled", False):
+                raise StreamConsumedError(
+                    "the response body was cancelled while streaming")
             if available:
+                if getattr(reader, "_cancelled", False):
+                    raise StreamConsumedError(
+                        "the response body was cancelled while streaming")
                 block, _consumed = self._take(pending, available)
                 yield block
         finally:
@@ -1288,7 +1309,22 @@ class AsyncResponse(Response):
     #: this package spelled it ``aiter_bytes``.  Both are kept.
     aiter_bytes = aiter_content
 
-    @Response.content.setter
+    @Response.content.getter
+    def content(self):
+        """Returns buffered bytes and rejects synchronous reads of a live stream.
+
+        A synchronous property cannot drain the asynchronous reader. Treating
+        its absence from _body_reader as an empty body used to cache b"" while
+        the real response was still available asynchronously.
+        """
+        if (self._content is False
+                and getattr(self, "_async_body_reader", None) is not None):
+            raise StreamConsumedError(
+                "an async response body must be read with await acontent() "
+                "or aiter_content()")
+        return Response.content.fget(self)
+
+    @content.setter
     def content(self, value):
         # Same rule as the synchronous setter, for the asynchronous reader:
         # leaving it alive made ``aiter_content()`` stream the discarded native

@@ -3438,3 +3438,22 @@ C ABI v16"，`docs/PROJECT_STATUS.md` 写着 v17，而全部门禁是绿的。
 `Stable C ABI v<N>`——并要求每个文件至少命中一次，否则报"这项检查什么都没扫到"。
 历史陈述（"ABI v11 只有一个期限"）必须留在它讲述的那个版本上，所以规则不能写成
 "所有 ABI vN 都等于 header"。变异：把 README.md 改回 v16 → 非零退出并打印行号。
+
+
+## 105. 同一个响应体不能按同步和异步各自猜一次状态
+
+**现象**：`it = response.iter_content(16); response.close(); list(it)` 得到空列表，
+虽然关闭后的响应体契约要求 `StreamConsumedError`。另一个入口是 `AsyncResponse`：在
+异步 reader 仍有数据时读同步属性 `.content`，继承的 getter 把没有同步 reader 误认为
+空 body 并缓存 `b""`，之后异步读取也失去原 body。
+
+**根因**：迭代器在首次 `next()` 前不执行生成器体；在 `iter_content()` 调用时提前认领
+reader，导致 `close()` 清空认领 reader 后，未启动的生成器看见一个已结束的 reader 并返回
+空流。异步响应则继承了只检查 `_body_reader` 的同步 getter，异步 reader 不在这条状态路径里。
+
+**规则**：惰性迭代器需要在第一次推进时认领 reader，并在后续每次交付数据前确认没有被取消。
+同步属性不能把异步 reader 的不可见状态解释成空 body。
+
+**门禁**：`test_facade_defects.ClosedResponseTests` 覆盖关闭前创建但尚未启动的迭代器，以及
+关闭已启动迭代器；`AssignedContentTests.test_sync_content_does_not_cache_empty_for_an_async_stream`
+确认同步 `.content` 报错后异步流仍能读出完整 body。

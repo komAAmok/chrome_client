@@ -22,6 +22,8 @@ Not collected by the test suite: it needs a type checker, not an interpreter.
 import asyncio
 from typing import Any
 
+import chrome_client
+
 from chrome_client import (
     AsyncSession,
     AsyncWebSocket,
@@ -44,6 +46,9 @@ def sync_use() -> None:
         response = session.get(
             "https://example.com", params={"page": 1}, impersonate="chrome152"
         )
+        chrome_client.get("https://example.com", request_context="image")
+        chrome_client.request("GET", "https://example.com",
+                              request_context="fetch_cors")
         reveal_type(response)  # Response
 
         reveal_type(response.json())  # Any
