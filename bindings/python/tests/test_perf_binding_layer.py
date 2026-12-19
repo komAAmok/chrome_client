@@ -200,6 +200,23 @@ class HeaderCacheTests(unittest.TestCase):
         self.assertLessEqual(len(sessions._HEADER_POLICY_CLEAN_CACHE),
                            sessions._HEADER_POLICY_CLEAN_CACHE_LIMIT)
 
+    def test_wire_header_order_preserves_duplicate_names_and_tail_order(self):
+        prepared = chrome_client.PreparedRequest()
+        prepared.headers = Headers([
+            ("X-Tail", "tail"),
+            ("accept", "first"),
+            ("ACCEPT", "second"),
+            ("X-Head", "head"),
+        ])
+        prepared.header_order = ("Accept", "X-Head")
+
+        self.assertEqual(prepared.wire_headers(), [
+            ("accept", "first"),
+            ("ACCEPT", "second"),
+            ("X-Head", "head"),
+            ("X-Tail", "tail"),
+        ])
+
 
 class FromPairsTests(unittest.TestCase):
     """The fast constructor must produce what ``Headers(pairs)`` produces."""

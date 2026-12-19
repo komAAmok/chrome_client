@@ -1781,3 +1781,13 @@ WebSocket 完全不可用。
 在前一轮同步/异步共用头部缓存优化后，又复核了高并发 cache miss 路径：进程级头部排序、Core disposition 和 clean-policy 三张有界表的命中保持无锁，miss/淘汰改为短锁保护并二次检查，避免并发 `pop(next(iter(...)))` 的字典竞态。请求 URL（含合并后的 `params`）现在只规范化一次，头部规划与最终 `PreparedRequest` 复用同一结果。bytes URL 仍可用，`None`/整数 URL 恢复 `MissingSchema`，不再从缓存键构造处泄漏 `TypeError`/`AttributeError`。
 
 新增回归覆盖 2,048 个并发缓存 miss、三张表的容量上限以及 URL 输入类型。完整 Python 套件 902 条通过、1 条跳过；目标性能测试 40 条通过；layer ownership、Python typing、stub、compatibility-surface 与 session parity 门禁通过。
+
+### Python 请求准备热路径继续优化（2026-12-19）
+
+`PreparedRequest.wire_headers()` 直接复用 `Headers._list` 的标准化小写键，减少高并发
+同步/异步请求的重复字符串处理，同时保留重复头与稳定尾部顺序。代理环境路径复用
+`resolve_proxies()` 已完成的 `NO_PROXY` 结果，按 scheme 直接选择环境代理；空的 session
+代理映射也不再每次复制。专项回归覆盖代理优先级、头部重复项和缓存并发；完整 Python
+测试 903 条通过、1 条跳过；ownership、typing、stub、compatibility、session parity、冻结头
+和 doctest 门禁通过。局部微基准有改善，但 cProfile 端到端吞吐仍约 129 req/s，暂不声称
+整体吞吐稳定提升。

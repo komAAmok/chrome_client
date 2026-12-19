@@ -4119,8 +4119,12 @@ class BaseSession(object):
             found, per_call = _selected_proxy_entry(url, proxies)
             if found and per_call is None:
                 return None
-        mapping = dict(self.proxies)
+        # ``proxy_from_proxies`` only reads its mapping. Reuse the session
+        # mapping on the common no per-call override path instead of
+        # allocating and copying an empty dict for every request.
+        mapping = self.proxies
         if proxies:
+            mapping = dict(mapping)
             mapping.update(proxies)
         selected = proxy_from_proxies(url, mapping) if mapping else None
         if selected is None and self.proxy is not None:
@@ -4131,9 +4135,17 @@ class BaseSession(object):
             # first ran the same suffix/CIDR match twice per request. Measured
             # 3 calls of that function per request against 2 needed, 17.5 us
             # each on this host. The environment lookup itself stays -- that is
-            # what decides the answer.
+            # what decides the answer. Its result contains only environment
+            # scheme keys, so selecting from it directly avoids parsing the
+            # already-normalized URL a second time in ``proxy_from_proxies``.
             environment = resolve_proxies(url, {}, trust_env=True)
-            selected = proxy_from_proxies(url, environment) if environment else None
+            if environment:
+                scheme = str(url).partition(":")[0].lower()
+                proxy_scheme = {"ws": "http", "wss": "https"}.get(scheme,
+                                                                     scheme)
+                selected = (environment.get(scheme)
+                            or environment.get(proxy_scheme)
+                            or environment.get("all"))
         return selected
 
     def _slot(self, url, impersonate, proxy, proxies, verify, http_version):

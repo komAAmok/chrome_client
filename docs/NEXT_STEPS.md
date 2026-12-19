@@ -1606,3 +1606,14 @@ python3 tools/audit-profile-addition.py --profile chrome_159 --levels 1
 5. `audit-platform-identity.py` / `audit-platform-parity.py` 没有单独建门禁：判据已由
    `test_platform_linux.py`（14 条）、`audit-header-table-parity.py`（74+74+74）和双平台
    全量活体覆盖；如果以后要加，先确认不与这三者重复。
+
+**补充（2026-12-19，头部发射与代理选择热路径）**：继续剖析同步/异步共用的
+请求前缀后，`PreparedRequest.wire_headers()` 改为复用 `Headers._list` 已保存的
+小写键，避免每个字段再次 `lower()`；重复头与未列入 profile 的尾部顺序保持不变。
+24 字段微基准 20,000 次由 54.4 ms 降到 35.4 ms。代理环境解析在 `NO_PROXY` 判断后
+不再对同一 URL 二次解析，并复用空的 session proxy 映射；对应微基准分别由 231 ms
+降到 17 ms（10 万次）与由 25.5 ms 降到 11.6 ms（50 万次）。
+
+完整 Python 测试为 903 条通过、1 条跳过；ownership、typing、stub、compatibility、
+session parity、冻结头及 doctest 门禁通过。当前 cProfile 端到端结果仍约 129 req/s，
+所以本轮只报告局部微基准收益，不声称整体吞吐已稳定提升。

@@ -318,3 +318,27 @@ passed with 902 tests and one skip. The targeted performance suite passed 40
 tests; layer ownership, Python typing, stub, compatibility-surface and session
 parity audits passed. The frozen-header audit requires the Core library path and
 was rerun separately with that environment.
+
+## 14. Wire header and proxy selection hot paths, 2026-12-19
+
+The next profile showed that `PreparedRequest.wire_headers()` still called
+`lower()` for every emitted field even though `Headers._list` already stores the
+normalized lookup key. It now sorts the internal entries by that key and rebuilds
+only the public `(name, value)` pairs; duplicate names and the stable tail order
+remain unchanged. A 24-field microbenchmark moved from 54.4 ms to 35.4 ms for
+20,000 calls (35% lower).
+
+The environment proxy path also parsed the normalized URL a second time after
+`resolve_proxies()` had applied `NO_PROXY`. Environment results now select the
+requested scheme (including `all` and the existing `ws`/`wss` mapping) directly,
+and the common empty session proxy mapping is reused instead of copied per
+request. The direct proxy selection microbenchmark moved from 231 ms to 17 ms
+for 100,000 calls; the empty mapping allocation microbenchmark was cut from
+25.5 ms to 11.6 ms for 500,000 calls.
+
+Validation for this round: 903 Python tests passed with one skip; proxy
+resolution, duplicate-header ordering, and concurrent-cache targeted tests
+passed. Layer ownership, typing, stub, compatibility-surface, session-parity,
+frozen-header and doctest audits passed. The profiled end-to-end run stayed near
+129 requests/s, so the measurements above are local hot-path results and do not
+establish an end-to-end throughput increase.

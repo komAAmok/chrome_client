@@ -644,12 +644,28 @@ class PreparedRequest(object):
         reaches the same arrangement by appending them through
         ``MergeFrom(extra_headers)``.
         """
-        pairs = self.headers.multi_items()
+        # ``Headers._list`` already stores the lower-cased lookup key beside
+        # the original spelling and value. Rebuilding ``multi_items()`` and
+        # lower-casing every emitted name here repeated work that the header
+        # preparation path had already paid for. Keep a fallback for callers
+        # that manually attach a requests-compatible header mapping.
+        if type(self.headers) is not Headers:
+            pairs = self.headers.multi_items()
+            if not self.header_order:
+                return pairs
+            ranking = _wire_header_ranking(self.header_order)
+            fallback = len(ranking)
+            return sorted(pairs,
+                          key=lambda item: ranking.get(item[0].lower(), fallback))
+        entries = self.headers._list
         if not self.header_order:
-            return pairs
+            return [(name, value) for _lowered, name, value in entries]
         ranking = _wire_header_ranking(self.header_order)
         fallback = len(ranking)
-        return sorted(pairs, key=lambda item: ranking.get(item[0].lower(), fallback))
+        ranking_get = ranking.get
+        ordered = sorted(entries,
+                         key=lambda entry: ranking_get(entry[0], fallback))
+        return [(entry[1], entry[2]) for entry in ordered]
 
 
 class RawStream(object):
