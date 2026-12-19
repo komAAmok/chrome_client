@@ -1791,3 +1791,9 @@ WebSocket 完全不可用。
 测试 903 条通过、1 条跳过；ownership、typing、stub、compatibility、session parity、冻结头
 和 doctest 门禁通过。局部微基准有改善，但 cProfile 端到端吞吐仍约 129 req/s，暂不声称
 整体吞吐稳定提升。
+
+### Python 头部缓存键细化（2026-12-19）
+
+头部缓存键现在用 `partition()` 去除 query/fragment，并直接读取已确认是 `Headers`
+对象的版本与身份 token；无序裸请求保留 `multi_items()` 快路径。完整 Python 套件
+903 条通过、1 条跳过，专项回归和既有 Python 门禁保持通过。

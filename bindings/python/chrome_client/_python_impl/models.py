@@ -657,9 +657,9 @@ class PreparedRequest(object):
             fallback = len(ranking)
             return sorted(pairs,
                           key=lambda item: ranking.get(item[0].lower(), fallback))
-        entries = self.headers._list
         if not self.header_order:
-            return [(name, value) for _lowered, name, value in entries]
+            return self.headers.multi_items()
+        entries = self.headers._list
         ranking = _wire_header_ranking(self.header_order)
         fallback = len(ranking)
         ranking_get = ranking.get

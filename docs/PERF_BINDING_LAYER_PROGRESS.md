@@ -342,3 +342,20 @@ passed. Layer ownership, typing, stub, compatibility-surface, session-parity,
 frozen-header and doctest audits passed. The profiled end-to-end run stayed near
 129 requests/s, so the measurements above are local hot-path results and do not
 establish an end-to-end throughput increase.
+
+## 15. Header cache key construction, 2026-12-19
+
+The header cache key already removed query strings so equivalent endpoint requests
+share one plan, but the hot path still built two temporary split results and
+evaluated a fallback `id()` expression for session header identity on every call.
+It now uses `partition()` for the query/fragment trim and reads the `Headers`
+version and cache token directly after the existing type guard.
+
+A one-million-iteration string microbenchmark moved the URL trim from 108.8 ms
+to 82.2 ms (24% lower). In the profiled 240-request run,
+`_header_cache_key()` self time moved from 17 ms to 14 ms; the end-to-end run
+measured 131.7 requests/s, which remains subject to fixture and profiler noise.
+
+The no-order header path was measured separately and deliberately remains on
+`Headers.multi_items()`, because rebuilding that list in Python was 20% slower
+for bare requests.

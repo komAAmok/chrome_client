@@ -3538,14 +3538,14 @@ class BaseSession(object):
         request_url = getattr(prepared, "_header_url", None)
         if request_url is None:
             request_url = build_url(self._absolute_url(request.url), None)
-        url_key = request_url.split("?", 1)[0].split("#", 1)[0]
+        url_key = request_url.partition("?")[0].partition("#")[0]
         key = (
             self.impersonate,
             bool(self.default_headers),
             self.accept_language,
             self.platform,
-            getattr(session_headers, "_cache_token", id(session_headers)),
-            getattr(session_headers, "_version", 0),
+            session_headers._cache_token,
+            session_headers._version,
             getattr(request, "impersonate", None),
             bool(getattr(request, "_profile_explicit", False)),
             prepared.header_order,

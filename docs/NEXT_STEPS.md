@@ -1617,3 +1617,9 @@ python3 tools/audit-profile-addition.py --profile chrome_159 --levels 1
 完整 Python 测试为 903 条通过、1 条跳过；ownership、typing、stub、compatibility、
 session parity、冻结头及 doctest 门禁通过。当前 cProfile 端到端结果仍约 129 req/s，
 所以本轮只报告局部微基准收益，不声称整体吞吐已稳定提升。
+
+**补充（2026-12-19，头部缓存键细化）**：`_header_cache_key()` 改用 `partition()`
+裁剪 query/fragment，并在类型检查后直接读取 session `Headers` 的版本和身份 token，
+减少临时字符串与默认 `id()` 计算。百万次字符串微基准由 108.8 ms 降到 82.2 ms；
+240 请求剖析中该函数自身耗时由约 17 ms 降到 14 ms。无 `header_order` 的裸请求继续
+使用 `multi_items()`，实测它比 Python 列表重建快约 20%。
