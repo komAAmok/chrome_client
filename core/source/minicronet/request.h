@@ -28,7 +28,8 @@ public:
           std::vector<std::pair<std::string, std::string>> headers,
           std::vector<uint8_t> body, mn_upload_mode_t upload_mode,
           mn_cache_mode_t cache_mode, mn_redirect_mode_t redirect_mode,
-          mn_request_priority_t priority,
+          mn_request_priority_t priority, mn_request_context_t request_context,
+          std::vector<std::string> suppressed_headers,
           mn_request_callbacks_t callbacks, uint64_t timeout_ms,
           mn_request_t *public_handle);
 
@@ -102,6 +103,8 @@ private:
   // false, so their behaviour is untouched.
   bool strip_auth_on_cross_origin_redirect = false;
   mn_request_priority_t priority_ = MN_REQUEST_PRIORITY_DEFAULT;
+  mn_request_context_t request_context_ = MN_REQUEST_CONTEXT_LEGACY;
+  std::vector<std::string> suppressed_headers_;
   mn_request_callbacks_t callbacks_{};
   mn_request_t *public_handle_ = nullptr;
   uint64_t timeout_ms_ = 0;

@@ -85,6 +85,18 @@ class HeaderPlan158Tests(unittest.TestCase):
         self.assertEqual(values["Sec-Fetch-Mode"], "navigate")
         self.assertEqual(values["Sec-Fetch-Dest"], "document")
 
+    def test_legacy_context_keeps_the_captured_profile_path(self):
+        """The ABI zero value must not erase the profile header block."""
+        with chrome_client.Session(impersonate="chrome_158", platform="windows",
+                                   trust_env=False) as session:
+            session.get(self.base + "/", request_context="legacy")
+        self.assertEqual(self._names(), [
+            "Host", "Connection", "sec-ch-ua", "sec-ch-ua-mobile",
+            "sec-ch-ua-platform", "Upgrade-Insecure-Requests", "User-Agent",
+            "Accept", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-User",
+            "Sec-Fetch-Dest", "Accept-Encoding", "Accept-Language",
+        ])
+
     def test_image_subresource_has_image_values_and_referer_before_tail(self):
         with chrome_client.Session(impersonate="chrome_158", platform="windows",
                                    trust_env=False) as session:
@@ -102,6 +114,18 @@ class HeaderPlan158Tests(unittest.TestCase):
                          "image/svg+xml,image/*,*/*;q=0.8")
         self.assertEqual(values["Sec-Fetch-Mode"], "no-cors")
         self.assertEqual(values["Sec-Fetch-Dest"], "image")
+
+    def test_signed_image_keeps_image_context_precedence(self):
+        with chrome_client.Session(impersonate="chrome_158", platform="windows",
+                                   trust_env=False) as session:
+            session.get(self.base + "/signed.png",
+                        headers={"x-signature": "sig"})
+        values = self._values()
+        self.assertEqual(values["Sec-Fetch-Dest"], "image")
+        self.assertEqual(values["Sec-Fetch-Mode"], "no-cors")
+        self.assertEqual(values["Accept"],
+                         "image/jxl,image/avif,image/webp,image/apng,"
+                         "image/svg+xml,image/*,*/*;q=0.8")
 
     def test_json_post_places_content_type_and_origin(self):
         with chrome_client.Session(impersonate="chrome_158", platform="windows",

@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 use minicronet::{
     CacheMode, CloseInfo, Cookie, CookieSameSite, EchStatus, Engine, EngineConfig, Header,
     HeaderPolicy, HeaderScope, HttpCacheMode, HttpVersion, MessageType, Platform, ProtocolMode,
-    Redirect, RedirectMode, RequestConfig, RequestPriority, ResponseFuture, ResponseStream,
-    TlsVerifyMode, Upload, WebSocketConfig, WebSocketEvent, WebSocketEvents,
+    Redirect, RedirectMode, RequestConfig, RequestContext, RequestPriority, ResponseFuture,
+    ResponseStream, TlsVerifyMode, Upload, WebSocketConfig, WebSocketEvent, WebSocketEvents,
 };
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -1428,6 +1428,8 @@ impl PyEngine {
         strip_authorization=None,
         take_body_buffers=None,
         header_policy=None,
+        request_context=None,
+        suppressed_headers=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn request(
@@ -1445,6 +1447,8 @@ impl PyEngine {
         strip_authorization: Option<bool>,
         take_body_buffers: Option<bool>,
         header_policy: Option<&str>,
+        request_context: Option<&str>,
+        suppressed_headers: Option<Vec<String>>,
     ) -> PyResult<PyRequest> {
         let mut config = RequestConfig::get(url.to_owned());
         config.method = method.to_owned();
@@ -1463,6 +1467,8 @@ impl PyEngine {
         // ABI 15. Reject is the default because it is what every ABI 14 caller
         // got: a reserved name was refused before the request existed.
         config.header_policy = header_policy_mode(header_policy)?;
+        config.request_context = RequestContext::parse(request_context).map_err(native_error)?;
+        config.suppressed_headers = suppressed_headers.unwrap_or_default();
         config.headers = headers
             .unwrap_or_default()
             .into_iter()

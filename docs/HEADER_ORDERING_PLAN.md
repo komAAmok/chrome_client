@@ -466,7 +466,11 @@ git checkout
   文档后缀带 `Referer` 时按 `/hotlink.pdf` 的点击形状推断，无 `Referer` 时仍按顶层导航；
   `request_context=` 只用于歧义覆盖，调用方仍不需要手写 `Sec-Fetch-*`、`Referer`、`Accept` 或排序。
 - `Accept-Language` 对带 profile 的会话使用该 profile 的抓包值，交给 Core 在 `Referer` 后补齐；这样图片/JSON 的 `Referer` 位置与抓包一致。`default_headers=False` 不设置该默认值。
-- Core 未改 ABI：Python 侧已经把 `extra_headers` 排成最终顺序；`Host`、`Connection`、`Content-Length`、`Referer`、`Cookie` 仍由真实 net 层处理。
+- 实施状态（2026-12-19）：Chrome 158 的上下文计划已迁入 Core，ABI 升为 v19。
+  Python facade 只传调用方字段与 suppressed_headers，Core 统一完成上下文推断、默认值、
+  Origin、Sec-Fetch-*、媒体 Range 和字段顺序；同步、异步及其他绑定共用这份实现。
+  显式 extra_fp.header_order 继续走原兼容排序路径。Host、Connection、
+  Content-Length、Referer、Cookie 仍由真实 net 层处理。
 
 验收结果（云主机，`chrome_158` + `platform="windows"`，本地 probe 记录原始请求行）：
 
@@ -586,3 +590,6 @@ capture。运行时由 `browser_headers(profile)` 选择该版本的 H1 字段�
   实测是 `u=1, i`（`priority="medium"`）；这是请求优先级维度，不是 header 字段维度。
 - 云端当前只有 Chromium 146 可执行；86–158 的其它版本不能在没有真实二进制和 capture
   的情况下声称已验证。
+
+
+> 实施状态（2026-12-19）：Chrome 158 上下文计划已迁入 Core，ABI 为 v19；Python 仅传调用方字段、删除意图和兼容的显式 header_order。

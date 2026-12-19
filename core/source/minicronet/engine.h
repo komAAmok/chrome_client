@@ -78,6 +78,7 @@ public:
   net::URLRequestContext *context() const { return context_.get(); }
   const ProfileContext& profile() const { return profile_; }
   const std::string& user_agent() const { return user_agent_; }
+  const std::string& accept_language() const { return accept_language_; }
   const std::string& proxy_username() const { return proxy_username_; }
   const std::string& proxy_password() const { return proxy_password_; }
   mn_protocol_mode_t protocol_mode() const { return protocol_mode_; }

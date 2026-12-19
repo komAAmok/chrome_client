@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use minicronet::{
     CacheMode, CloseInfo, Cookie, CookieSameSite, EchStatus, Engine as CoreEngine,
     EngineConfig, Header, HttpCacheMode, HttpVersion, MessageType, Platform, ProtocolMode,
-    HeaderPolicy, HeaderScope, Redirect, RedirectMode, RequestConfig, RequestPriority,
+    HeaderPolicy, HeaderScope, Redirect, RedirectMode, RequestConfig, RequestContext, RequestPriority,
     ResponseFuture, ResponseStream,
     TlsVerifyMode, Upload, WebSocketConfig, WebSocketEvent, WebSocketEvents,
 };
@@ -772,6 +772,45 @@ impl PyRequest {
         })
     }
 
+    /// Starts the request and drains the body while the GIL is released.
+    ///
+    /// The shared facade uses this for non-streaming responses. Keeping the
+    /// combined path in the cp36 extension avoids a second native call and
+    /// keeps the old wheel's request lifecycle identical to the modern one.
+    fn start_and_read(&self, py: Python) -> PyResult<(PyResponse, Py<PyBytes>)> {
+        let (response, body) = py.allow_threads(|| {
+            let response = self.inner.start().map_err(error)?.wait().map_err(error)?;
+            let minicronet::Response {
+                status_code,
+                headers,
+                reason_phrase,
+                header_fields,
+                http_version,
+                ech_status,
+                mut body,
+            } = response;
+            let mut bytes = Vec::new();
+            while let Some(chunk) = body.blocking_next() {
+                bytes.extend_from_slice(&chunk.map_err(error)?);
+            }
+            Ok::<_, PyErr>((
+                PyResponse {
+                    status_code,
+                    headers,
+                    reason_phrase,
+                    header_fields: header_fields
+                        .into_iter()
+                        .map(|field| (field.name, field.value))
+                        .collect(),
+                    http_version: http_version_name(http_version),
+                    ech_status: ech_status_name(ech_status),
+                },
+                bytes,
+            ))
+        })?;
+        Ok((response, PyBytes::new(py, &body).into()))
+    }
+
     fn start(&self) -> PyResult<()> {
         let future = self.inner.start().map_err(error)?;
         *self.response_future.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(future);
@@ -1140,7 +1179,9 @@ impl PyEngine {
         chunked = "false",
         strip_authorization = "None",
         take_body_buffers = "None",
-        header_policy = "None"
+        header_policy = "None",
+        request_context = "None",
+        suppressed_headers = "None"
     )]
     #[allow(clippy::too_many_arguments)]
     fn request(
@@ -1158,6 +1199,8 @@ impl PyEngine {
         strip_authorization: Option<bool>,
         take_body_buffers: Option<bool>,
         header_policy: Option<String>,
+        request_context: Option<String>,
+        suppressed_headers: Option<Vec<String>>,
     ) -> PyResult<PyRequest> {
         let mut config = RequestConfig::get(url);
         config.method = method.to_owned();
@@ -1184,6 +1227,8 @@ impl PyEngine {
                 )))
             }
         };
+        config.request_context = RequestContext::parse(request_context.as_deref()).map_err(error)?;
+        config.suppressed_headers = suppressed_headers.unwrap_or_default();
         config.headers = headers
             .unwrap_or_default()
             .into_iter()

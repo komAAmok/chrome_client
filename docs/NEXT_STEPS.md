@@ -1623,3 +1623,25 @@ session parity、冻结头及 doctest 门禁通过。当前 cProfile 端到端�
 减少临时字符串与默认 `id()` 计算。百万次字符串微基准由 108.8 ms 降到 82.2 ms；
 240 请求剖析中该函数自身耗时由约 17 ms 降到 14 ms。无 `header_order` 的裸请求继续
 使用 `multi_items()`，实测它比 Python 列表重建快约 20%。
+
+**补充（2026-12-19，profile 头部预编排）**：profile 请求现在在合并阶段直接执行
+Chromium `SetHeader` 的替换语义：覆盖已有字段保留 profile slot，自定义字段按调用方
+顺序追加，删除字段抑制默认值。默认路径因此不再在 `PreparedRequest.wire_headers()`
+中二次构造 ranking 表和排序；显式 `extra_fp.header_order` 仍保留兼容覆盖。
+Core 继续拥有 Host、连接字段、body framing、Referer 与 Cookie 的协议路径。
+20,000 次 16 字段 `wire_headers()` 微基准为 9.68 ms（旧 ranking 路径 31.23 ms），
+完整 Python 套件 907 条通过、1 条跳过；cp36 artifact audit 通过。
+
+
+### ABI v19：请求上下文 Core 化（2026-12-19）
+
+另外补齐了 cp36 原生扩展缺失的 start_and_read；此前该 wheel 的同步非流式请求会在共享 facade 中抛 AttributeError。
+
+
+Chrome 158 的请求头上下文计划已经进入 Core。ABI 新增 request_context 与
+suppressed_headers 字段，Python 只负责 API 类型和删除意图，Core 负责推断、默认值和顺序。
+extra_fp.header_order 仍保留兼容行为。已修复签名头抢占图片/文档上下文、显式 legacy
+清空 profile 头、以及 per-session LRU/body hint 在并发下更新 OrderedDict 的竞态。
+
+九个平台已经按同一源码重建并安装。ABI、文档和静态门禁已通过；最后要用仓库内
+Core 路径重跑完整 Python 套件，确认发布 wheel 仍加载 ABI v19。

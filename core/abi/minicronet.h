@@ -20,7 +20,7 @@
 extern "C" {
 #endif
 
-#define MN_ABI_VERSION 18u
+#define MN_ABI_VERSION 19u
 
 /* tools/sync-core.sh installs core/exports/minicronet.lds, whose node name is
  * part of the link-time contract: every extension already built against this
@@ -638,6 +638,31 @@ typedef enum mn_request_priority {
   MN_REQUEST_PRIORITY_IDLE = 5,
 } mn_request_priority_t;
 
+/* The browser request-header context used by mn_request_create.
+ *
+ * LEGACY preserves the pre-v19 caller-owned header path. AUTO asks the Core to
+ * infer a context from the method, URL and caller headers. The remaining values
+ * select one of the measured Chrome 158 context plans. A context plan is only
+ * active for a profile whose Core table contains that evidence; older profiles
+ * keep their captured navigation block.
+ *
+ * The enum is part of the ABI so the same inference and refusal rules are used
+ * by Python, Go and Node. Bindings may expose aliases, but they must pass one of
+ * these values here. */
+typedef enum mn_request_context {
+  MN_REQUEST_CONTEXT_LEGACY = 0,
+  MN_REQUEST_CONTEXT_AUTO = 1,
+  MN_REQUEST_CONTEXT_NAVIGATION_DOCUMENT = 2,
+  MN_REQUEST_CONTEXT_NAVIGATION_CLICK = 3,
+  MN_REQUEST_CONTEXT_IMAGE = 4,
+  MN_REQUEST_CONTEXT_FETCH_CORS = 5,
+  MN_REQUEST_CONTEXT_FETCH_CORS_POST = 6,
+  MN_REQUEST_CONTEXT_SIGNED_FETCH = 7,
+  MN_REQUEST_CONTEXT_MEDIA_VIDEO = 8,
+  MN_REQUEST_CONTEXT_MEDIA_AUDIO = 9,
+  MN_REQUEST_CONTEXT_FORM_NAVIGATION = 10,
+} mn_request_context_t;
+
 typedef enum mn_read_disposition {
   /* Stop reading the response body. The Core delivers no further body data and
    * no terminal callback for body progress until mn_request_resume_read runs.
@@ -757,6 +782,15 @@ typedef struct mn_request_config {
    * mn_header_disposition about the names it passed -- the Core does not keep a
    * second list for it to read. */
   mn_header_policy_t header_policy;
+  /* v19. Header context to apply after the caller's fields have been copied.
+   * LEGACY is the zero value and keeps the v18 request path. */
+  mn_request_context_t request_context;
+  /* v19. Names the caller explicitly removed with a None header value. The
+   * Core suppresses generated profile/context defaults for these names. Values
+   * are names only; each string is borrowed for mn_request_create and must be
+   * a valid HTTP header name. */
+  const mn_string_t *suppressed_headers;
+  size_t suppressed_header_count;
 } mn_request_config_t;
 
 /* Creates a request. The out-param is cleared on every return path.

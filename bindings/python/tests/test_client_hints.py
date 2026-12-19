@@ -295,6 +295,26 @@ class SyncWireTests(Base):
 class OverrideTests(Base):
     """A caller overrides one field without losing the other eleven."""
 
+    def test_profile_merge_is_preordered_once(self):
+        """Known fields keep their capture slot and custom fields append.
+
+        Chromium seeds one ordered header vector and ``SetHeader`` replaces a
+        named field in place. The facade should hand that already ordered vector
+        to the Core instead of sorting it again in ``wire_headers``.
+        """
+        with chrome_client.Session(impersonate="chrome_155") as session:
+            prepared = session.prepare_request(chrome_client.Request(
+                "GET", self.url,
+                headers={"User-Agent": "Mine/1.0",
+                         "X-Signature": "sig"}))
+            names = [name for name, _value in prepared.wire_headers()]
+
+        captured_names = [name for name, _value in CAPTURED_HEADERS[155]]
+        self.assertIsNone(prepared.header_order)
+        self.assertEqual(names, captured_names + ["X-Signature"])
+        self.assertEqual(names.index("User-Agent"),
+                         captured_names.index("User-Agent"))
+
     def test_a_subresource_fetch_can_replace_the_sec_fetch_triplet(self):
         Server.seen = []
         with chrome_client.Session(impersonate="chrome_155") as session:

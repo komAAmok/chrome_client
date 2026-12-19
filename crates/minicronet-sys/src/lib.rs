@@ -3,7 +3,7 @@
 
 use core::ffi::c_void;
 
-pub const MN_ABI_VERSION: u32 = 18;
+pub const MN_ABI_VERSION: u32 = 19;
 
 #[repr(C)]
 pub struct mn_engine_t {
@@ -249,6 +249,24 @@ impl mn_request_priority_t {
     pub const MN_REQUEST_PRIORITY_IDLE: Self = Self(5);
 }
 
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct mn_request_context_t(pub i32);
+
+impl mn_request_context_t {
+    pub const MN_REQUEST_CONTEXT_LEGACY: Self = Self(0);
+    pub const MN_REQUEST_CONTEXT_AUTO: Self = Self(1);
+    pub const MN_REQUEST_CONTEXT_NAVIGATION_DOCUMENT: Self = Self(2);
+    pub const MN_REQUEST_CONTEXT_NAVIGATION_CLICK: Self = Self(3);
+    pub const MN_REQUEST_CONTEXT_IMAGE: Self = Self(4);
+    pub const MN_REQUEST_CONTEXT_FETCH_CORS: Self = Self(5);
+    pub const MN_REQUEST_CONTEXT_FETCH_CORS_POST: Self = Self(6);
+    pub const MN_REQUEST_CONTEXT_SIGNED_FETCH: Self = Self(7);
+    pub const MN_REQUEST_CONTEXT_MEDIA_VIDEO: Self = Self(8);
+    pub const MN_REQUEST_CONTEXT_MEDIA_AUDIO: Self = Self(9);
+    pub const MN_REQUEST_CONTEXT_FORM_NAVIGATION: Self = Self(10);
+}
+
 /// Which header names a caller may write. The Core owns the table; a binding
 /// asks through mn_header_disposition rather than keeping its own list.
 pub const MN_HEADER_FLAG_SETTABLE: u32 = 1 << 0;
@@ -377,6 +395,9 @@ pub struct mn_request_config_t {
     pub priority: mn_request_priority_t,
     pub strip_authorization_on_cross_origin_redirect: u8,
     pub header_policy: mn_header_policy_t,
+    pub request_context: mn_request_context_t,
+    pub suppressed_headers: *const mn_string_t,
+    pub suppressed_header_count: usize,
 }
 
 #[repr(transparent)]
@@ -904,6 +925,30 @@ mod abi_layout_tests {
                 88
             }
         );
+        assert_eq!(
+            offset_of!(mn_request_config_t, request_context),
+            if cfg!(target_pointer_width = "64") {
+                152
+            } else {
+                100
+            }
+        );
+        assert_eq!(
+            offset_of!(mn_request_config_t, suppressed_headers),
+            if cfg!(target_pointer_width = "64") {
+                160
+            } else {
+                104
+            }
+        );
+        assert_eq!(
+            offset_of!(mn_request_config_t, suppressed_header_count),
+            if cfg!(target_pointer_width = "64") {
+                168
+            } else {
+                108
+            }
+        );
 
         assert_eq!(offset_of!(mn_websocket_callbacks_t, size), 0);
         assert_eq!(offset_of!(mn_websocket_callbacks_t, version), 4);
@@ -1039,7 +1084,7 @@ mod abi_layout_tests {
         if cfg!(target_pointer_width = "64") {
             assert_eq!(size_of::<mn_engine_config_t>(), 248);
             assert_eq!(size_of::<mn_request_callbacks_t>(), 48);
-            assert_eq!(size_of::<mn_request_config_t>(), 152);
+            assert_eq!(size_of::<mn_request_config_t>(), 176);
             assert_eq!(size_of::<mn_websocket_callbacks_t>(), 56);
             // v18: two u32 appended after timeout_ms. timeout_ms ends at 136
             // with no trailing padding (measured), so the fields occupy 136 and
@@ -1056,18 +1101,17 @@ mod abi_layout_tests {
         } else {
             // Verified against the header itself: dumping the record layout
             // for triple i686-unknown-linux-gnu (size_t = unsigned int) yields
-            // engine_config 140, request_callbacks 28, request_config 96,
+            // engine_config 140, request_callbacks 28, request_config 112,
             // websocket_callbacks 32, websocket_config 80, header 16, string 8,
-            // cookie 52. ABI 12 appended one u8 to request_config, so the 32-bit
-            // size moved 92 -> 96 (the tail pads to the 4-byte alignment the
-            // struct already had); nothing else moved.
+            // cookie 52. ABI 19 appends an enum, pointer and count to the
+            // request config, so the 32-bit size is 112.
             // The previous table said 88/28/92/28/76/16/8, so three of the five
             // struct assertions disagreed with the header on the very platforms
             // this branch covers (linux-x86, windows-x86). Nothing caught it
             // because CI only runs the 64-bit branch.
             assert_eq!(size_of::<mn_engine_config_t>(), 136);
             assert_eq!(size_of::<mn_request_callbacks_t>(), 28);
-            assert_eq!(size_of::<mn_request_config_t>(), 100);
+            assert_eq!(size_of::<mn_request_config_t>(), 112);
             assert_eq!(size_of::<mn_websocket_callbacks_t>(), 32);
             // v18 on 32-bit: 80 -> 88 by the same append. The exact value must
             // come from the C compiler for i686, not from this reasoning -- see
@@ -1090,10 +1134,15 @@ mod abi_layout_tests {
         // Compared against the header, not against a literal: this line
         // was the second place ABI 11 appeared, and a bump that changed
         // only the constant left the test asserting the old number.
-        assert_eq!(MN_ABI_VERSION, 18);
+        assert_eq!(MN_ABI_VERSION, 19);
         assert_eq!(mn_request_priority_t::MN_REQUEST_PRIORITY_IDLE.0, 5);
         assert_eq!(mn_header_policy_t::MN_HEADER_POLICY_DROP.0, 1);
         assert_eq!(mn_header_scope_t::MN_HEADER_SCOPE_WEBSOCKET.0, 1);
+        assert_eq!(mn_request_context_t::MN_REQUEST_CONTEXT_AUTO.0, 1);
+        assert_eq!(
+            mn_request_context_t::MN_REQUEST_CONTEXT_FORM_NAVIGATION.0,
+            10
+        );
         assert_eq!(MN_HEADER_FLAG_SETTABLE, 1);
         assert_eq!(MN_HEADER_FLAG_REMOVABLE, 2);
         assert_eq!(MN_HEADER_FLAG_DROPPED, 4);

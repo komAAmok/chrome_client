@@ -34,7 +34,6 @@ from . import multipart as _multipart
 from ._native import native as _native
 from .browser_headers import (browser_headers, default_accept_language,
                               full_header_order as browser_header_order)
-from .header_plan import build_plan as build_header_plan, infer_context
 from .auth import build_auth
 from .cookies import RequestsCookieJar, cookiejar_from_dict, merge_cookies
 from .engine import (CAPABILITY_QUIC_PROXY, DEFAULT_MAX_ENGINES,
@@ -704,6 +703,72 @@ def _reorder_wire_prefix(headers):
     for name in headers.deleted_names:
         rebuilt._remove(name)
     return rebuilt
+
+
+def _merge_profile_headers_preordered(captured, caller, suppressed=()):
+    """Merges caller fields into a captured block without a second sort.
+
+    Chromium seeds one ``HttpRequestHeaders`` vector and then calls
+    ``SetHeader`` for the caller's fields. Replacing an existing name keeps its
+    slot; a new name appends. The old facade path built the captured block,
+    called :meth:`Headers.update` (which removes and appends replacements), and
+    repaired the result with ``wire_headers()``'s ranking sort on every request.
+
+    This helper performs the same operation while the pair list is being
+    built. It is deliberately limited to the already captured, profile-owned
+    block: Core-owned fields are still handled by :func:`_reorder_wire_prefix`
+    and Chromium's own ``BuildRequestHeaders`` path.
+
+    Args:
+        captured: Ordered ``(name, value)`` pairs from one browser profile.
+        caller: A :class:`Headers` block, or ``None``.
+        suppressed: Lower-case names the caller explicitly deleted.
+
+    Returns:
+        A pair list in the order that should be handed to the Core.
+    """
+    if caller is None:
+        suppressed = set(suppressed)
+        if not suppressed:
+            return list(captured)
+        return [(name, value) for name, value in captured
+                if name.lower() not in suppressed]
+
+    suppressed = set(suppressed)
+    suppressed.update(caller.deleted_names)
+    captured_names = {name.lower() for name, _value in captured}
+
+    replacements = {}
+    extras = []
+    for lowered, name, value in caller._list:
+        if lowered in suppressed:
+            continue
+        if lowered in captured_names:
+            replacements.setdefault(lowered, []).append((name, value))
+        else:
+            extras.append((name, value))
+
+    ordered = []
+    for name, value in captured:
+        lowered = name.lower()
+        if lowered in suppressed:
+            continue
+        replacement = replacements.pop(lowered, None)
+        if replacement is None:
+            ordered.append((name, value))
+        else:
+            # A duplicate caller field stays in the captured field's slot, in
+            # the caller's relative order. This matches the stable grouping
+            # produced by the old ranking path while avoiding its sort.
+            ordered.extend(replacement)
+
+    # Every replacement key came from ``captured_names``. Keep this guard
+    # explicit so a future change to the input representation cannot silently
+    # drop a caller field.
+    for values in replacements.values():
+        ordered.extend(values)
+    ordered.extend(extras)
+    return ordered
 
 
 def _reject_core_owned_removals(headers):
@@ -3068,10 +3133,15 @@ class BaseSession(object):
         self._dropped_headers = {}
         #: Compiled header results, keyed by everything that decides them.
         #: See :meth:`_header_cache_key`; the value is ``(entries, store,
-        #: deleted, header_order)``. The two header containers are immutable
+        #: deleted, header_order, core_context, suppressed)``. The two header containers are immutable
         #: snapshots; each hit clones them before handing the result to a
         #: request, so no mutable ``Headers`` object is shared across requests.
         self._header_cache = OrderedDict()
+        #: OrderedDict is not safe when one synchronous Session is shared by
+        #: worker threads. Keep the lock around short LRU operations only;
+        #: header construction stays outside it so a miss never serializes the
+        #: expensive path for unrelated keys.
+        self._header_cache_lock = threading.Lock()
         #: Above this many bytes, an endpoint is fetched with ``no_store``.
         #:
         #: The Core decides caching before the response exists, so the ceiling
@@ -3088,6 +3158,7 @@ class BaseSession(object):
         #: ``(host, path) -> body size last seen``, bounded by _CACHE_HINT_SIZE.
         # Sessions without this optional policy do not need a hint container.
         self._body_size_hint = OrderedDict() if cache_max_bytes is not None else None
+        self._body_size_hint_lock = threading.Lock()
         if headers:
             self.headers.update(headers)
         self.cookies = cookiejar_from_dict(cookies) \
@@ -3466,7 +3537,8 @@ class BaseSession(object):
         """
         if requested is not None or self.cache_max_bytes is None:
             return requested
-        size = self._body_size_hint.get(self._cache_hint_key(url))
+        with self._body_size_hint_lock:
+            size = self._body_size_hint.get(self._cache_hint_key(url))
         if size is not None and size > self.cache_max_bytes:
             return "no_store"
         return requested
@@ -3481,11 +3553,12 @@ class BaseSession(object):
         if self.cache_max_bytes is None or not size:
             return
         key = self._cache_hint_key(url)
-        hints = self._body_size_hint
-        hints[key] = size
-        hints.move_to_end(key)
-        if len(hints) > _CACHE_HINT_SIZE:
-            hints.popitem(last=False)
+        with self._body_size_hint_lock:
+            hints = self._body_size_hint
+            hints[key] = size
+            hints.move_to_end(key)
+            if len(hints) > _CACHE_HINT_SIZE:
+                hints.popitem(last=False)
 
     def _header_cache_key(self, request, prepared, data_body):
         """Returns the identity of a compiled header set, or ``None``.
@@ -3585,25 +3658,36 @@ class BaseSession(object):
         key = self._header_cache_key(request, prepared, data_body)
         cache = self._header_cache
         if key is not None:
-            cached = cache.get(key)
+            with self._header_cache_lock:
+                cached = cache.get(key)
+                if cached is not None:
+                    cache.move_to_end(key)
             if cached is not None:
-                entries, store_items, deleted, order = cached
+                entries, store_items, deleted, order, core_context, core_suppressed = cached
                 prepared.header_order = order
+                prepared._core_request_context = core_context
+                prepared._core_suppressed_headers = core_suppressed
                 # LRU, not FIFO. A caller that cycles through more distinct
                 # header sets than the cache holds would otherwise evict the
                 # entries it keeps coming back to and pay a miss on every one
                 # of them; the bound stays the same either way.
-                cache.move_to_end(key)
                 return Headers._from_cached(entries, store_items,
                                             deleted=deleted, isolated=True)
         headers = self._browser_headers_uncached(request, prepared, data_body)
         if key is not None and headers is not None:
-            if len(cache) >= _HEADER_CACHE_SIZE:
-                cache.popitem(last=False)
-            cache[key] = (tuple(headers._list),
-                          tuple(headers._store.items()),
-                          tuple(headers.deleted_names),
-                          prepared.header_order)
+            snapshot = (tuple(headers._list),
+                        tuple(headers._store.items()),
+                        tuple(headers.deleted_names),
+                        prepared.header_order,
+                        getattr(prepared, "_core_request_context", None),
+                        getattr(prepared, "_core_suppressed_headers", ()))
+            with self._header_cache_lock:
+                if key in cache:
+                    cache.move_to_end(key)
+                else:
+                    if len(cache) >= _HEADER_CACHE_SIZE:
+                        cache.popitem(last=False)
+                    cache[key] = snapshot
         return headers
 
     def _browser_headers_uncached(self, request, prepared, data_body):
@@ -3642,6 +3726,7 @@ class BaseSession(object):
         Returns:
             The merged :class:`Headers`.
         """
+        explicit_header_order = bool(prepared.header_order)
         if getattr(request, "_profile_explicit", False):
             # A per-call ``impersonate=""`` is an explicit request for the bare
             # transport, not an omitted option.  It normalises to None, so the
@@ -3693,39 +3778,33 @@ class BaseSession(object):
             if isinstance(result, Headers):
                 result._validated = True
             return result
-        # Chrome 158's per-context plans.  Every other profile keeps the
-        # navigation capture path below; a plan is only used when a capture of
-        # the same release exists.
-        caller_pairs = caller.multi_items() if caller is not None else ()
-        request_url = getattr(prepared, "_header_url", None)
-        if request_url is None:
-            request_url = build_url(self._absolute_url(request.url), None)
-        context = infer_context(
-            (request.method or "GET").upper(), request_url,
-            getattr(request, "request_context", None),
-            json_body=getattr(request, "json", None) is not None,
-            stream=False, headers=caller_pairs)
-        plan = build_header_plan(
-            profile, context, (request.method or "GET").upper(),
-            request_url, caller_pairs,
-            json_body=getattr(request, "json", None) is not None,
-            data_body=data_body,
-            suppressed=dropped,
-            accept_language=self.accept_language,
-            platform=self.platform)
         owned_names = {"host", "connection", "content-length",
                        "transfer-encoding"}
+        caller_pairs = caller.multi_items() if caller is not None else ()
         has_owned = any(name.lower() in owned_names for name, _ in caller_pairs)
-        if plan is not None and not prepared.header_order and not has_owned:
-            # The plan is an ordered list of string pairs already; going through
-            # add() would re-run _text and lower on each name and value.
-            ordered = Headers._from_pairs(plan, isolated=True)
+        # Chrome 158's context plan is now emitted by the Core. The binding
+        # passes only caller/session fields and the explicit deletion names;
+        # this keeps one protocol implementation for sync, async, Go and Node.
+        # The legacy captured path remains for older profiles and for the
+        # explicit extra_fp.header_order compatibility override.
+        requested_context = getattr(request, "request_context", None)
+        legacy_context = (isinstance(requested_context, str)
+                          and requested_context.strip().lower().replace("-", "_")
+                          == "legacy")
+        if (profile == "chrome_158" and not legacy_context
+                and not prepared.header_order
+                and not has_owned):
+            prepared._core_request_context = (
+                requested_context or "auto")
+            suppressed = set(dropped)
             if caller is not None:
-                for name in caller.deleted_names:
-                    ordered._remove(name)
-            prepared.header_order = None
-            ordered._validated = True
-            return ordered
+                suppressed.update(caller.deleted_names)
+            prepared._core_suppressed_headers = tuple(sorted(suppressed))
+            if isinstance(caller, Headers):
+                caller._validated = True
+            return caller
+        prepared._core_request_context = None
+        prepared._core_suppressed_headers = ()
         # ``self.accept_language`` is passed as-is: when it is empty the Core
         # produces the header from the engine field and the captured value must
         # stay out of the way, which is exactly what a falsy override does in
@@ -3736,18 +3815,31 @@ class BaseSession(object):
             if isinstance(caller, Headers):
                 caller._validated = True
             return caller
-        if caller is not None or dropped:
-            captured = [(name, value) for name, value in captured
-                        if name.lower() not in caller and name.lower() not in dropped]
-        merged = Headers(captured)
-        if caller is not None:
-            merged.update(caller)
-        if not prepared.header_order:
-            prepared.header_order = browser_header_order(profile)
-        result = _reorder_wire_prefix(merged)
+        if explicit_header_order:
+            # ``extra_fp.header_order`` is an explicit compatibility override.
+            # Keep the old ranking path for it: the caller asked for an order
+            # that may differ from the profile's own map slots.
+            merged = Headers(captured)
+            if caller is not None:
+                merged.update(caller)
+            result = _reorder_wire_prefix(merged)
+        else:
+            # The normal profile path is already a final, ordered pair list.
+            # Chromium's SetHeader replacement semantics are applied here, so
+            # PreparedRequest.wire_headers() can hand the list to the Core
+            # without rebuilding a ranking dictionary and sorting every field.
+            ordered = _merge_profile_headers_preordered(
+                captured, caller, suppressed=dropped)
+            result = Headers._from_pairs(
+                ordered,
+                deleted=(caller.deleted_names if caller is not None else dropped),
+                isolated=True)
+            # No rank table is needed: ``result`` is the emission order.
+            prepared.header_order = None
+            result = _reorder_wire_prefix(result)
         if isinstance(result, Headers):
             result._validated = True
-            # ``merged`` is newly allocated from the captured profile and the
+            # The result is newly allocated from the captured profile and the
             # caller's values, so PreparedRequest may own it directly.
             result._isolated = True
         return result
@@ -5332,6 +5424,8 @@ class BaseSession(object):
             # The Core does the removing (mn_request_create, ABI 15); the facade
             # only reports the policy name and counts what the Core dropped.
             header_policy="drop" if self.header_policy == "drop" else "reject",
+            request_context=getattr(prepared, "_core_request_context", None),
+            suppressed_headers=getattr(prepared, "_core_suppressed_headers", ()),
         )
 
 

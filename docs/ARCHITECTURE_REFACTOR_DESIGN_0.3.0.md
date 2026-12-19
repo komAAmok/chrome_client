@@ -12,7 +12,7 @@
 
 ## 现状证据（基线，不是设计禁令）
 
-- 当前路径是 Python facade → PyO3 → Rust → C ABI v18 → Chromium Core。Core 承担协议行为；Rust 管理请求状态和回调。
+- 当前路径是 Python facade → PyO3 → Rust → C ABI v19 → Chromium Core。Core 承担协议行为；Rust 管理请求状态和回调。
 - 当前 Chromium Runtime 的 Engine 都使用共享 `MiniCronetNet` network task runner；每 Engine 有自己的 `URLRequestContext`。每个 Request 还创建一个 `SequencedTaskRunner` 作为 callback runner（`core/source/request.cc`）。现有 body 路径每个 chunk 有 callback runner 与 network sequence 间的两个 task post；自适应 32/128 KiB read buffer 的四轮 loopback 中位数实验把 16 MiB 流吞吐从 97.0 提到 204.4 MiB/s、network-thread CPU/MiB 从 6.17 降到 3.28 ms，同时避免固定 128 KiB 对 1 KiB 响应的分配成本（小响应组 sync-8 为 −4.2%）。这是已测的 chunk 调度/缓冲收益，说明候选派发优化必须与 read size 联合对照，不能把收益单独归因于 shards。
 - 同步完整响应已在一次 PyO3 `start_and_read()` 调用中等待并读完 body，期间释放 GIL；不能把再造一个“单次 native request API”当作天然优化。异步接口有按 ABI v16 token 批量唤醒路径，也有逐请求通知 fallback；历史 drain-64 实验中 96% 的唤醒只有一个事件，因此不能预设 batch 合并率高。
 - Rust body 队列的 1 MiB 是暂停水位，可被一个已到达 chunk 超过；它不是完整响应、Chromium 内部缓冲或整个进程的硬内存上限。启用 `take_body_buffers` 能避免 Core→Rust 的一次拷贝，但会让 Core 每 chunk 新分配 read buffer；ABI 里的 64 MiB 本地流测量记为总墙钟约改善 0.7%（其中复制占 1.6%，本地传输占 95%），而 2026-12 的 5 轮端到端 A/B 没有稳定收益。因此它不是默认吞吐优化的证据。`bytes` 结果仍要形成 Python 所有的内存。历史 8 MiB×4/8 并发实测，非流式 RSS 增量中位数约 66/122 MiB，流式约 44/69 MiB。

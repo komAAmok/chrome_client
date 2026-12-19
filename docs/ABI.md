@@ -5,15 +5,25 @@ headers are exposed. Opaque `mn_engine_t`, `mn_request_t`, and
 `mn_websocket_t` handles are reference counted by the Core; Rust is the only
 high-level owner exposed to language adapters.
 
-## v17（当前 ABI）
+## v19（当前 ABI）
 
-`MN_ABI_VERSION` 是 17，导出符号仍是 **35** 个（v17 不新增符号）。v17 只改
-`mn_header_disposition` 的一个答案：`transfer-encoding` 从 `SETTABLE|DROPPED` 变为只
-`DROPPED`，所以 `MN_HEADER_POLICY_REJECT` 下它是一个拒绝项，而不是被原样写出。原因是实测：
-固定 body 加调用方 `Transfer-Encoding: chunked` 时，线上会同时出现 `Content-Length: 3` 与
-`Transfer-Encoding: chunked`——RFC 9112 §6.1 要求接收方拒绝的组合，真 Chrome 产生不出来。
-chunked 上传时 Chromium 自己写这个字段（实测：请求块里不带它，线上仍然是
-`Transfer-Encoding: chunked`），所以调用方那一份从来不是必需的。
+`MN_ABI_VERSION` 是 19，导出符号仍是 **35** 个。v19 在 `mn_request_config_t` 末尾追加
+`request_context`、`suppressed_headers` 和 `suppressed_header_count`，让 Core 统一完成
+Chrome 158 的请求上下文推断、默认值和字段顺序。`LEGACY` 是零值，保留 v18 的请求路径；
+`suppressed_headers` 只携带调用方显式删除的名字，Core 不会把这些默认字段重新生成。
+结构体大小由 v18 的 152/100 变为 **176/112**（x86_64/i686）。
+
+### v18（历史）
+
+v18 在 `mn_websocket_config_t` 末尾追加 `max_send_queue_bytes` 与 `close_timeout_ms`，
+并新增 `MN_ERROR_BACKPRESSURE`；两个字段默认 0，等于 v17 行为。
+
+### v17（历史）
+
+v17 只收紧了 `mn_header_disposition` 对 `transfer-encoding` 的答复：从
+`SETTABLE|DROPPED` 变为 `DROPPED`。固定 body 加调用方 `Transfer-Encoding: chunked`
+会同时产生 `Content-Length` 与 `Transfer-Encoding`，这是真 Chrome 不会生成的组合；chunked
+上传时由 Chromium 自己写传输字段。
 
 ### v16（历史）
 

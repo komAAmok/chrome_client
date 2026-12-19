@@ -21,12 +21,11 @@ CHROMIUM_SRC=$(resolve_chromium_src)
 # bridge, the protocol/ECH getters and the client certificate setters), and
 # again after the three HTTP/2 framing booleans joined RuntimeProfileData for
 # all 72 profiles, and once more after the captured request header set was
-# compiled in (+~34 KB on x86_64; 3 distinct header sets, 39 KB of text). The
-# three committed artifacts are now 9,644,544 (x86_64) / 8,339,968 (arm64) /
-# 7,676,416 (x86), so 9,644,544 * 1.02 = 9,837,434.88 rounds up to the
-# 9,840,000 below. The rule is unchanged: the largest artifact plus 2%, rounded
-# up to 10,000.
-MAX_BYTES=${MAX_BYTES:-9840000}
+# compiled in, and now for ABI v19's request context plan. The three committed
+# artifacts are 9,662,976 (x86_64) / 8,354,304 (arm64) / 7,689,216 (x86), so
+# 9,662,976 * 1.02 = 9,856,235.52 rounds up to the 9,860,000 below. The rule
+# is unchanged: the largest artifact plus 2%, rounded up to 10,000.
+MAX_BYTES=${MAX_BYTES:-9860000}
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # require_rg also installs the rg() wrapper, which turns a ripgrep *error*
 # (status 2: unreadable path, bad pattern) into a failure instead of the "no

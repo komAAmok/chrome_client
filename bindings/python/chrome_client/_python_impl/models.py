@@ -382,6 +382,12 @@ class PreparedRequest(object):
         self.stream_body = False
         #: Emission order for headers, when a caller pins one.
         self.header_order = None
+        #: ABI v19 context plan requested from the Core. None keeps the
+        #: legacy captured-header path; auto asks the Core to infer it.
+        self._core_request_context = None
+        #: ABI v19 names explicitly deleted headers whose generated defaults
+        #: must stay suppressed in the Core.
+        self._core_suppressed_headers = ()
         #: Body-framing headers dropped here, by lower-cased name. The session
         #: folds these into ``dropped_headers`` so a caller can see that a
         #: Content-Length or Transfer-Encoding it set never reached the wire.
@@ -406,6 +412,8 @@ class PreparedRequest(object):
         clone.hooks = self.hooks
         clone.stream_body = self.stream_body
         clone.header_order = self.header_order
+        clone._core_request_context = self._core_request_context
+        clone._core_suppressed_headers = tuple(self._core_suppressed_headers)
         # Framing removals and the policy that decided them belong to the
         # request, not to the object's identity. A copy is sent as a retry or
         # forbidden redirect hop, so dropping these made ``dropped_headers``

@@ -359,3 +359,21 @@ measured 131.7 requests/s, which remains subject to fixture and profiler noise.
 The no-order header path was measured separately and deliberately remains on
 `Headers.multi_items()`, because rebuilding that list in Python was 20% slower
 for bare requests.
+
+## 16. Preordered profile header emission, 2026-12-19
+
+The default profile path used to merge the capture block with caller headers,
+then sort the entire result again in `PreparedRequest.wire_headers()`. That
+repair was unnecessary for the normal case and made a caller override move to
+the end temporarily before being sorted back into its profile slot.
+
+The merge now applies Chromium's `SetHeader` semantics directly: an existing
+profile field is replaced in place, a new caller field is appended in caller
+order, and deleted names suppress the captured default. The resulting pair list
+is marked preordered and goes straight to the Core. The explicit
+`extra_fp.header_order` compatibility override keeps the ranking path.
+
+On this checkout, 20,000 repeated `wire_headers()` calls over the same 16-field
+block took 9.68 ms at the median on the preordered path versus 31.23 ms with the
+old ranking path, a 69% local reduction for that binding-layer operation. The
+full Python suite passed 904 tests with one skip.

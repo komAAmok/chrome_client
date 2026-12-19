@@ -19,8 +19,8 @@ use minicronet_sys as sys;
 
 pub use request::{
     CacheMode, EchStatus, Header, HeaderPolicy, HttpVersion, Redirect, RedirectMode, Request,
-    RequestConfig, RequestError, RequestPriority, Response, ResponseFuture, ResponseHeader,
-    ResponseStream, Upload,
+    RequestConfig, RequestContext, RequestError, RequestPriority, Response, ResponseFuture,
+    ResponseHeader, ResponseStream, Upload,
 };
 pub use websocket::{
     CloseInfo, MessageType, WebSocket, WebSocketConfig, WebSocketEvent, WebSocketEvents,

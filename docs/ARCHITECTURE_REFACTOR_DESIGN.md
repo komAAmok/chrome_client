@@ -30,7 +30,7 @@ flowchart TD
     SYNC --> PY[PyO3 facade]
     ASYNC --> PY
     PY --> RUST[minicronet Rust: handles / callbacks / cancellation / timeout / errors]
-    RUST --> ABI[稳定 C ABI v18]
+    RUST --> ABI[稳定 C ABI v19]
     ABI --> CORE[libminicronet / Chromium: 唯一协议栈]
     CORE --> RT[进程级共享 MiniCronetNet 网络线程与 Chromium ThreadPool]
     CORE --> CTX[每 Engine 独立 URLRequestContext 与连接状态]
@@ -65,7 +65,7 @@ flowchart TD
 
 1. **Python facade**：保留 requests/curl_cffi 风格 API、Python 类型和异常表达、Session 与 asyncio 生命周期表达。共享请求语义继续集中在 `_RequestExecution` 一带；同步、异步只保留等待和通知适配差异。
 2. **PyO3 / Rust**：负责参数与类型跨界、Engine/Request 所有权、回调、取消、超时、错误映射及有界 body 队列。不得加入 HTTP/TLS 规则表、协议重试策略或第二个 executor。
-3. **C ABI**：`core/abi/minicronet.h` 是唯一契约来源。Core 已知而 ABI 未提供的协商状态，应通过 ABI 增补；绑定不得自行解析或推测。当前 ABI 为 v18，结构布局和 exports 变更遵守仓库同步规则。
+3. **C ABI**：`core/abi/minicronet.h` 是唯一契约来源。Core 已知而 ABI 未提供的协商状态，应通过 ABI 增补；绑定不得自行解析或推测。当前 ABI 为 v19，结构布局和 exports 变更遵守仓库同步规则。
 4. **Core**：继续由 libminicronet/Chromium 单独负责 TLS、HTTP/1.1、HTTP/2、HTTP/3、QUIC、代理和连接池。请求级、Engine 级与进程 Runtime 状态分别留在其真实所有者处。
 5. **资源治理**：对配置了 `max_clients` 的异步请求数、配置了 `max_active_streams` 的活动流，以及 body bytes 使用现有机制；同步路径没有同名请求信号量。并发取消或关闭必须释放对应 lease，不影响同 Session 的其他请求。跨 Session 的 cookies、代理、headers、缓存与 TLS 状态不得串扰。
 

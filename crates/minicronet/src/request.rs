@@ -98,6 +98,71 @@ pub enum HeaderPolicy {
     Drop,
 }
 
+/// Header context selected by the binding or inferred by the Core.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum RequestContext {
+    /// Preserve the pre-v19 request path.
+    #[default]
+    Legacy,
+    Auto,
+    NavigationDocument,
+    NavigationClick,
+    Image,
+    FetchCors,
+    FetchCorsPost,
+    SignedFetch,
+    MediaVideo,
+    MediaAudio,
+    FormNavigation,
+}
+
+impl RequestContext {
+    /// Parses the public spelling and aliases once at the binding boundary.
+    pub fn parse(value: Option<&str>) -> Result<Self, Error> {
+        let Some(value) = value else {
+            return Ok(Self::Legacy);
+        };
+        let normalized = value.trim().to_ascii_lowercase().replace('-', "_");
+        let context = match normalized.as_str() {
+            "legacy" => Self::Legacy,
+            "auto" => Self::Auto,
+            "navigation_document" | "navigation" | "document" | "navigate" => {
+                Self::NavigationDocument
+            }
+            "navigation_click" | "click" => Self::NavigationClick,
+            "image" => Self::Image,
+            "fetch_cors" | "fetch" => Self::FetchCors,
+            "fetch_cors_post" | "fetch_post" | "json" => Self::FetchCorsPost,
+            "signed_fetch" | "signed" | "signature" => Self::SignedFetch,
+            "media_video" | "video" | "media" => Self::MediaVideo,
+            "media_audio" | "audio" => Self::MediaAudio,
+            "form_navigation" | "form" => Self::FormNavigation,
+            _ => {
+                return Err(Error::InvalidArgument);
+            }
+        };
+        Ok(context)
+    }
+}
+
+impl From<RequestContext> for sys::mn_request_context_t {
+    fn from(value: RequestContext) -> Self {
+        match value {
+            RequestContext::Legacy => Self::MN_REQUEST_CONTEXT_LEGACY,
+            RequestContext::Auto => Self::MN_REQUEST_CONTEXT_AUTO,
+            RequestContext::NavigationDocument => Self::MN_REQUEST_CONTEXT_NAVIGATION_DOCUMENT,
+            RequestContext::NavigationClick => Self::MN_REQUEST_CONTEXT_NAVIGATION_CLICK,
+            RequestContext::Image => Self::MN_REQUEST_CONTEXT_IMAGE,
+            RequestContext::FetchCors => Self::MN_REQUEST_CONTEXT_FETCH_CORS,
+            RequestContext::FetchCorsPost => Self::MN_REQUEST_CONTEXT_FETCH_CORS_POST,
+            RequestContext::SignedFetch => Self::MN_REQUEST_CONTEXT_SIGNED_FETCH,
+            RequestContext::MediaVideo => Self::MN_REQUEST_CONTEXT_MEDIA_VIDEO,
+            RequestContext::MediaAudio => Self::MN_REQUEST_CONTEXT_MEDIA_AUDIO,
+            RequestContext::FormNavigation => Self::MN_REQUEST_CONTEXT_FORM_NAVIGATION,
+        }
+    }
+}
+
 impl From<HeaderPolicy> for sys::mn_header_policy_t {
     fn from(value: HeaderPolicy) -> Self {
         match value {
@@ -138,6 +203,10 @@ pub struct RequestConfig {
     /// ABI 15: what to do with a header name the Core cannot write. Reject
     /// unless the caller asks for Drop, which is what an ABI 14 caller got.
     pub header_policy: HeaderPolicy,
+    /// ABI 19: context plan to apply in the Core.
+    pub request_context: RequestContext,
+    /// ABI 19: caller-deleted header names that must suppress generated defaults.
+    pub suppressed_headers: Vec<String>,
 }
 
 impl RequestConfig {
@@ -153,6 +222,8 @@ impl RequestConfig {
             strip_authorization_on_cross_origin_redirect: false,
             take_body_buffers: false,
             header_policy: HeaderPolicy::Reject,
+            request_context: RequestContext::Legacy,
+            suppressed_headers: Vec::new(),
             priority: RequestPriority::Default,
         }
     }
@@ -650,6 +721,14 @@ impl Request {
                 value_length: header.value.len(),
             })
             .collect();
+        let raw_suppressed_headers: Vec<_> = config
+            .suppressed_headers
+            .iter()
+            .map(|name| sys::mn_string_t {
+                data: name.as_ptr().cast(),
+                length: name.len(),
+            })
+            .collect();
         let (upload_mode, body) = match &config.upload {
             Upload::None => (sys::mn_upload_mode_t::MN_UPLOAD_NONE, &[][..]),
             Upload::Fixed(body) => (sys::mn_upload_mode_t::MN_UPLOAD_FIXED, body.as_slice()),
@@ -689,6 +768,13 @@ impl Request {
                 config.strip_authorization_on_cross_origin_redirect,
             ),
             header_policy: config.header_policy.into(),
+            request_context: config.request_context.into(),
+            suppressed_headers: if raw_suppressed_headers.is_empty() {
+                std::ptr::null()
+            } else {
+                raw_suppressed_headers.as_ptr()
+            },
+            suppressed_header_count: raw_suppressed_headers.len(),
         };
         let mut raw = std::ptr::null_mut();
         let result = unsafe { sys::mn_request_create(engine.raw(), &raw_config, &mut raw) };

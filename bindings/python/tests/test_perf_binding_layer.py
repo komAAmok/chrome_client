@@ -100,8 +100,13 @@ class HeaderCacheTests(unittest.TestCase):
                 "POST", "https://second.example/api/items?request=two",
                 json={"value": 1}))
 
-        self.assertEqual(first.headers["Origin"], "https://first.example")
-        self.assertEqual(second.headers["Origin"], "https://second.example")
+        # Origin is now synthesized by the Core context plan from the final
+        # request URL. The prepared block carries the ABI v19 marker rather
+        # than a second Python copy of that protocol value.
+        self.assertEqual(first._core_request_context, "auto")
+        self.assertEqual(second._core_request_context, "auto")
+        self.assertNotIn("Origin", first.headers)
+        self.assertNotIn("Origin", second.headers)
 
     def test_a_form_body_does_not_read_the_cached_get_entry(self):
         # ``data=`` is in the key: the plan asserts a form Content-Type for it,
@@ -139,6 +144,15 @@ class HeaderCacheTests(unittest.TestCase):
     def test_the_cache_stays_bounded(self):
         for index in range(600):
             self.prepared(**{"X-Nonce": str(index)})
+        self.assertLessEqual(len(self.session._header_cache), 512)
+
+    def test_session_header_cache_survives_concurrent_lru_updates(self):
+        def one(index):
+            return self.prepared(**{"X-Nonce": str(index)}).headers["X-Nonce"]
+
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            values = list(pool.map(one, range(2048)))
+        self.assertEqual(values, [str(index) for index in range(2048)])
         self.assertLessEqual(len(self.session._header_cache), 512)
 
     def test_a_recently_used_entry_survives_eviction(self):

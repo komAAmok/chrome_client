@@ -1069,6 +1069,8 @@ mn_result_t MN_CALL mn_request_create(mn_engine_t *engine,
       redirect_mode < MN_REDIRECT_FOLLOW || redirect_mode > MN_REDIRECT_ERROR ||
       config->priority < MN_REQUEST_PRIORITY_DEFAULT ||
       config->priority > MN_REQUEST_PRIORITY_IDLE ||
+      config->request_context < MN_REQUEST_CONTEXT_LEGACY ||
+      config->request_context > MN_REQUEST_CONTEXT_FORM_NAVIGATION ||
       (upload_mode != MN_UPLOAD_FIXED && config->body_length != 0) ||
       (config->body_length != 0 && !config->body) ||
       config->strip_authorization_on_cross_origin_redirect > 1 ||
@@ -1150,6 +1152,26 @@ mn_result_t MN_CALL mn_request_create(mn_engine_t *engine,
     headers.emplace_back(std::move(name), std::move(value));
   }
 
+  if (config->suppressed_header_count > kMaxHeaderCount ||
+      (config->suppressed_header_count > 0 && !config->suppressed_headers)) {
+    return MN_ERROR_INVALID_ARGUMENT;
+  }
+  std::vector<std::string> suppressed_headers;
+  suppressed_headers.reserve(config->suppressed_header_count);
+  auto input_suppressed = UNSAFE_BUFFERS(
+      base::span(config->suppressed_headers, config->suppressed_header_count));
+  for (const mn_string_t &entry : input_suppressed) {
+    if (!entry.data || entry.length == 0 ||
+        entry.length > kMaxHeaderFieldLength) {
+      return MN_ERROR_INVALID_ARGUMENT;
+    }
+    std::string name(entry.data, entry.length);
+    if (!net::HttpUtil::IsValidHeaderName(name)) {
+      return MN_ERROR_INVALID_ARGUMENT;
+    }
+    suppressed_headers.push_back(base::ToLowerASCII(name));
+  }
+
   auto *request = new (std::nothrow) mn_request;
   if (!request) {
     return MN_ERROR_OUT_OF_MEMORY;
@@ -1158,7 +1180,8 @@ mn_result_t MN_CALL mn_request_create(mn_engine_t *engine,
   request->impl = base::MakeRefCounted<minicronet::Request>(
       engine->impl, std::move(url), std::move(method), std::move(headers),
       std::move(body), upload_mode, cache_mode, redirect_mode,
-      config->priority, callbacks, config->timeout_ms, request);
+      config->priority, config->request_context, std::move(suppressed_headers),
+      callbacks, config->timeout_ms, request);
   request->impl->set_strip_auth_on_cross_origin_redirect(
       config->strip_authorization_on_cross_origin_redirect != 0);
   *out_request = request;

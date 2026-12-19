@@ -1,8 +1,11 @@
 #include "minicronet/request.h"
 
 #include <algorithm>
+#include <initializer_list>
+#include <iterator>
 #include <map>
 #include <optional>
+#include <string_view>
 #include <utility>
 
 #include "base/compiler_specific.h"
@@ -54,6 +57,402 @@ constexpr int kLargeReadBufferSize = 128 * 1024;
 // Between the two sizes: a body at least this long amortises the larger
 // allocation, one shorter does not.
 constexpr int64_t kLargeBodyBytes = 96 * 1024;
+
+using HeaderPair = std::pair<std::string, std::string>;
+using HeaderValues = std::map<std::string, std::vector<HeaderPair>>;
+
+constexpr const char *kNavigationDocumentOrder[] = {
+    "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform",
+    "upgrade-insecure-requests", "user-agent", "accept",
+    "sec-fetch-site", "sec-fetch-mode", "sec-fetch-user",
+    "sec-fetch-dest", "accept-encoding", "accept-language"};
+constexpr const char *kNavigationClickOrder[] = {
+    "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform",
+    "upgrade-insecure-requests", "user-agent", "accept",
+    "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest",
+    "accept-encoding", "accept-language"};
+constexpr const char *kImageOrder[] = {
+    "sec-ch-ua-platform", "user-agent", "sec-ch-ua",
+    "sec-ch-ua-mobile", "accept", "sec-fetch-site",
+    "sec-fetch-mode", "sec-fetch-dest", "referer",
+    "accept-encoding", "accept-language"};
+constexpr const char *kFetchCorsOrder[] = {
+    "sec-ch-ua-platform", "user-agent", "sec-ch-ua",
+    "sec-ch-ua-mobile", "accept", "sec-fetch-site",
+    "sec-fetch-mode", "sec-fetch-dest", "referer",
+    "accept-encoding", "accept-language"};
+constexpr const char *kFetchCorsPostOrder[] = {
+    "sec-ch-ua-platform", "user-agent", "sec-ch-ua",
+    "content-type", "sec-ch-ua-mobile", "accept", "origin",
+    "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest",
+    "referer", "accept-encoding", "accept-language"};
+constexpr const char *kSignedFetchOrder[] = {
+    "sec-ch-ua-mobile", "sec-ch-ua-platform", "x-signature",
+    "user-agent", "sec-ch-ua", "x-timestamp", "x-api-key",
+    "accept", "sec-fetch-site", "sec-fetch-mode",
+    "sec-fetch-dest", "referer", "accept-encoding",
+    "accept-language"};
+constexpr const char *kSignedOklinkOrder[] = {
+    "x-id-group", "sec-ch-ua-platform", "x-sec-token",
+    "sec-ch-ua", "sec-ch-ua-mobile", "ok-verify-sign",
+    "x-site-info", "accept", "x-simulated-trading", "x-locale",
+    "platform", "x-zkdex-env", "x-cdn", "x-utc",
+    "ok-timestamp", "devid", "x-apikey", "user-agent",
+    "ok-verify-token", "sec-fetch-site", "sec-fetch-mode",
+    "sec-fetch-dest", "referer", "accept-encoding",
+    "accept-language"};
+constexpr const char *kMediaVideoOrder[] = {
+    "sec-ch-ua-platform", "user-agent", "sec-ch-ua",
+    "sec-ch-ua-mobile", "accept", "sec-fetch-site",
+    "sec-fetch-mode", "sec-fetch-dest", "referer",
+    "accept-encoding", "accept-language", "range"};
+constexpr const char *kMediaAudioOrder[] = {
+    "sec-ch-ua-platform", "user-agent", "sec-ch-ua",
+    "sec-ch-ua-mobile", "accept", "sec-fetch-site",
+    "sec-fetch-mode", "sec-fetch-dest", "referer",
+    "accept-encoding", "accept-language", "range"};
+constexpr const char *kFormNavigationOrder[] = {
+    "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform",
+    "upgrade-insecure-requests", "user-agent", "accept",
+    "content-type", "sec-fetch-site", "sec-fetch-mode",
+    "sec-fetch-dest", "referer", "accept-encoding",
+    "accept-language"};
+
+struct HeaderPlanOrder {
+  base::span<const char *const> names;
+};
+
+HeaderPlanOrder PlanOrder(mn_request_context_t context, bool oklink) {
+  if (oklink) {
+    return {base::span(kSignedOklinkOrder)};
+  }
+  switch (context) {
+    case MN_REQUEST_CONTEXT_NAVIGATION_DOCUMENT:
+      return {base::span(kNavigationDocumentOrder)};
+    case MN_REQUEST_CONTEXT_NAVIGATION_CLICK:
+      return {base::span(kNavigationClickOrder)};
+    case MN_REQUEST_CONTEXT_IMAGE:
+      return {base::span(kImageOrder)};
+    case MN_REQUEST_CONTEXT_FETCH_CORS:
+      return {base::span(kFetchCorsOrder)};
+    case MN_REQUEST_CONTEXT_FETCH_CORS_POST:
+      return {base::span(kFetchCorsPostOrder)};
+    case MN_REQUEST_CONTEXT_SIGNED_FETCH:
+      return {base::span(kSignedFetchOrder)};
+    case MN_REQUEST_CONTEXT_MEDIA_VIDEO:
+      return {base::span(kMediaVideoOrder)};
+    case MN_REQUEST_CONTEXT_MEDIA_AUDIO:
+      return {base::span(kMediaAudioOrder)};
+    case MN_REQUEST_CONTEXT_FORM_NAVIGATION:
+      return {base::span(kFormNavigationOrder)};
+    case MN_REQUEST_CONTEXT_LEGACY:
+    case MN_REQUEST_CONTEXT_AUTO:
+      break;
+  }
+  return {base::span<const char *const>()};
+}
+
+bool EndsWithAny(std::string_view value, std::initializer_list<std::string_view> suffixes) {
+  for (std::string_view suffix : suffixes) {
+    if (value.size() >= suffix.size() &&
+        value.compare(value.size() - suffix.size(), suffix.size(), suffix) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool HasHeader(const HeaderValues &headers, std::string_view name) {
+  return headers.find(std::string(name)) != headers.end();
+}
+
+std::string HeaderValue(const HeaderValues &headers, std::string_view name) {
+  auto it = headers.find(std::string(name));
+  if (it == headers.end() || it->second.empty()) {
+    return std::string();
+  }
+  return base::ToLowerASCII(it->second.back().second);
+}
+
+bool IsSuppressed(const std::vector<std::string> &suppressed,
+                  std::string_view name) {
+  return std::find(suppressed.begin(), suppressed.end(), name) != suppressed.end();
+}
+
+mn_request_context_t InferContext(const std::string &method,
+                                  const std::string &url,
+                                  const HeaderValues &headers) {
+  const std::string method_upper = base::ToUpperASCII(method);
+  const GURL parsed(url);
+  const std::string path = base::ToLowerASCII(parsed.path());
+  const bool read_method = method_upper == "GET" || method_upper == "HEAD";
+  const bool has_referer = HasHeader(headers, "referer");
+  if (read_method && EndsWithAny(path, {".png", ".jpg", ".jpeg", ".gif",
+                                        ".webp", ".avif", ".jxl", ".svg",
+                                        ".ico", ".bmp"})) {
+    return MN_REQUEST_CONTEXT_IMAGE;
+  }
+  if (read_method && EndsWithAny(path, {".webm", ".mp4", ".m4v", ".m4a",
+                                        ".mp3", ".wav", ".ogg", ".ogv",
+                                        ".oga", ".opus", ".flac", ".aac",
+                                        ".mov"})) {
+    const bool audio = EndsWithAny(path, {".wav", ".mp3", ".m4a", ".ogg",
+                                           ".oga", ".opus", ".flac", ".aac"});
+    return audio ? MN_REQUEST_CONTEXT_MEDIA_AUDIO : MN_REQUEST_CONTEXT_MEDIA_VIDEO;
+  }
+  if (read_method && EndsWithAny(path, {".pdf", ".xlsx", ".xls", ".docx",
+                                        ".doc", ".pptx"})) {
+    return has_referer ? MN_REQUEST_CONTEXT_NAVIGATION_CLICK
+                      : MN_REQUEST_CONTEXT_NAVIGATION_DOCUMENT;
+  }
+  // Keep the same precedence as the public context inference: a resource
+  // suffix describes the browser fetch more precisely than a signature field
+  // that happens to be attached to it.
+  if (HasHeader(headers, "x-signature") || HasHeader(headers, "x-api-key") ||
+      HasHeader(headers, "x-id-group") || HasHeader(headers, "x-sec-token") ||
+      HasHeader(headers, "ok-verify-sign") || HasHeader(headers, "x-apikey") ||
+      HasHeader(headers, "ok-verify-token")) {
+    return MN_REQUEST_CONTEXT_SIGNED_FETCH;
+  }
+  if (method_upper == "POST" || method_upper == "PUT" || method_upper == "PATCH") {
+    return MN_REQUEST_CONTEXT_FETCH_CORS_POST;
+  }
+  const std::string accept = HeaderValue(headers, "accept");
+  if (accept.find("application/json") != std::string::npos ||
+      path.find("/api/") != std::string::npos ||
+      (path.size() >= 5 && path.compare(path.size() - 5, 5, ".json") == 0)) {
+    return MN_REQUEST_CONTEXT_FETCH_CORS;
+  }
+  return MN_REQUEST_CONTEXT_NAVIGATION_DOCUMENT;
+}
+
+std::string OriginFor(const GURL &url) {
+  return url::Origin::Create(url).Serialize();
+}
+
+std::string HeaderNameFor(std::string_view lower) {
+  if (lower == "accept") return "Accept";
+  if (lower == "accept-encoding") return "Accept-Encoding";
+  if (lower == "accept-language") return "Accept-Language";
+  if (lower == "content-type") return "Content-Type";
+  if (lower == "origin") return "Origin";
+  if (lower == "range") return "Range";
+  if (lower == "sec-fetch-site") return "Sec-Fetch-Site";
+  if (lower == "sec-fetch-mode") return "Sec-Fetch-Mode";
+  if (lower == "sec-fetch-user") return "Sec-Fetch-User";
+  if (lower == "sec-fetch-dest") return "Sec-Fetch-Dest";
+  if (lower == "upgrade-insecure-requests") return "Upgrade-Insecure-Requests";
+  if (lower == "user-agent") return "User-Agent";
+  return std::string(lower);
+}
+
+std::vector<HeaderPair> BuildContextHeaders(
+    const Engine &engine, const RuntimeProfileData &profile,
+    mn_request_context_t requested_context, const std::string &method,
+    const std::string &url, const std::vector<HeaderPair> &input_headers,
+    const std::vector<std::string> &suppressed) {
+  HeaderValues caller;
+  for (const auto &[name, value] : input_headers) {
+    caller[base::ToLowerASCII(name)].emplace_back(name, value);
+  }
+
+  mn_request_context_t context = requested_context;
+  if (context == MN_REQUEST_CONTEXT_AUTO) {
+    context = InferContext(method, url, caller);
+  }
+  const bool oklink = context == MN_REQUEST_CONTEXT_SIGNED_FETCH &&
+                      (HasHeader(caller, "x-id-group") ||
+                       HasHeader(caller, "x-sec-token") ||
+                       HasHeader(caller, "ok-verify-sign") ||
+                       HasHeader(caller, "x-site-info") ||
+                       HasHeader(caller, "x-simulated-trading") ||
+                       HasHeader(caller, "x-locale") ||
+                       HasHeader(caller, "platform") ||
+                       HasHeader(caller, "x-zkdex-env") ||
+                       HasHeader(caller, "x-cdn") || HasHeader(caller, "x-utc") ||
+                       HasHeader(caller, "ok-timestamp") || HasHeader(caller, "devid") ||
+                       HasHeader(caller, "x-apikey") ||
+                       HasHeader(caller, "ok-verify-token"));
+  const HeaderPlanOrder plan = PlanOrder(context, oklink);
+  if (plan.names.empty()) {
+    return input_headers;
+  }
+
+  HeaderValues base;
+  const BrowserHeaderSet &set = GetBrowserHeaderSet(profile.browser_header_set);
+  const LinuxIdentity *linux =
+      LinuxIdentityFor(profile, engine.platform() == MN_PLATFORM_LINUX);
+  for (const BrowserHeader &entry : set.headers) {
+    std::string name(entry.name);
+    std::string value(entry.value);
+    if (base::EqualsCaseInsensitiveASCII(name, "user-agent")) {
+      value = engine.user_agent();
+    } else if (base::EqualsCaseInsensitiveASCII(name, "sec-ch-ua-platform")) {
+      value = engine.platform_hint();
+    } else if (linux && linux->sec_ch_ua &&
+               base::EqualsCaseInsensitiveASCII(name, "sec-ch-ua")) {
+      value = linux->sec_ch_ua;
+    } else if (base::EqualsCaseInsensitiveASCII(name, "accept-language")) {
+      if (!engine.accept_language().empty()) {
+        value = engine.accept_language();
+      } else if (linux && linux->accept_language) {
+        value = linux->accept_language;
+      }
+    }
+    base[base::ToLowerASCII(name)].emplace_back(std::move(name),
+                                                std::move(value));
+  }
+
+  constexpr char kDocumentAccept[] =
+      "text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,"
+      "image/avif,image/webp,image/apng,*/*;q=0.8,"
+      "application/signed-exchange;v=b3;q=0.7";
+  constexpr char kImageAccept[] =
+      "image/jxl,image/avif,image/webp,image/apng,image/svg+xml,image/*,"
+      "*/*;q=0.8";
+  constexpr char kFetchAccept[] = "*/*";
+
+  auto caller_has = [&](std::string_view name) { return HasHeader(caller, name); };
+  auto suppressed_name = [&](std::string_view name) {
+    return IsSuppressed(suppressed, name);
+  };
+  auto add_default = [&](std::string_view name, std::string value) {
+    if (!caller_has(name) && !suppressed_name(name)) {
+      const std::string canonical = HeaderNameFor(name);
+      base[std::string(name)].clear();
+      base[std::string(name)].emplace_back(canonical, std::move(value));
+    }
+  };
+
+  if (context == MN_REQUEST_CONTEXT_NAVIGATION_DOCUMENT ||
+      context == MN_REQUEST_CONTEXT_NAVIGATION_CLICK ||
+      context == MN_REQUEST_CONTEXT_FORM_NAVIGATION) {
+    add_default("accept", kDocumentAccept);
+    add_default("upgrade-insecure-requests", "1");
+    add_default("sec-fetch-site",
+                context == MN_REQUEST_CONTEXT_NAVIGATION_DOCUMENT ? "none"
+                                                                  : "same-origin");
+    if (context == MN_REQUEST_CONTEXT_NAVIGATION_DOCUMENT) {
+      add_default("sec-fetch-user", "?1");
+    }
+    add_default("sec-fetch-mode", "navigate");
+    add_default("sec-fetch-dest", "document");
+  } else if (context == MN_REQUEST_CONTEXT_IMAGE) {
+    add_default("accept", kImageAccept);
+    add_default("sec-fetch-site", "same-origin");
+    add_default("sec-fetch-mode", "no-cors");
+    add_default("sec-fetch-dest", "image");
+  } else if (context == MN_REQUEST_CONTEXT_FETCH_CORS ||
+             context == MN_REQUEST_CONTEXT_FETCH_CORS_POST ||
+             context == MN_REQUEST_CONTEXT_SIGNED_FETCH) {
+    add_default("accept", kFetchAccept);
+    add_default("sec-fetch-site", "same-origin");
+    add_default("sec-fetch-mode", "cors");
+    add_default("sec-fetch-dest", "empty");
+  } else if (context == MN_REQUEST_CONTEXT_MEDIA_VIDEO ||
+             context == MN_REQUEST_CONTEXT_MEDIA_AUDIO) {
+    add_default("accept", kFetchAccept);
+    add_default("sec-fetch-site", "same-origin");
+    add_default("sec-fetch-mode", "no-cors");
+    add_default("sec-fetch-dest",
+                context == MN_REQUEST_CONTEXT_MEDIA_AUDIO ? "audio" : "video");
+    add_default("accept-encoding", "identity");
+    add_default("range", "bytes=0-");
+  }
+  if (context == MN_REQUEST_CONTEXT_FETCH_CORS_POST) {
+    if (!caller_has("origin") && !suppressed_name("origin")) {
+      base["origin"].clear();
+      base["origin"].emplace_back("Origin", OriginFor(GURL(url)));
+    }
+  }
+  if (!caller_has("accept-language") && !suppressed_name("accept-language") &&
+      base.find("accept-language") == base.end()) {
+    base["accept-language"].emplace_back("Accept-Language",
+                                              "zh-CN,zh;q=0.9");
+  }
+  if (!caller_has("accept-encoding") && !suppressed_name("accept-encoding") &&
+      context != MN_REQUEST_CONTEXT_MEDIA_VIDEO &&
+      context != MN_REQUEST_CONTEXT_MEDIA_AUDIO &&
+      base.find("accept-encoding") == base.end()) {
+    base["accept-encoding"].emplace_back("Accept-Encoding",
+                                             "gzip, deflate, br, zstd");
+  }
+
+  // Referer is serialized through URLRequest::SetReferrer below. For the
+  // measured non-media contexts Chromium places it before the two tail fields,
+  // so omit those generated tails when a caller supplied one.
+  const bool referer = caller_has("referer");
+  const bool keep_tails = !referer ||
+                         context == MN_REQUEST_CONTEXT_MEDIA_VIDEO ||
+                         context == MN_REQUEST_CONTEXT_MEDIA_AUDIO;
+
+  std::vector<HeaderPair> result;
+  std::map<std::string, bool> emitted;
+  auto append_values = [&](std::string_view lower) {
+    if (lower == "referer") {
+      return;
+    }
+    if (!keep_tails && (lower == "accept-encoding" ||
+                        lower == "accept-language")) {
+      return;
+    }
+    auto caller_it = caller.find(std::string(lower));
+    if (caller_it != caller.end()) {
+      result.insert(result.end(), caller_it->second.begin(), caller_it->second.end());
+      emitted[std::string(lower)] = true;
+      return;
+    }
+    if (suppressed_name(lower)) {
+      emitted[std::string(lower)] = true;
+      return;
+    }
+    auto base_it = base.find(std::string(lower));
+    if (base_it != base.end()) {
+      result.insert(result.end(), base_it->second.begin(), base_it->second.end());
+      emitted[std::string(lower)] = true;
+    }
+  };
+  for (const char *name : plan.names) {
+    append_values(name);
+  }
+
+  std::vector<HeaderPair> unknown;
+  for (const auto &[name, value] : input_headers) {
+    const std::string lower = base::ToLowerASCII(name);
+    if (lower == "referer" || emitted.find(lower) != emitted.end() ||
+        suppressed_name(lower) || lower == "host" || lower == "connection" ||
+        lower == "content-length" || lower == "transfer-encoding") {
+      continue;
+    }
+    unknown.emplace_back(name, value);
+    emitted[lower] = true;
+  }
+  if (!unknown.empty()) {
+    std::vector<HeaderPair> prefix;
+    std::vector<HeaderPair> custom;
+    for (auto &item : unknown) {
+      const std::string lower = base::ToLowerASCII(item.first);
+      if (lower == "cache-control" || lower == "pragma" ||
+          lower == "authorization") {
+        prefix.push_back(std::move(item));
+      } else {
+        custom.push_back(std::move(item));
+      }
+    }
+    result.insert(result.begin(), prefix.begin(), prefix.end());
+    size_t insert_at = 0;
+    for (size_t i = 0; i < result.size(); ++i) {
+      if (base::EqualsCaseInsensitiveASCII(result[i].first,
+                                           "sec-ch-ua-platform")) {
+        insert_at = i;
+        break;
+      }
+      insert_at = i + 1;
+    }
+    result.insert(result.begin() + insert_at, custom.begin(), custom.end());
+  }
+  return result;
+}
 
 DISABLE_CFI_ICALL void
 InvokeResponseCallback(mn_request_response_fn callback, void *user_data,
@@ -135,7 +534,8 @@ Request::Request(scoped_refptr<Engine> engine, std::string url,
                  std::vector<std::pair<std::string, std::string>> headers,
                  std::vector<uint8_t> body, mn_upload_mode_t upload_mode,
                  mn_cache_mode_t cache_mode, mn_redirect_mode_t redirect_mode,
-                 mn_request_priority_t priority,
+                 mn_request_priority_t priority, mn_request_context_t request_context,
+                 std::vector<std::string> suppressed_headers,
                  mn_request_callbacks_t callbacks, uint64_t timeout_ms,
                  mn_request_t *public_handle)
     : engine_(std::move(engine)),
@@ -144,7 +544,9 @@ Request::Request(scoped_refptr<Engine> engine, std::string url,
       method_(std::move(method)), headers_(std::move(headers)),
       body_(std::move(body)), upload_mode_(upload_mode),
       cache_mode_(cache_mode), redirect_mode_(redirect_mode),
-      priority_(priority), callbacks_(callbacks), public_handle_(public_handle),
+      priority_(priority), request_context_(request_context),
+      suppressed_headers_(std::move(suppressed_headers)), callbacks_(callbacks),
+      public_handle_(public_handle),
       timeout_ms_(timeout_ms) {}
 
 Request::~Request() = default;
@@ -287,7 +689,28 @@ void Request::StartOnNetworkThread() {
   // (docs/PERF_AUDIT_0.2.20.md 3.3.5).
   net::HttpRequestHeaders block;
   const RuntimeProfileData *profile = engine_->profile().data();
-  if (profile && engine_->inject_client_hints()) {
+  const bool context_plan =
+      profile && profile->id && std::string_view(profile->id) == "chrome_158" &&
+      request_context_ != MN_REQUEST_CONTEXT_LEGACY;
+  if (context_plan) {
+    for (const auto &[name, value] : headers_) {
+      if (base::EqualsCaseInsensitiveASCII(name, net::HttpRequestHeaders::kReferer)) {
+        request_->SetReferrer(value);
+        request_->set_referrer_policy(net::ReferrerPolicy::NEVER_CLEAR);
+      }
+    }
+    const auto planned = BuildContextHeaders(
+        *engine_, *profile, request_context_, method_, url_, headers_,
+        suppressed_headers_);
+    for (const auto &[name, value] : planned) {
+      if (base::EqualsCaseInsensitiveASCII(name, net::HttpRequestHeaders::kReferer)) {
+        request_->SetReferrer(value);
+        request_->set_referrer_policy(net::ReferrerPolicy::NEVER_CLEAR);
+        continue;
+      }
+      block.SetHeader(name, value);
+    }
+  } else if (profile && engine_->inject_client_hints()) {
     const BrowserHeaderSet &set = GetBrowserHeaderSet(profile->browser_header_set);
     // The captured set is the Windows build's. When this engine presents Linux
     // the same release sends a different sec-ch-ua (two brands, not three) and
@@ -330,13 +753,15 @@ void Request::StartOnNetworkThread() {
       block.SetHeader(name, entry.value);
     }
   }
-  for (const auto &[name, value] : headers_) {
-    if (base::EqualsCaseInsensitiveASCII(name, net::HttpRequestHeaders::kReferer)) {
-      request_->SetReferrer(value);
-      request_->set_referrer_policy(net::ReferrerPolicy::NEVER_CLEAR);
-      continue;
+  if (!context_plan) {
+    for (const auto &[name, value] : headers_) {
+      if (base::EqualsCaseInsensitiveASCII(name, net::HttpRequestHeaders::kReferer)) {
+        request_->SetReferrer(value);
+        request_->set_referrer_policy(net::ReferrerPolicy::NEVER_CLEAR);
+        continue;
+      }
+      block.SetHeader(name, value);
     }
-    block.SetHeader(name, value);
   }
   request_->SetExtraRequestHeaders(block);
   if (upload_mode_ == MN_UPLOAD_FIXED) {

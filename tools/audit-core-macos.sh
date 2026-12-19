@@ -16,13 +16,11 @@ CHROMIUM_SRC=$(resolve_chromium_src)
 # Re-baselined for the 153 -> 156.0.8078.31 upgrade, again after the size pass,
 # again after BoringSSL stopped being the one target still built at -O2 while
 # the rest of the dylib was at -Oz, and again for ABI v9 including the captured
-# request header set for all 72 profiles. The two committed artifacts are now
-# 8,139,888 (x86_64) and 7,476,672 (arm64), so 8,139,888 * 1.02 = 8,302,686
-# rounds up to the 8,310,000 below. The rule is unchanged: the larger
-# architecture plus 2%, rounded up to 10,000. Re-derived after the v18 platform
-# axis: 8,152,520 (x86_64) and 7,510,032 (arm64), so 8,152,520 * 1.02 =
-# 8,315,570.4 rounds up to the 8,320,000 below.
-MAX_BYTES=${MAX_BYTES:-8320000}
+# request header set for all 72 profiles. Re-derived after ABI v19's request
+# context plan: 8,164,808 (x86_64) and 7,510,032 (arm64), so 8,164,808 * 1.02
+# = 8,328,104.16 rounds up to the 8,330,000 below. The rule is unchanged: the
+# larger architecture plus 2%, rounded up to 10,000.
+MAX_BYTES=${MAX_BYTES:-8330000}
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # require_rg also installs the rg() wrapper, which turns a ripgrep *error*
 # (status 2: unreadable path, bad pattern) into a failure instead of the "no

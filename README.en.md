@@ -25,7 +25,7 @@ python -m pip install chrome-client
 
 ## Platforms
 
-The Core artifacts ship inside the wheel (nine targets, ABI is v18); the extension picks one for the running interpreter, so there is no separate system dependency.
+The Core artifacts ship inside the wheel (nine targets, ABI is v19); the extension picks one for the running interpreter, so there is no separate system dependency.
 
 | OS | Core target | Python 3.9–3.15 | Python 3.6–3.8 | Note |
 | --- | --- | --- | --- | --- |

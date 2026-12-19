@@ -1,6 +1,6 @@
 # chrome_client 项目状态
 
-记录时间：2026-12-06。本文覆盖已完成、进行中、已知缺陷和后续计划。数字都来自本机
+记录时间：2026-12-19。本文覆盖已完成、进行中、已知缺陷和后续计划。数字都来自本机
 实测，可用 `tools/` 下的脚本复现。
 
 ## 项目定位
@@ -8,7 +8,7 @@
 用真实 Chromium 网络栈实现的 HTTP/WebSocket 客户端，提供 requests / curl-cffi 风格
 的 Python API，同时让 TLS 指纹、HTTP/2 SETTINGS、QUIC 参数与真实 Chrome 一致。
 
-分层：`libminicronet`（Chromium C++，唯一协议实现）→ C ABI v18（35 个导出符号）→
+分层：`libminicronet`（Chromium C++，唯一协议实现）→ C ABI v19（35 个导出符号）→
 `minicronet-sys`（手写 FFI 声明）→ `minicronet`（Rust 安全层）→ 各语言薄绑定。
 
 - Chromium revision：`58bcc148f76b8975bbe59f1a6012d4ae409d62a9`（Chrome 156.0.8078.31 stable）
@@ -1557,8 +1557,8 @@ Core 的 `Request::OnAuthRequired` 一次都不执行。逐层证据与调用点
 
 | 检查 | 状态 | 在 CI |
 | --- | --- | --- |
-| `tools/audit-abi.sh` | 35 个符号（ABI v18），header / FFI / Core / 三份导出表一致；注释掉的声明不算声明 | 是 |
-| `tools/audit-abi-layout.py` | 8 个结构体、107 个字段：用 C 编译器取头文件真实的 `offsetof`/`sizeof`，与 Rust `#[repr(C)]` 声明逐字段比对 | 是 |
+| `tools/audit-abi.sh` | 35 个符号（ABI v19），header / FFI / Core / 三份导出表一致；请求上下文与 suppressed headers 结构字段同步 | 是 |
+| `tools/audit-abi-layout.py` | 8 个结构体、110 个字段：用 C 编译器取头文件真实的 `offsetof`/`sizeof`，与 Rust `#[repr(C)]` 声明逐字段比对 | 是 |
 | `tools/audit-core-binaries.sh` | 9 个平台通过；比对 manifest 的 `chromium_revision` 与 `CHROMIUM_REVISION`，并**从产物字节里断言含 `chrome_86` 与 `chrome_158`**，所以「只重建了一个平台」不再通过 | 是 |
 | `tools/audit-core-payloads.py` | 27 个 artifact/载荷对、9 个平台产物逐字节嵌入生成头里的 profile 载荷（572 字节逐字节相同） | 是 |
 | `tools/audit-core-size-ceilings.py` | 三档 `MAX_BYTES` 必须等于「该平台最大产物 × 1.02，向上取整到 1 万」。实测 Linux 8,850,000 / Windows 9,830,000 / macOS 8,310,000 全部满足；**新增 profile 使产物变大时，上限必须同批重算**，否则这里失败 | 是 |
@@ -1797,3 +1797,34 @@ WebSocket 完全不可用。
 头部缓存键现在用 `partition()` 去除 query/fragment，并直接读取已确认是 `Headers`
 对象的版本与身份 token；无序裸请求保留 `multi_items()` 快路径。完整 Python 套件
 903 条通过、1 条跳过，专项回归和既有 Python 门禁保持通过。
+
+### Chrome 158 请求上下文迁入 Core（2026-12-19）
+
+请求头上下文计划已迁入 libminicronet，ABI 升为 v19。mn_request_config_t 新增
+request_context、suppressed_headers 和 suppressed_header_count；Python facade
+只传调用方字段与删除意图，Core 统一负责 navigation、image、fetch、签名和媒体
+上下文的默认值与顺序。extra_fp.header_order 仍保留原兼容排序路径。
+
+本轮 review 修复了两个回归：Core 自动推断现在按资源后缀优先于签名头，带签名的图片/文档
+不会被误判为 CORS；显式 request_context="legacy" 会继续使用旧 profile 头块，不会把
+请求降成只含调用方字段。同步 Session 的 per-instance LRU 头缓存和可选 body-size hint
+也增加了短锁，避免并发 miss/淘汰破坏 OrderedDict。
+
+Linux x86_64 Core 已按 ABI v19 和当前源码重建，目标产物 8,703,536 字节，sha256
+为 746b7dce06f3c4e24afe1da551e6ad81a16e6cf688e728ad7907f368de0de16c。其余八个平台也已按同一源码重建并安装，九个平台均通过 source fingerprint、ABI、payload 和尺寸门禁。
+
+### 头部最终顺序预编排（2026-12-19）
+
+profile 请求现在在合并阶段直接生成最终的 `extra_headers` 顺序：调用方覆盖已有
+profile 字段时保留原字段 slot，自定义字段按调用方顺序追加，删除字段不会被默认
+值重新插回。随后 `PreparedRequest.wire_headers()` 直接返回这份有序列表；只有显式
+`extra_fp.header_order` 仍走兼容排序覆盖。Core 继续负责 Host、Connection、
+Content-Length/Transfer-Encoding、Referer、Cookie 等协议字段。
+
+这样消除了默认 profile 请求每次重新构造 ranking 表并排序的路径，同时保持了
+Chromium `SetHeader` 的替换语义。新增回归覆盖已存在字段的 slot、自定义签名字段的
+尾部顺序和显式排序覆盖。
+
+本地微基准（20,000 次 `wire_headers()`，同一组 14 个 profile 字段 + 2 个调用方字段）：
+预编排路径中位数 **9.68 ms**，旧 ranking 路径中位数 **31.23 ms**，该局部路径
+约下降 **69%**。完整 Python 套件 **904 tests passed, 1 skipped**。
