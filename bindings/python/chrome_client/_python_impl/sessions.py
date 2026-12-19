@@ -48,6 +48,7 @@ from .impersonate import (default_impersonate, default_priority,
                           normalize_http_version, normalize_impersonate,
                           validate_extra_fp)
 from .models import (PreparedRequest, Request, Response, AsyncResponse,
+                     build_url,
                      DEFAULT_REDIRECT_LIMIT,
                      _headers_from_fields, _negotiated_http_version, compose_status_line,
                      ech_of, parse_raw_headers,
@@ -261,6 +262,12 @@ def _validate_max_response_bytes(value):
 _HEADER_SETTABLE = 1
 _HEADER_REMOVABLE = 2
 _HEADER_DROPPED = 4
+_HEADER_FLAGS_CACHE = {}
+_HEADER_FLAGS_CACHE_LIMIT = 256
+_HEADER_POLICY_CLEAN_CACHE = {}
+_HEADER_POLICY_CLEAN_CACHE_LIMIT = 256
+_HEADER_FLAGS_CACHE_LOCK = threading.Lock()
+_HEADER_POLICY_CLEAN_CACHE_LOCK = threading.Lock()
 
 
 def _header_flags(name, scope="request"):
@@ -275,7 +282,22 @@ def _header_flags(name, scope="request"):
     Returns:
         The bit set above.
     """
-    return _native.header_flags(name, scope)
+    key = (scope, name.lower())
+    cached = _HEADER_FLAGS_CACHE.get(key)
+    if cached is not None:
+        return cached
+    flags = _native.header_flags(name, scope)
+    # Reads remain lock-free. Misses serialize only the bounded-table update
+    # and recheck first, so concurrent callers cannot evict an entry while
+    # another thread is iterating the dictionary.
+    with _HEADER_FLAGS_CACHE_LOCK:
+        cached = _HEADER_FLAGS_CACHE.get(key)
+        if cached is not None:
+            return cached
+        if len(_HEADER_FLAGS_CACHE) >= _HEADER_FLAGS_CACHE_LIMIT:
+            _HEADER_FLAGS_CACHE.pop(next(iter(_HEADER_FLAGS_CACHE)))
+        _HEADER_FLAGS_CACHE[key] = flags
+        return flags
 
 
 #: Fields Chromium inserts before it merges the caller's headers, in its order:
@@ -591,6 +613,17 @@ def _apply_header_policy(headers, policy, sink):
     """
     if headers is None or policy == "strict":
         return headers
+    clean_key = None
+    if isinstance(headers, Headers):
+        # ``Headers._list`` already stores lower-case names. A profile block
+        # therefore has a cheap stable signature that avoids calling the Core
+        # once per field on every request. Only clean results are memoized; a
+        # request that contains a removable field still executes the original
+        # counting and filtering path below.
+        clean_key = (policy, tuple(entry[0] for entry in headers._list),
+                     tuple(headers._deleted))
+        if clean_key in _HEADER_POLICY_CLEAN_CACHE:
+            return headers
     if policy == "drop":
         unwanted = _HEADER_DROPPED
         matches = lambda flags: flags & unwanted
@@ -607,6 +640,12 @@ def _apply_header_policy(headers, policy, sink):
         # The Core removes these names; the facade only counts them.
         return headers
     if not removed and not removals:
+        if clean_key is not None:
+            with _HEADER_POLICY_CLEAN_CACHE_LOCK:
+                if clean_key not in _HEADER_POLICY_CLEAN_CACHE:
+                    if len(_HEADER_POLICY_CLEAN_CACHE) >= _HEADER_POLICY_CLEAN_CACHE_LIMIT:
+                        _HEADER_POLICY_CLEAN_CACHE.pop(next(iter(_HEADER_POLICY_CLEAN_CACHE)))
+                    _HEADER_POLICY_CLEAN_CACHE[clean_key] = True
         return headers
     removed_lower = {name.lower() for name in removed}
     forget = set(removals)
@@ -3028,8 +3067,10 @@ class BaseSession(object):
         self._header_allow = _normalize_header_allow(header_allow)
         self._dropped_headers = {}
         #: Compiled header results, keyed by everything that decides them.
-        #: See :meth:`_header_cache_key`; the value is ``(pairs, deleted,
-        #: header_order)`` so no ``Headers`` object is shared across requests.
+        #: See :meth:`_header_cache_key`; the value is ``(entries, store,
+        #: deleted, header_order)``. The two header containers are immutable
+        #: snapshots; each hit clones them before handing the result to a
+        #: request, so no mutable ``Headers`` object is shared across requests.
         self._header_cache = OrderedDict()
         #: Above this many bytes, an endpoint is fetched with ``no_store``.
         #:
@@ -3305,9 +3346,16 @@ class BaseSession(object):
         Returns:
             A :class:`PreparedRequest` with session defaults applied.
         """
-        cookies = request.cookies or {}
-        if not isinstance(cookies, RequestsCookieJar):
-            cookies = cookiejar_from_dict(cookies)
+        cookies = request.cookies
+        if cookies:
+            if not isinstance(cookies, RequestsCookieJar):
+                cookies = cookiejar_from_dict(cookies)
+        else:
+            # Empty mappings and jars have no additions to prepare. Avoid
+            # converting the common ``cookies=None`` case into a temporary
+            # jar, since ``merged_cookies`` below already provides the empty
+            # requests-compatible view.
+            cookies = ()
         # merged_cookies exists only for requests-compatibility: it is what a
         # caller inspecting prepared._cookies expects to see. It is NOT what goes
         # on the wire -- the Core CookieMonster owns the Cookie header -- and
@@ -3317,7 +3365,8 @@ class BaseSession(object):
         # redundant lock acquisitions per request, p50 468 ms against 12 ms with an
         # empty jar, 17 req/s against 614, and 17 req/s under 8 threads. So the
         # copy is built only when the caller actually asked for per-request
-        # cookies; the common case passes None through.
+        # cookies; otherwise a fresh empty jar preserves the public prepared
+        # request view without copying the session jar.
         if cookies:
             merged_cookies = merge_cookies(
                 merge_cookies(RequestsCookieJar(), self.cookies), cookies)
@@ -3327,6 +3376,13 @@ class BaseSession(object):
         if auth is None and self.trust_env:
             auth = get_netrc_auth(request.url)
         prepared = PreparedRequest()
+        prepared_params = merge_setting(request.params, self.params, dict_class=dict)
+        prepared_url = build_url(self._absolute_url(request.url), prepared_params)
+        # Header planning and final preparation share this normalized URL. This
+        # avoids re-coercing bytes/custom inputs and keeps URL errors owned by
+        # ``build_url`` instead of the optional header cache.
+        prepared._header_url = prepared_url
+        prepared._url_ready = True
         # The body-framing decision belongs to the request (it is the only place
         # that knows whether a body exists), but which policy applies is the
         # session's, so it is handed over before prepare() can consult it.
@@ -3346,12 +3402,12 @@ class BaseSession(object):
         _reject_core_owned_removals(self.headers)
         prepared.prepare(
             method=request.method.upper() if request.method else "GET",
-            url=self._absolute_url(request.url),
+            url=prepared_url,
             files=request.files,
             data=request.data,
             json=request.json,
             headers=headers,
-            params=merge_setting(request.params, self.params, dict_class=dict),
+            params=None,
             auth=build_auth(auth) or self.auth,
             cookies=merged_cookies,
             hooks=merge_hooks(request.hooks, self.hooks),
@@ -3435,11 +3491,13 @@ class BaseSession(object):
         """Returns the identity of a compiled header set, or ``None``.
 
         Every input :meth:`_browser_headers_uncached` reads is in the key,
-        including the caller's *values* and the request's origin.  A key built
-        from field names alone would let one request's ``Referer``/``Origin``
-        reach another: ``build_plan`` copies caller values into its output
-        (header_plan.py, ``set_value``), so a value is part of the result and
-        not decoration.
+        including the caller's *values* and the request's path and origin. A
+        key built from field names alone would let one request's
+        ``Referer``/``Origin`` reach another: ``build_plan`` copies caller
+        values into its output (header_plan.py, ``set_value``), so a value is
+        part of the result and not decoration. Query strings and fragments do
+        not affect context inference or origin serialization, so they are
+        removed to let request IDs reuse the same compiled headers.
 
         Args:
             request: The caller's :class:`Request`.
@@ -3477,18 +3535,22 @@ class BaseSession(object):
         request_context = getattr(request, "request_context", None)
         if request_context is not None and type(request_context) is not str:
             return None
+        request_url = getattr(prepared, "_header_url", None)
+        if request_url is None:
+            request_url = build_url(self._absolute_url(request.url), None)
+        url_key = request_url.split("?", 1)[0].split("#", 1)[0]
         key = (
             self.impersonate,
             bool(self.default_headers),
             self.accept_language,
             self.platform,
-            session_headers.deleted_names,
-            tuple(session_headers.multi_items()),
+            getattr(session_headers, "_cache_token", id(session_headers)),
+            getattr(session_headers, "_version", 0),
             getattr(request, "impersonate", None),
             bool(getattr(request, "_profile_explicit", False)),
             prepared.header_order,
             request.method.upper() if request.method else "GET",
-            self._absolute_url(request.url),
+            url_key,
             request_context,
             caller_pairs,
             caller_deleted,
@@ -3525,19 +3587,21 @@ class BaseSession(object):
         if key is not None:
             cached = cache.get(key)
             if cached is not None:
-                pairs, deleted, order = cached
+                entries, store_items, deleted, order = cached
                 prepared.header_order = order
                 # LRU, not FIFO. A caller that cycles through more distinct
                 # header sets than the cache holds would otherwise evict the
                 # entries it keeps coming back to and pay a miss on every one
                 # of them; the bound stays the same either way.
                 cache.move_to_end(key)
-                return Headers._from_pairs(pairs, deleted=deleted)
+                return Headers._from_cached(entries, store_items,
+                                            deleted=deleted, isolated=True)
         headers = self._browser_headers_uncached(request, prepared, data_body)
         if key is not None and headers is not None:
             if len(cache) >= _HEADER_CACHE_SIZE:
                 cache.popitem(last=False)
-            cache[key] = (tuple(headers.multi_items()),
+            cache[key] = (tuple(headers._list),
+                          tuple(headers._store.items()),
                           tuple(headers.deleted_names),
                           prepared.header_order)
         return headers
@@ -3601,8 +3665,15 @@ class BaseSession(object):
             caller_pairs_for_check = (caller.multi_items()
                                       if hasattr(caller, "multi_items")
                                       else caller.items())
-            for pair in caller_pairs_for_check:
-                check_header_validity(pair)
+            if not (caller is self.headers
+                    and getattr(caller, "_validated", False)):
+                for pair in caller_pairs_for_check:
+                    check_header_validity(pair)
+                if caller is self.headers:
+                    # Session headers are shared input, so remember that this
+                    # exact block passed validation.  Headers mutations clear
+                    # the marker and make the next request check the new value.
+                    caller._validated = True
         # Strip before merging so a caller's Accept-Encoding never becomes the
         # captured value's replacement -- and so the strip applies even when the
         # profile path below is skipped.
@@ -3626,14 +3697,17 @@ class BaseSession(object):
         # navigation capture path below; a plan is only used when a capture of
         # the same release exists.
         caller_pairs = caller.multi_items() if caller is not None else ()
+        request_url = getattr(prepared, "_header_url", None)
+        if request_url is None:
+            request_url = build_url(self._absolute_url(request.url), None)
         context = infer_context(
-            (request.method or "GET").upper(), self._absolute_url(request.url),
+            (request.method or "GET").upper(), request_url,
             getattr(request, "request_context", None),
             json_body=getattr(request, "json", None) is not None,
             stream=False, headers=caller_pairs)
         plan = build_header_plan(
             profile, context, (request.method or "GET").upper(),
-            self._absolute_url(request.url), caller_pairs,
+            request_url, caller_pairs,
             json_body=getattr(request, "json", None) is not None,
             data_body=data_body,
             suppressed=dropped,
@@ -3645,7 +3719,7 @@ class BaseSession(object):
         if plan is not None and not prepared.header_order and not has_owned:
             # The plan is an ordered list of string pairs already; going through
             # add() would re-run _text and lower on each name and value.
-            ordered = Headers._from_pairs(plan)
+            ordered = Headers._from_pairs(plan, isolated=True)
             if caller is not None:
                 for name in caller.deleted_names:
                     ordered._remove(name)
@@ -3673,6 +3747,9 @@ class BaseSession(object):
         result = _reorder_wire_prefix(merged)
         if isinstance(result, Headers):
             result._validated = True
+            # ``merged`` is newly allocated from the captured profile and the
+            # caller's values, so PreparedRequest may own it directly.
+            result._isolated = True
         return result
 
     @staticmethod
@@ -4707,10 +4784,12 @@ class BaseSession(object):
             slot: The slot the request will run on.
             source_url: The resolved request URL, used as each cookie's source.
         """
-        if not source_url:
+        if not source_url or slot in self._seeded_slots:
             return
         with self._cookie_lock:
-
+            # The fast path above avoids serializing ordinary requests after
+            # their engine has been seeded. Keep this check under the lock too
+            # because several first requests can reach the same slot together.
             if slot in self._seeded_slots:
                 return
             self._prune_seeded_slots()

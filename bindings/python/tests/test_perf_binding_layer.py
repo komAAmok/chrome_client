@@ -20,6 +20,7 @@ transfer.
 import http.server
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 import chrome_client
 from chrome_client import Headers
@@ -44,6 +45,21 @@ class HeaderCacheTests(unittest.TestCase):
         second = self.prepared().headers.multi_items()
         self.assertEqual(first, second)
 
+    def test_cached_headers_are_owned_by_the_prepared_request(self):
+        first = self.prepared()
+        first.headers["X-Local"] = "only-first"
+        second = self.prepared()
+        self.assertNotIn("X-Local", second.headers)
+        self.assertNotIn("X-Local", self.session.headers)
+
+    def test_ownership_marker_is_consumed_when_preparing(self):
+        first = self.prepared()
+        reused = chrome_client.PreparedRequest()
+        reused.prepare(method="GET", url="https://example.com/other",
+                       headers=first.headers)
+        self.assertIsNot(reused.headers, first.headers)
+        self.assertFalse(getattr(first.headers, "_isolated", False))
+
     def test_a_different_value_does_not_read_the_cached_entry(self):
         one = self.prepared(Referer="https://a.example/1").headers
         two = self.prepared(Referer="https://b.example/2").headers
@@ -52,6 +68,40 @@ class HeaderCacheTests(unittest.TestCase):
         # The first entry is still there and still holds its own value.
         again = self.prepared(Referer="https://a.example/1").headers
         self.assertEqual(again["Referer"], "https://a.example/1")
+
+    def test_query_variants_reuse_the_cached_header_plan(self):
+        misses = []
+        original = self.session._browser_headers_uncached
+
+        def counting(request, prepared, data_body):
+            misses.append(request.url)
+            return original(request, prepared, data_body)
+
+        self.session._browser_headers_uncached = counting
+        try:
+            first = self.session.prepare_request(chrome_client.Request(
+                "GET", "https://example.com/api/items?request=one"))
+            second = self.session.prepare_request(chrome_client.Request(
+                "GET", "https://example.com/api/items?request=two"))
+        finally:
+            self.session._browser_headers_uncached = original
+
+        self.assertEqual(len(misses), 1,
+                         "query-only URL changes rebuilt identical headers")
+        self.assertEqual(first.headers.multi_items(), second.headers.multi_items())
+
+    def test_different_origins_do_not_reuse_the_header_plan(self):
+        with chrome_client.Session(impersonate="chrome_158", platform="windows",
+                                   trust_env=False) as session:
+            first = session.prepare_request(chrome_client.Request(
+                "POST", "https://first.example/api/items?request=one",
+                json={"value": 1}))
+            second = session.prepare_request(chrome_client.Request(
+                "POST", "https://second.example/api/items?request=two",
+                json={"value": 1}))
+
+        self.assertEqual(first.headers["Origin"], "https://first.example")
+        self.assertEqual(second.headers["Origin"], "https://second.example")
 
     def test_a_form_body_does_not_read_the_cached_get_entry(self):
         # ``data=`` is in the key: the plan asserts a form Content-Type for it,
@@ -68,6 +118,18 @@ class HeaderCacheTests(unittest.TestCase):
         self.session.headers["X-Trace"] = "one"
         second = self.prepared().headers
         self.assertEqual(second["X-Trace"], "one")
+
+    def test_session_header_mutation_advances_the_cache_version(self):
+        before = self.session.headers._version
+        self.session.headers["X-Version"] = "one"
+        self.assertGreater(self.session.headers._version, before)
+
+    def test_replacing_session_headers_cannot_reuse_the_old_cache_identity(self):
+        first = self.prepared().headers
+        self.session.headers = Headers({"X-Replaced": "yes"})
+        second = self.prepared().headers
+        self.assertNotIn("X-Replaced", first)
+        self.assertEqual(second["X-Replaced"], "yes")
 
     def test_a_deletion_still_applies_on_a_repeat(self):
         for _ in range(3):
@@ -104,6 +166,40 @@ class HeaderCacheTests(unittest.TestCase):
         finally:
             self.session._browser_headers_uncached = original
 
+    def test_url_coercion_keeps_the_public_error_types(self):
+        # Header planning runs before PreparedRequest.prepare(). It must not
+        # parse the raw URL itself and turn build_url's documented handling of
+        # bytes and invalid values into a TypeError/AttributeError.
+        prepared = self.session.prepare_request(chrome_client.Request(
+            "GET", b"https://example.test/page"))
+        self.assertEqual(prepared.url, "https://example.test/page")
+        for value in (None, 123):
+            with self.assertRaises(chrome_client.MissingSchema):
+                self.session.prepare_request(chrome_client.Request("GET", value))
+
+    def test_global_header_caches_survive_concurrent_eviction(self):
+        import chrome_client._python_impl.models as models
+        import chrome_client._python_impl.sessions as sessions
+
+        def one(index):
+            headers = Headers({"X-Nonce-%d" % index: "1"})
+            prepared = chrome_client.PreparedRequest()
+            prepared.headers = headers
+            prepared.header_order = ("X-Nonce-%d" % index,)
+            ordered = prepared.wire_headers()
+            cleaned = sessions._apply_header_policy(headers, "compat", {})
+            return ordered, cleaned
+
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            results = list(pool.map(one, range(2048)))
+        self.assertEqual(len(results), 2048)
+        self.assertLessEqual(len(models._WIRE_HEADER_RANKINGS),
+                           models._WIRE_HEADER_RANKING_LIMIT)
+        self.assertLessEqual(len(sessions._HEADER_FLAGS_CACHE),
+                           sessions._HEADER_FLAGS_CACHE_LIMIT)
+        self.assertLessEqual(len(sessions._HEADER_POLICY_CLEAN_CACHE),
+                           sessions._HEADER_POLICY_CLEAN_CACHE_LIMIT)
+
 
 class FromPairsTests(unittest.TestCase):
     """The fast constructor must produce what ``Headers(pairs)`` produces."""
@@ -127,6 +223,12 @@ class FromPairsTests(unittest.TestCase):
         fast = Headers._from_pairs([(b"X-Raw", b"value")])
         slow = Headers([(b"X-Raw", b"value")])
         self.assertEqual(fast.multi_items(), slow.multi_items())
+
+    def test_isolated_from_pairs_marks_a_private_header_block(self):
+        isolated = Headers._from_pairs(self.PAIRS, isolated=True)
+        shared = Headers._from_pairs(self.PAIRS)
+        self.assertTrue(getattr(isolated, "_isolated", False))
+        self.assertFalse(getattr(shared, "_isolated", False))
 
 
 class CacheCeilingTests(unittest.TestCase):

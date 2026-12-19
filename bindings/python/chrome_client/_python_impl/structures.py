@@ -90,6 +90,17 @@ class Headers(CaseInsensitiveDict):
         #: (measured: ``Session(headers={"X-Gone": "yes"}).get(url,
         #: headers={"X-Gone": None})`` still sent ``X-Gone: yes``).
         self._deleted = []
+        #: Monotonic mutation counter used by the session header cache. The
+        #: cache needs to know whether this shared block changed, but rebuilding
+        #: a tuple of every field on every request defeats the cache's purpose.
+        self._version = 0
+        #: Stable identity for cache keys. Using ``id(self)`` alone permits a
+        #: freed Headers object and a later replacement to reuse the same
+        #: integer address while an old cache entry is still retained.
+        self._cache_token = object()
+        #: Set only after a caller-owned block has passed header validation.
+        #: Mutating methods clear it so a later request validates the new pair.
+        self._validated = False
         self.encoding = encoding or "utf-8"
         CaseInsensitiveDict.__init__(self)
         if headers is not None:
@@ -121,7 +132,7 @@ class Headers(CaseInsensitiveDict):
                 self.add(name, value)
 
     @classmethod
-    def _from_pairs(cls, pairs, encoding=None, deleted=()):
+    def _from_pairs(cls, pairs, encoding=None, deleted=(), isolated=False):
         """Builds a :class:`Headers` from pairs already known to be strings.
 
         ``Headers(pairs)`` replays every field through :meth:`add`, which runs
@@ -140,6 +151,9 @@ class Headers(CaseInsensitiveDict):
             pairs: An iterable of ``(name, value)`` pairs.
             encoding: The encoding used for non-``str`` values.
             deleted: Lower-cased names this object records as removed.
+            isolated: Mark the result as a fresh object owned by one
+                ``PreparedRequest``.  The session header planner uses this
+                marker to skip a second field-by-field copy.
 
         Returns:
             A new :class:`Headers`.
@@ -147,7 +161,15 @@ class Headers(CaseInsensitiveDict):
         clone = cls.__new__(cls)
         clone._list = []
         clone._deleted = list(deleted)
+        clone._version = 0
+        clone._cache_token = object()
         clone.encoding = encoding or "utf-8"
+        clone._validated = bool(isolated)
+        if isolated:
+            # This object is newly allocated from cached pairs and is not
+            # shared with the Session or another request.  PreparedRequest can
+            # take ownership without replaying every header through add().
+            clone._isolated = True
         clone._store = OrderedDict()
         append = clone._list.append
         store = clone._store
@@ -163,6 +185,30 @@ class Headers(CaseInsensitiveDict):
                 store[lowered] = (name, value)
             else:
                 store[lowered] = (existing[0], existing[1] + ", " + value)
+        return clone
+
+    @classmethod
+    def _from_cached(cls, entries, store_items, encoding=None, deleted=(),
+                     isolated=False):
+        """Clones an internal header snapshot without re-normalizing fields.
+
+        The session header cache stores the already-normalized list and joined
+        values produced by :meth:`_from_pairs`.  Replaying those strings through
+        ``lower`` and duplicate joining on every cache hit spent a measurable
+        part of the concurrent request prefix.  Both snapshots contain only
+        immutable strings and tuples, so shallow container copies preserve the
+        normal mutable ``Headers`` semantics without sharing state.
+        """
+        clone = cls.__new__(cls)
+        clone._list = list(entries)
+        clone._deleted = list(deleted)
+        clone._version = 0
+        clone._cache_token = object()
+        clone.encoding = encoding or "utf-8"
+        clone._validated = bool(isolated)
+        if isolated:
+            clone._isolated = True
+        clone._store = OrderedDict(store_items)
         return clone
 
     def _store_add(self, lowered, name, value):
@@ -200,6 +246,8 @@ class Headers(CaseInsensitiveDict):
             key: The field name.
             value: The field value, or ``None`` to remove the field.
         """
+        self._validated = False
+        self._version += 1
         name = _text(key)
         lowered = name.lower()
         if value is None:
@@ -221,6 +269,8 @@ class Headers(CaseInsensitiveDict):
             key: The field name.
             value: The value, or ``None`` to remove the field.
         """
+        self._validated = False
+        self._version += 1
         name = _text(key)
         lowered = name.lower()
         self._deleted = [recorded for recorded in self._deleted
@@ -251,6 +301,8 @@ class Headers(CaseInsensitiveDict):
         Args:
             lowered: The lower-cased field name.
         """
+        self._validated = False
+        self._version += 1
         self._discard(lowered)
         if lowered not in self._deleted:
             self._deleted.append(lowered)

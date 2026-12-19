@@ -215,6 +215,60 @@ class PerRequestCookieCostTests(_Server):
                                  "callers iterate prepared._cookies")
             self.assertEqual(list(prepared._cookies), [])
 
+    def test_plain_preparation_skips_an_intermediate_empty_cookie_jar(self):
+        import chrome_client
+        import chrome_client._python_impl.sessions as sessions
+
+        calls = []
+        original = sessions.cookiejar_from_dict
+
+        def counted(cookies, *args, **kwargs):
+            calls.append(cookies)
+            return original(cookies, *args, **kwargs)
+
+        with chrome_client.Session(trust_env=False) as session:
+            sessions.cookiejar_from_dict = counted
+            try:
+                prepared = session.prepare_request(
+                    chrome_client.Request("GET", self.base + "/probe"))
+            finally:
+                sessions.cookiejar_from_dict = original
+
+        self.assertEqual(
+            calls, [],
+            "a request without cookies built an unused intermediate jar")
+        self.assertIsNotNone(prepared._cookies,
+                             "the requests-compatible empty jar must remain available")
+        self.assertEqual(list(prepared._cookies), [])
+
+    def test_a_seeded_store_skips_the_cookie_lock(self):
+        import chrome_client
+
+        class CountingLock:
+            def __init__(self):
+                self.acquisitions = 0
+
+            def __enter__(self):
+                self.acquisitions += 1
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+        with chrome_client.Session(trust_env=False) as session:
+            slot = object()
+            session._seeded_slots.add(slot)
+            lock = CountingLock()
+            original_lock = session._cookie_lock
+            session._cookie_lock = lock
+            try:
+                session._seed_store_from_jar(slot, self.base + "/probe")
+            finally:
+                session._cookie_lock = original_lock
+
+        self.assertEqual(lock.acquisitions, 0,
+                         "an already-seeded store serialized a plain request")
+
     def test_the_session_jar_skips_the_mirror_copy(self):
         """The session jar needs the store write, not a throwaway copy.
 

@@ -212,3 +212,109 @@ the old code passed or crashed), 838 tests green on the 2 vCPU VM (215.7 s),
 `Rust structure CI` green on `743db6b`. The hosted A/B itself was not rerun:
 it is `workflow_dispatch` and the change is in the verdict layer, not in what
 gets measured.
+
+## 10. Shared sync/async request path follow-up, 2026-12-18
+
+A follow-up on the current branch found two small costs in code both drivers
+use. `_seed_store_from_jar` now checks the already-seeded slot before acquiring
+`_cookie_lock`, while keeping the locked check for concurrent first requests.
+`prepare_request` also skips an intermediate empty cookie jar when `cookies=` is
+absent or empty, while retaining the empty `PreparedRequest._cookies` view.
+
+The header cache key now omits the query string and fragment. The header planner
+uses the path for context inference and the origin for `Origin`; neither uses
+query or fragment data. The full path, scheme, authority, explicit context,
+caller header values, method and body markers remain in the key. A regression
+test checks that query-only variations reuse the result and a different origin
+still receives its own `Origin` value.
+
+A paired local run using 1,600 distinct-URL requests per cell, in
+old/new/new/old order, measured sync concurrency 32 at 1,606 vs 1,655 requests/s
+and 1.262 vs 1.226 CPU ms/request. Async concurrency 128 measured 1,620 vs
+1,628 requests/s and 1.432 vs 1.403 CPU ms/request. The sync change is about
+3% in this run; the async throughput difference is within run variation. A
+separate microbenchmark of the already-seeded store check measured 5.36 us per
+call before and 0.11–0.30 us after. These are local measurements, not a
+cross-platform claim.
+
+Validation on this checkout: the full Python suite passed (900 tests, one
+skipped); `audit-python-stubs.py`, `audit-compat-surface.py`,
+`audit-session-parity.py`, `audit-frozen-headers.py`,
+`audit-layer-ownership.py` and `audit-python-typing.py` passed. The stub audit
+continues to report six existing WebSocket docstring warnings and no errors.
+
+## 11. Cached header ownership, 2026-12-19
+
+The header cache still rebuilt the same private block twice on every hit: the
+planner allocated `Headers._from_pairs(...)`, then `PreparedRequest.prepare_headers`
+replayed every field through `Headers.add`. The replay held the GIL and repeated
+the text/lowercase work that the cache had already completed.
+
+Cached and newly planned blocks now carry an internal ownership marker.
+`PreparedRequest` takes those blocks directly because they are private to that
+request; caller-owned and session-owned `Headers` still follow the copying and
+validation path. Header mutation clears the validation marker, so a changed
+session header is checked on the next uncached plan.
+
+On this checkout, a 3,000-call `prepare_request` microbenchmark moved from
+35.2 us median to 28.4 us median (about 19% lower). The 32-thread loopback
+benchmark remains dominated by Chromium scheduling and varies between runs, so
+the microbenchmark is the load-bearing measurement for this change. The full
+Python suite passed with 899 tests and one skip; the layer ownership, typing,
+compatibility, session parity, frozen-header, doctest and diff checks passed.
+
+## 12. Shared hot-path caches, 2026-12-19
+
+The next high-concurrency profile showed four repeated binding-layer costs on
+both the sync and async surfaces: constructing the 22-field engine key with a
+Python generator, rebuilding the header-order ranking map, asking the Core for
+the same header disposition on every request, and rechecking an unchanged
+session header block by walking all of its fields.
+
+The transport key now uses one `operator.attrgetter` tuple, the wire-order
+ranking is bounded and reused by profile, and canonical `chrome_<major>` names
+take a direct normalization path. Header disposition results are cached by
+Core scope and lower-case name. `Headers` also carries a mutation version; the
+header cache uses `(object identity, version)` for session headers, so a request
+only rebuilds when the shared block really changed. A second bounded cache records
+only clean header-policy results. Requests containing a removable field still
+use the original counting and filtering path.
+
+The header cache now stores normalized internal snapshots and clones the list and
+joined-value containers directly, avoiding another lowercase and duplicate-join
+pass on each hit. This keeps the ownership marker and public mutation semantics
+from section 11.
+
+On this checkout, `tools/prof-attr.py pyhot --concurrency 32 --requests 600
+--shape small-1k` moved from 112.0 to 131.4 requests/s in the paired runs after
+these changes; the final repeat after the cache-identity guard measured 129.6
+requests/s. The local three-way loopback benchmark at 32 in flight measured
+1,349 requests/s sync (three-run median, spread 1.17) and 1,520 requests/s async
+(spread 1.05); a separate 64-in-flight run measured 1,322 sync and 1,457 async.
+The harness prints pending fixture-task warnings while it tears down its server;
+the request cells themselves completed successfully.
+
+Validation on this checkout: 900 Python tests passed with one skip; layer
+ownership, typing, compatibility-surface, session-parity, frozen-header and
+diff checks passed.
+
+## 13. Concurrent cache misses and URL preparation, 2026-12-19
+
+The cache tables for wire-header rankings, Core header dispositions and clean
+header-policy results are process-wide. Their hit path remains lock-free, while
+misses now take a short mutation lock and recheck before eviction. This prevents
+two concurrent misses from iterating and mutating the same bounded dictionary at
+once; the lock is not held during the native disposition call or header sorting.
+
+The header planner also now normalizes the request URL once, including merged
+query parameters, stores that result on the in-flight `PreparedRequest`, and
+reuses it for header planning and final preparation. Bytes URLs continue through
+`build_url` and invalid `None`/integer values still raise `MissingSchema`; they no
+longer fail inside the optional cache key with `TypeError` or `AttributeError`.
+
+New regression coverage stresses 2,048 concurrent cache misses, checks all three
+global bounds, and exercises bytes plus invalid URL inputs. The full Python suite
+passed with 902 tests and one skip. The targeted performance suite passed 40
+tests; layer ownership, Python typing, stub, compatibility-surface and session
+parity audits passed. The frozen-header audit requires the Core library path and
+was rerun separately with that environment.

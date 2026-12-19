@@ -25,6 +25,7 @@ import codecs
 import datetime
 import json as _json
 import re
+import threading
 import warnings
 from collections import deque
 from urllib.parse import urlsplit, urlunsplit
@@ -51,6 +52,34 @@ REDIRECT_STATI = (301, 302, 303, 307, 308)
 #: the facade's own default is ``None`` -- "use Chromium's ceiling". Passing 30
 #: here would advertise a limit this build cannot enforce.
 DEFAULT_REDIRECT_LIMIT = 30
+
+# Header order is stable for a profile, but ``PreparedRequest.wire_headers``
+# used to rebuild the ranking dictionary for every request. Keep a small
+# bounded cache keyed by the order tuple. The mapping is private and immutable
+# after construction, so sharing it across requests is safe.
+_WIRE_HEADER_RANKINGS = {}
+_WIRE_HEADER_RANKING_LIMIT = 64
+_WIRE_HEADER_RANKINGS_LOCK = threading.Lock()
+
+
+def _wire_header_ranking(order):
+    key = tuple(order)
+    ranking = _WIRE_HEADER_RANKINGS.get(key)
+    if ranking is not None:
+        return ranking
+    ranking = {name.lower(): index for index, name in enumerate(key)}
+    # The read path stays lock-free. Only the miss/eviction path mutates the
+    # process-wide table, and the second lookup makes concurrent misses publish
+    # one immutable mapping instead of racing an eviction or overwriting a
+    # newer entry.
+    with _WIRE_HEADER_RANKINGS_LOCK:
+        cached = _WIRE_HEADER_RANKINGS.get(key)
+        if cached is not None:
+            return cached
+        if len(_WIRE_HEADER_RANKINGS) >= _WIRE_HEADER_RANKING_LIMIT:
+            _WIRE_HEADER_RANKINGS.pop(next(iter(_WIRE_HEADER_RANKINGS)))
+        _WIRE_HEADER_RANKINGS[key] = ranking
+        return ranking
 
 
 def _headers_from_fields(fields):
@@ -400,6 +429,14 @@ class PreparedRequest(object):
         self.method = method.upper() if method is not None else None
 
     def prepare_url(self, url, params):
+        if getattr(self, "_url_ready", False):
+            # Session.prepare_request may normalize the URL, including query
+            # parameters, before header planning. The following prepare() call
+            # owns the same object, so do not split and rebuild it a second
+            # time; consume the one-shot marker instead.
+            self._url_ready = False
+            self.url = url
+            return
         self.url = build_url(url, params)
 
     def prepare_headers(self, headers):
@@ -419,7 +456,22 @@ class PreparedRequest(object):
         # no items, so it is falsy, and copying it with ``if headers`` dropped
         # exactly the record this method exists to keep.
         incoming = headers
-        self.headers = Headers(headers) if headers is not None else Headers()
+        if (isinstance(incoming, Headers)
+                and getattr(incoming, "_isolated", False)):
+            # ``Session._browser_headers`` returns a newly allocated header
+            # block for every request when it hits its cache.  Taking ownership
+            # avoids replaying all fields through ``Headers.add`` a second time
+            # (the first pass already validated caller values).  The marker is
+            # deliberately narrower than ``_validated``: a caller's own
+            # Headers object may be mutated after prepare(), while this object
+            # is private to the request and safe to mutate for body framing.
+            self.headers = incoming
+            # Consume the one-shot ownership marker.  ``PreparedRequest.headers``
+            # is public; if a caller reuses that object for another request it
+            # must go through the normal copy and validation path.
+            incoming._isolated = False
+        else:
+            self.headers = Headers(headers) if headers is not None else Headers()
         # requests validates here, before the request reaches a transport, so
         # a CRLF in a name or value raises InvalidHeader. This facade copied
         # ``utils.check_header_validity`` but never called it: the Core was left
@@ -595,7 +647,7 @@ class PreparedRequest(object):
         pairs = self.headers.multi_items()
         if not self.header_order:
             return pairs
-        ranking = {name.lower(): index for index, name in enumerate(self.header_order)}
+        ranking = _wire_header_ranking(self.header_order)
         fallback = len(ranking)
         return sorted(pairs, key=lambda item: ranking.get(item[0].lower(), fallback))
 

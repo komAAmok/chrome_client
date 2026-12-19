@@ -1775,3 +1775,9 @@ WebSocket 完全不可用。
   C ABI 的零初始化也仍是 AUTO；与 Python facade 的默认 Windows 不同，是否统一待定。
 - `audit-platform-identity.py` / `audit-platform-parity.py` 未单独落地：判据已由
   `test_platform_linux.py`、`audit-header-table-parity.py` 与双平台全量活体覆盖。
+
+### Python 请求准备热路径回归修复（2026-12-19）
+
+在前一轮同步/异步共用头部缓存优化后，又复核了高并发 cache miss 路径：进程级头部排序、Core disposition 和 clean-policy 三张有界表的命中保持无锁，miss/淘汰改为短锁保护并二次检查，避免并发 `pop(next(iter(...)))` 的字典竞态。请求 URL（含合并后的 `params`）现在只规范化一次，头部规划与最终 `PreparedRequest` 复用同一结果。bytes URL 仍可用，`None`/整数 URL 恢复 `MissingSchema`，不再从缓存键构造处泄漏 `TypeError`/`AttributeError`。
+
+新增回归覆盖 2,048 个并发缓存 miss、三张表的容量上限以及 URL 输入类型。完整 Python 套件 902 条通过、1 条跳过；目标性能测试 40 条通过；layer ownership、Python typing、stub、compatibility-surface 与 session parity 门禁通过。

@@ -42,6 +42,10 @@ from .exceptions import ImpersonateError, UnsupportedFeature
 #: artifact rather than with the capture set.
 LATEST_CHROME = 159
 OLDEST_CHROME = 86
+_CANONICAL_PROFILES = {
+    "chrome_%d" % major: "chrome_%d" % major
+    for major in range(OLDEST_CHROME, LATEST_CHROME + 1)
+}
 
 
 def default_impersonate():
@@ -112,6 +116,15 @@ def normalize_impersonate(value):
     """
     if value is None:
         return None
+    # Session construction already canonicalizes its profile. Requests then
+    # pass that same spelling through the binding resolver on every warm cache
+    # hit, so avoid repeating strip/lower/int parsing for the common exact
+    # form. Non-canonical spellings and non-string profile objects retain the
+    # full validation path below.
+    if type(value) is str:
+        canonical = _CANONICAL_PROFILES.get(value)
+        if canonical is not None:
+            return canonical
     if not isinstance(value, str):
         target = getattr(value, "profile", None) or getattr(value, "impersonate", None)
         if target is None:

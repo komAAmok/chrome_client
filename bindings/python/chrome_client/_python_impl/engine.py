@@ -34,6 +34,7 @@ Two rules follow from the split:
 import os
 import threading
 import warnings
+from operator import attrgetter
 
 from .exceptions import SessionClosed, SSLError, map_native_error
 from ._native import native
@@ -53,6 +54,11 @@ BINDING_FIELDS = ("impersonate", "proxy", "proxy_username", "proxy_password",
                   "dns_secure_mode", "dns_over_tls", "dns_rotate",
                   "dns_padding", "hsts_bypass", "proxy_chain", "platform",
                   "max_sockets_per_group")
+
+# Both transport value objects are constructed on warm request paths.  Keep
+# the field order in one place while moving the repeated attribute lookups into
+# C; the resulting tuple is identical to the old generator expression.
+_binding_key_values = attrgetter(*BINDING_FIELDS)
 
 #: The value every binding field takes when the caller did not set it.  Used by
 #: :meth:`SessionBinding.describe` so "which fields did this caller choose?" is
@@ -208,7 +214,7 @@ class SessionBinding(object):
         self.proxy_chain = proxy_chain
         self.platform = platform
         self.max_sockets_per_group = int(max_sockets_per_group)
-        self._key = tuple(getattr(self, name) for name in BINDING_FIELDS)
+        self._key = _binding_key_values(self)
 
     def replace(self, **changes):
         """Returns a copy with fields replaced.
@@ -388,7 +394,7 @@ class EngineConfig(object):
         self.proxy_chain = proxy_chain
         self.platform = platform
         self.max_sockets_per_group = int(max_sockets_per_group)
-        self._key = tuple(getattr(self, name) for name in BINDING_FIELDS)
+        self._key = _binding_key_values(self)
 
     @property
     def binding(self):

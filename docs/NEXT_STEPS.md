@@ -1519,6 +1519,35 @@ Chromium 侧 0.564 ms 不可改（改它就是换实现），我们的 0.347 ms 
 `_engine_config` 43.6 µs。它们在 128 并发下被 GIL 竞争放大到 414–556 µs 墙钟——
 所以先把唤醒次数砍下来，再谈这几个几十微秒。
 
+**补充（2026-12-18）**：上面的“绑定层能做的都做完了”是当时测量后的判断，不是永久结论。
+后续在同步与异步共用路径发现两处可复现的重复工作：普通请求每次都为已播种的 Cookie
+store 获取同一把锁；头部缓存键保留了不参与头部推导的 query/fragment，使每请求 ID 变化时
+重复编译相同头部。现已分别加已播种槽位快速返回，并让缓存键保留 scheme/authority/path
+而忽略 query/fragment。见 `docs/PERF_BINDING_LAYER_PROGRESS.md` 末尾的 A/B 数据与范围。
+
+**补充（2026-12-19）**：缓存命中后原先还会把同一组头部逐字段复制进
+`PreparedRequest`，造成同步线程和异步事件循环重复持有 GIL。现在缓存/规划器产生的私有
+`Headers` 由 `PreparedRequest` 直接接管，外部与 Session 头仍然复制并校验；
+`prepare_request` 中位耗时由 35.2 µs 降至 28.4 µs（本机 3,000 次微基准）。
+
+**补充（2026-12-19，第二轮热路径优化）**：继续剖析同步与异步共用的请求前缀后，
+发现 EngineConfig 的 22 字段 key、profile 头排序、Core 头部 disposition 查询、
+以及未变化 session headers 的重复遍历都在每个请求重复发生。现已分别使用 C 层
+`attrgetter`、有界排序缓存、按 scope/name 的 disposition 缓存和 Headers 版本号；
+缓存命中还直接克隆已规范化的内部头快照，跳过第二次逐字段 lowercase/join。
+
+本机 `prof-attr.py pyhot --concurrency 32 --requests 600 --shape small-1k` 的
+请求吞吐从 112.0 提升到 131.4 req/s，最后一次重复测得 129.6 req/s。回环三次基准在 32 并发下为同步 1,349 req/s、
+异步 1,520 req/s；64 并发分别为 1,322 和 1,457 req/s。完整 Python 测试为 900 条
+（1 条跳过）并通过。
+
+**补充（2026-12-19，回归修复）**：全局头部缓存的命中仍走无锁读取，
+但 miss/淘汰现在由短锁保护并二次检查，避免高并发下同时 `pop(next(iter(...)))`
+导致的竞态。请求准备先规范化一次 URL（包含合并后的 `params`），头部规划和
+`PreparedRequest.prepare()` 复用同一个结果；bytes URL 保持可用，`None`/整数 URL
+恢复为 `MissingSchema`。新增 2,048 个并发 miss 的回归测试；完整 Python 套件
+为 902 条通过、1 条跳过。
+
 ## ABI v16 已落地（2026-11-26）
 
 批量唤醒不再是提案：Core 侧 `Engine` 维护 token 批队列并在空闲时一次投递，绑定侧用
