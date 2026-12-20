@@ -1,6 +1,6 @@
 # chrome_client 项目状态
 
-记录时间：2026-12-19。本文覆盖已完成、进行中、已知缺陷和后续计划。数字都来自本机
+记录时间：2026-12-20。本文覆盖已完成、进行中、已知缺陷和后续计划。数字都来自本机
 实测，可用 `tools/` 下的脚本复现。
 
 ## 项目定位
@@ -1828,3 +1828,53 @@ Chromium `SetHeader` 的替换语义。新增回归覆盖已存在字段的 slot
 本地微基准（20,000 次 `wire_headers()`，同一组 14 个 profile 字段 + 2 个调用方字段）：
 预编排路径中位数 **9.68 ms**，旧 ranking 路径中位数 **31.23 ms**，该局部路径
 约下降 **69%**。完整 Python 套件 **904 tests passed, 1 skipped**。
+
+### 可选 Core 分片调度与 64/128 连接上限 A/B（2026-12-20）
+
+Core Runtime 新增 `MINICRONET_CORE_SHARDS` 进程级设置，默认 1，接受 1..16；每个 Engine 创建时按轮询绑定一个 Chromium IO runner，后续 context、请求、cookie、取消与销毁都回到该 runner。ABI 与 Python 构造函数不变。`tools/bench-core-baseline.py` 新增 `--core-shards`、`--max-sockets-per-group` 与 `--engines`，用于复现实验并把设置写入 JSON。
+
+在 512 个不同 URL、同步并发 64、异步并发 128、4 个 Engine、每格两次的 loopback A/B 中，这个 fixture 下从 1 个分片增加到 2/4 个分片时吞吐差异明显；每格只有两次运行，数值属于方向性结果，仍需在目标负载复测。64 与 128 的 socket 上限差异取决于负载，不能单独承诺 128 总是更快。九个平台 Core 已从同步后的源码重建，manifest 的 ABI 与源码指纹已刷新。
+
+### Async batch token 去重（2026-12-20）
+
+Python batch registry 复用每个 request 已有的 notify_scheduled 状态：同一请求在事件循环尚未 poll 时收到多个 Core batch token，只安排一次 poll；poll_events 开始后重新开放下一次唤醒。失败的 loop 投递会清除已占用状态。未改变 ABI、Core 或 Python 3.6 直连唤醒路径。
+
+512 个不同 URL、1 KiB 响应、并发 128、5 次 loopback 中位数：poll_events 从 904 次降到 689 次，call_soon_threadsafe 从 234 次降到 195 次；吞吐 1,395 到 1,418 req/s，处于重跑范围内，暂不声称稳定提升。事件循环暂停 50 ms 的 256 请求探针中，poll 从 607 降到 470 次、thread-safe 投递从 120 降到 84 次。
+
+### Python 请求前缀与边界开销（2026-12-20）
+
+同步与异步的 `_prepare_call` 现在一次提取调用参数并复用到 body 冲突检查、选项组装和
+profile 标记；正常 `request() → send()` 路径用一次性标记传递已准备选项，避免第二次复制
+并重新计算 session 默认值。无客户端证书时跳过证书 host 解析；有证书时复用已解析的
+host/port。无 body 且无 framing 头的 GET/HEAD 直接跳过 framing 清理。
+
+header policy 的 clean proof 随私有 `Headers` 快照缓存，任何 header 修改都会清除 proof；
+空的请求/会话参数映射直接返回。Adapter 挂载顺序与小写前缀只在 `mount()` 时更新，
+`get_adapter()` 复用缓存并能识别公开 `adapters` 字典的直接增删。详细局部测量见
+`docs/PERF_BINDING_LAYER_PROGRESS.md` 第 17–18 节；端到端结果波动明显，因此不把这些局部
+开销下降写成稳定吞吐提升。
+
+### 本轮版本重建与验收（2026-12-20）
+
+版本源 `tools/version.py --check`、两套 Python crate、两个 Cargo lockfile 与 facade
+版本检查一致。现代 workspace 和 Python 3.6 crate 均成功完成 release 编译。九个平台 Core
+使用锁定的 Chromium 156 checkout 重新编译并安装，全部携带 workspace 版本标记、ABI v19
+和 35 个导出符号：
+
+| target | 字节 | target | 字节 |
+| --- | ---: | --- | ---: |
+| linux-x86 | 8,297,048 | linux-x86_64 | 8,703,536 |
+| linux-armv7 | 6,274,520 | linux-arm64 | 8,348,256 |
+| macos-x86_64 | 8,164,808 | macos-arm64 | 7,510,032 |
+| windows-x86 | 7,690,752 | windows-x86_64 | 9,664,512 |
+| windows-arm64 | 8,355,840 | | |
+
+`audit-core-binaries`、source fingerprint、payload、size ceiling、build-args 和 profile probes
+均通过。ABI、布局、ownership、README/PyPI metadata、header/profile、Python typing、绑定面、
+Rust fmt/check/clippy/test、Python 3.6 artifact 与完整 Python 回归均通过；Python 套件为
+907 通过、1 跳过。stub 审计另报告 6 条既有 websocket `Returns:` 文档警告，退出码为 0。
+`mutation-fingerprint-gates.sh` 中的 header-order 变异现已改为修改实际请求头构造函数，
+七个变异场景全部能触发失败。
+
+九个平台的结果证明交叉构建和静态审计通过；本机真实请求回归覆盖 Linux x86_64。GitHub
+tag workflow 仍负责构建平台 wheel；本轮没有触发 PyPI 上传。

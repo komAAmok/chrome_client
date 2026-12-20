@@ -101,6 +101,9 @@ class Headers(CaseInsensitiveDict):
         #: Set only after a caller-owned block has passed header validation.
         #: Mutating methods clear it so a later request validates the new pair.
         self._validated = False
+        # Session header plans may carry a one-policy cleanliness proof. Any
+        # mutation clears it below before the object can be reused.
+        self._policy_clean_for = None
         self.encoding = encoding or "utf-8"
         CaseInsensitiveDict.__init__(self)
         if headers is not None:
@@ -132,7 +135,8 @@ class Headers(CaseInsensitiveDict):
                 self.add(name, value)
 
     @classmethod
-    def _from_pairs(cls, pairs, encoding=None, deleted=(), isolated=False):
+    def _from_pairs(cls, pairs, encoding=None, deleted=(), isolated=False,
+                    policy_clean_for=None):
         """Builds a :class:`Headers` from pairs already known to be strings.
 
         ``Headers(pairs)`` replays every field through :meth:`add`, which runs
@@ -154,6 +158,8 @@ class Headers(CaseInsensitiveDict):
             isolated: Mark the result as a fresh object owned by one
                 ``PreparedRequest``.  The session header planner uses this
                 marker to skip a second field-by-field copy.
+            policy_clean_for: Internal proof that the fields carry no names
+                removable by the named header policy.
 
         Returns:
             A new :class:`Headers`.
@@ -165,6 +171,7 @@ class Headers(CaseInsensitiveDict):
         clone._cache_token = object()
         clone.encoding = encoding or "utf-8"
         clone._validated = bool(isolated)
+        clone._policy_clean_for = policy_clean_for
         if isolated:
             # This object is newly allocated from cached pairs and is not
             # shared with the Session or another request.  PreparedRequest can
@@ -189,7 +196,7 @@ class Headers(CaseInsensitiveDict):
 
     @classmethod
     def _from_cached(cls, entries, store_items, encoding=None, deleted=(),
-                     isolated=False):
+                     isolated=False, policy_clean_for=None):
         """Clones an internal header snapshot without re-normalizing fields.
 
         The session header cache stores the already-normalized list and joined
@@ -206,6 +213,7 @@ class Headers(CaseInsensitiveDict):
         clone._cache_token = object()
         clone.encoding = encoding or "utf-8"
         clone._validated = bool(isolated)
+        clone._policy_clean_for = policy_clean_for
         if isolated:
             clone._isolated = True
         clone._store = OrderedDict(store_items)
@@ -247,6 +255,7 @@ class Headers(CaseInsensitiveDict):
             value: The field value, or ``None`` to remove the field.
         """
         self._validated = False
+        self._policy_clean_for = None
         self._version += 1
         name = _text(key)
         lowered = name.lower()
@@ -270,6 +279,7 @@ class Headers(CaseInsensitiveDict):
             value: The value, or ``None`` to remove the field.
         """
         self._validated = False
+        self._policy_clean_for = None
         self._version += 1
         name = _text(key)
         lowered = name.lower()
@@ -302,6 +312,7 @@ class Headers(CaseInsensitiveDict):
             lowered: The lower-cased field name.
         """
         self._validated = False
+        self._policy_clean_for = None
         self._version += 1
         self._discard(lowered)
         if lowered not in self._deleted:

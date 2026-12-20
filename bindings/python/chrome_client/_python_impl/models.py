@@ -580,6 +580,14 @@ class PreparedRequest(object):
             self.headers["Content-Length"] = str(len(body))
             self._drop_framing_header("Transfer-Encoding")
             return
+        if (self.method in ("GET", "HEAD")
+                and "content-length" not in self.headers
+                and "transfer-encoding" not in self.headers):
+            # A bodyless GET/HEAD with no caller framing is already in Chrome's
+            # desired state.  The old path called _drop_framing_header twice,
+            # lower-cased two names and performed two mapping lookups per
+            # request even though there was nothing to remove.
+            return
         for name in ("Content-Length", "Transfer-Encoding"):
             self._drop_framing_header(name)
         if self.method not in ("GET", "HEAD"):

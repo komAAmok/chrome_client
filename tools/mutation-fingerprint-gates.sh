@@ -52,9 +52,17 @@ python3 - <<PY
 import pathlib
 p = pathlib.Path("/tmp/mut-hdr-order/bindings/python/chrome_client/_python_impl/browser_headers.py")
 s = p.read_text()
-old = "    return [name for name, _value in browser_headers(profile)]"
-assert old in s
-p.write_text(s.replace(old, "    names = [name for name, _value in browser_headers(profile)]\n    return list(reversed(names))", 1))
+# _build_browser_headers supplies the pair order consumed by Session. Mutating
+# header_order() only changes a public helper the request path does not use, so
+# select this function explicitly and reverse the captured input where the wire
+# pairs are actually built. The same loop text also appears in older helpers.
+start = s.index("def _build_browser_headers(")
+end = s.index("\ndef _linux_browser_headers(", start)
+body = s[start:end]
+old = "    for name, value in CAPTURED_HEADERS[major]:"
+assert body.count(old) == 1
+body = body.replace(old, "    for name, value in reversed(CAPTURED_HEADERS[major]):", 1)
+p.write_text(s[:start] + body + s[end:])
 PY
 check "frozen-headers: the header order was reversed" \
   run_gate /tmp/mut-hdr-order audit-frozen-headers.py

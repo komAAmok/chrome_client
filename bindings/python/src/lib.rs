@@ -333,9 +333,26 @@ fn response_parts(response: minicronet::Response) -> (PyResponse, ResponseStream
 #[derive(Default)]
 struct BatchRegistry {
     next_token: AtomicUsize,
-    entries: Mutex<HashMap<usize, Py<PyAny>>>,
+    entries: Mutex<HashMap<usize, BatchEntry>>,
     event_loop: Mutex<Option<Py<PyAny>>>,
     notify_batch: Mutex<Option<Py<PyAny>>>,
+}
+
+struct BatchEntry {
+    notify: Py<PyAny>,
+    /// Coalesces later Core batches until poll_events begins draining this
+    /// request, matching the direct per-request bridge's single-flight gate.
+    scheduled: Arc<AtomicBool>,
+}
+
+fn claim_wakeup(scheduled: &AtomicBool) -> bool {
+    !scheduled.swap(true, Ordering::AcqRel)
+}
+
+impl BatchEntry {
+    fn claim_notification(&self) -> bool {
+        claim_wakeup(&self.scheduled)
+    }
 }
 
 impl BatchRegistry {
@@ -927,7 +944,10 @@ impl PyRequest {
         // direct bridge below still runs, so the request cannot go deaf.
         if batch && self.batch.is_active() {
             let token = self.batch.take_token();
-            let entry = notify.clone_ref(py);
+            let entry = BatchEntry {
+                notify: notify.clone_ref(py),
+                scheduled: Arc::clone(&self.notify_scheduled),
+            };
             self.batch
                 .entries
                 .lock()
@@ -1144,21 +1164,39 @@ impl PyEngine {
                             return;
                         };
                         let mut states: Vec<Py<PyAny>> = Vec::with_capacity(tokens.len());
+                        let mut scheduled_tokens: Vec<usize> = Vec::with_capacity(tokens.len());
                         if let Ok(entries) = registry.entries.lock() {
                             for token in tokens {
-                                if let Some(state) = entries.get(token) {
-                                    states.push(state.clone_ref(py));
+                                if let Some(entry) = entries.get(token) {
+                                    if entry.claim_notification() {
+                                        states.push(entry.notify.clone_ref(py));
+                                        scheduled_tokens.push(*token);
+                                    }
                                 }
                             }
                         }
                         if states.is_empty() {
                             return;
                         }
+                        let reset_scheduled = || {
+                            if let Ok(entries) = registry.entries.lock() {
+                                for token in &scheduled_tokens {
+                                    if let Some(entry) = entries.get(token) {
+                                        entry.scheduled.store(false, Ordering::Release);
+                                    }
+                                }
+                            }
+                        };
                         let Ok(list) = pyo3::types::PyList::new(py, states) else {
+                            reset_scheduled();
                             return;
                         };
-                        let _ =
-                            loop_ref.call_method1(py, "call_soon_threadsafe", (notify_ref, list));
+                        if loop_ref
+                            .call_method1(py, "call_soon_threadsafe", (notify_ref, list))
+                            .is_err()
+                        {
+                            reset_scheduled();
+                        }
                     });
                 }),
                 64,
@@ -1561,4 +1599,43 @@ fn chrome_client_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(header_flags, module)?)?;
     module.add("abi_version", Engine::core_abi_version())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod batch_wakeup_tests {
+    use super::claim_wakeup;
+    use std::sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Barrier,
+    };
+
+    #[test]
+    fn one_pending_poll_is_claimed_once_and_can_be_rearmed() {
+        let scheduled = Arc::new(AtomicBool::new(false));
+        let successful_claims = Arc::new(AtomicUsize::new(0));
+        let start = Arc::new(Barrier::new(33));
+        let workers = (0..32)
+            .map(|_| {
+                let scheduled = Arc::clone(&scheduled);
+                let successful_claims = Arc::clone(&successful_claims);
+                let start = Arc::clone(&start);
+                std::thread::spawn(move || {
+                    start.wait();
+                    if claim_wakeup(&scheduled) {
+                        successful_claims.fetch_add(1, Ordering::Relaxed);
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        start.wait();
+        for worker in workers {
+            worker.join().expect("wake claim worker");
+        }
+        assert_eq!(successful_claims.load(Ordering::Relaxed), 1);
+
+        // poll_events clears this flag before draining; a later Core batch then
+        // owns the next event-loop notification.
+        scheduled.store(false, Ordering::Release);
+        assert!(claim_wakeup(&scheduled));
+    }
 }

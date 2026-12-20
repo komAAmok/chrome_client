@@ -6,6 +6,7 @@
 #include "build/build_config.h"
 
 #include <cstdlib>
+#include <limits>
 #include <string_view>
 #include <utility>
 
@@ -220,6 +221,39 @@ class LocalProbeCertVerifier final : public net::CertVerifier {
 };
 #endif
 
+constexpr size_t kDefaultCoreShardCount = 1;
+constexpr size_t kMaxCoreShardCount = 16;
+
+size_t CoreShardCount() {
+  const char *value = std::getenv("MINICRONET_CORE_SHARDS");
+  if (!value || *value == '\0') {
+    return kDefaultCoreShardCount;
+  }
+  const std::string_view text(value);
+  size_t parsed = 0;
+  for (const char character : text) {
+    if (character < '0' || character > '9') {
+      return kDefaultCoreShardCount;
+    }
+    const size_t digit = static_cast<size_t>(character - '0');
+    if (parsed > (std::numeric_limits<size_t>::max() - digit) / 10) {
+      return kDefaultCoreShardCount;
+    }
+    parsed = parsed * 10 + digit;
+  }
+  if (parsed == 0 || parsed > kMaxCoreShardCount) {
+    return kDefaultCoreShardCount;
+  }
+  return parsed;
+}
+
+std::string CoreShardThreadName(size_t index) {
+  if (index == 0) {
+    return "MiniCronetNet";
+  }
+  return "MiniCronetNet-" + std::to_string(index);
+}
+
 class Runtime {
 public:
   Runtime() {
@@ -253,12 +287,18 @@ public:
     }
 #endif
 
-    base::Thread::Options options;
-    options.message_pump_type = base::MessagePumpType::IO;
-    CHECK(network_thread_.StartWithOptions(std::move(options)));
+    const size_t shard_count = CoreShardCount();
+    shards_.reserve(shard_count);
+    for (size_t index = 0; index < shard_count; ++index) {
+      auto shard = std::make_unique<RuntimeShard>(CoreShardThreadName(index));
+      base::Thread::Options options;
+      options.message_pump_type = base::MessagePumpType::IO;
+      CHECK(shard->network_thread.StartWithOptions(std::move(options)));
+      shards_.push_back(std::move(shard));
+    }
 
     base::WaitableEvent initialized;
-    network_thread_.task_runner()->PostTask(
+    shards_.front()->network_thread.task_runner()->PostTask(
         FROM_HERE, base::BindOnce(
                        [](Runtime *runtime, base::WaitableEvent *event) {
                          runtime->network_change_notifier_ =
@@ -269,16 +309,25 @@ public:
     initialized.Wait();
   }
 
-  scoped_refptr<base::SingleThreadTaskRunner> task_runner() const {
-    return network_thread_.task_runner();
+  scoped_refptr<base::SingleThreadTaskRunner> AcquireTaskRunner() {
+    const size_t index =
+        next_shard_.fetch_add(1, std::memory_order_relaxed) % shards_.size();
+    return shards_[index]->network_thread.task_runner();
   }
 
   bool icu_ready() const { return icu_ready_; }
 
 private:
+  struct RuntimeShard {
+    explicit RuntimeShard(std::string name) : network_thread(std::move(name)) {}
+
+    base::Thread network_thread;
+  };
+
   base::AtExitManager at_exit_manager_;
   bool icu_ready_ = false;
-  base::Thread network_thread_{"MiniCronetNet"};
+  std::vector<std::unique_ptr<RuntimeShard>> shards_;
+  std::atomic<size_t> next_shard_{0};
   std::unique_ptr<net::NetworkChangeNotifier> network_change_notifier_;
 };
 
@@ -460,9 +509,12 @@ scoped_refptr<Engine> Engine::Create(std::string user_agent,
   if (IsRuntimeUnusableAfterFork()) {
     return nullptr;
   }
-  if (!GetRuntime().icu_ready()) {
+  Runtime &runtime = GetRuntime();
+  if (!runtime.icu_ready()) {
     return nullptr;
   }
+  scoped_refptr<base::SingleThreadTaskRunner> task_runner =
+      runtime.AcquireTaskRunner();
   // Construct here so the private constructor remains part of the Core API
   // boundary while scoped_refptr still owns the object.
   scoped_refptr<Engine> engine(new Engine(
@@ -470,12 +522,12 @@ scoped_refptr<Engine> Engine::Create(std::string user_agent,
       std::move(proxy_config), std::move(proxy_username),
       std::move(proxy_password), http_cache_enabled, protocol_mode,
       tls_verify_mode, std::move(custom_ca_pem),
-      std::move(profile), std::move(options)));
+      std::move(profile), std::move(options), std::move(task_runner)));
   return engine->Start() ? engine : nullptr;
 }
 
 scoped_refptr<base::SingleThreadTaskRunner> Engine::task_runner() const {
-  return GetRuntime().task_runner();
+  return task_runner_;
 }
 
 Engine::Engine(std::string user_agent, std::string accept_language,
@@ -484,7 +536,8 @@ Engine::Engine(std::string user_agent, std::string accept_language,
                mn_protocol_mode_t protocol_mode,
                mn_tls_verify_mode_t tls_verify_mode,
                std::string custom_ca_pem,
-               ProfileContext profile, EngineOptions options)
+               ProfileContext profile, EngineOptions options,
+               scoped_refptr<base::SingleThreadTaskRunner> task_runner)
     : user_agent_(std::move(user_agent)),
       accept_language_(std::move(accept_language)),
       proxy_config_(std::move(proxy_config)),
@@ -493,6 +546,7 @@ Engine::Engine(std::string user_agent, std::string accept_language,
       http_cache_enabled_(http_cache_enabled), protocol_mode_(protocol_mode),
       tls_verify_mode_(tls_verify_mode), custom_ca_pem_(std::move(custom_ca_pem)),
       profile_(std::move(profile)), options_(std::move(options)),
+      task_runner_(std::move(task_runner)),
       fork_generation_(CurrentForkGeneration()) {}
 
 namespace {
@@ -603,7 +657,7 @@ Engine::~Engine() {
     return;
   }
 #endif  // BUILDFLAG(IS_POSIX)
-  auto runner = GetRuntime().task_runner();
+  auto runner = task_runner_;
   if (runner->RunsTasksInCurrentSequence()) {
     ShutdownOnNetworkThread();
     return;
@@ -620,7 +674,7 @@ Engine::~Engine() {
 }
 
 bool Engine::Start() {
-  auto runner = GetRuntime().task_runner();
+  auto runner = task_runner_;
   if (runner->RunsTasksInCurrentSequence()) {
     InitializeOnNetworkThread();
     return context_ != nullptr;

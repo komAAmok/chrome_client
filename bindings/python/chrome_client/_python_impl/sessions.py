@@ -15,6 +15,7 @@ its store) when the caller's jar and the store disagree.
 import asyncio
 import http.cookiejar as cookielib
 import math
+import operator
 import os
 import random
 import queue
@@ -76,6 +77,7 @@ ASYNC_POLL_BATCH = 64
 #: are few; the ceiling exists to bound memory when a caller varies a field
 #: per request, where every entry would miss anyway.
 _HEADER_CACHE_SIZE = 512
+_ADAPTER_MISSING = object()
 
 #: Endpoints the learned cache policy remembers.  Bounded so a crawl over
 #: generated paths cannot grow the table without limit; the entries that matter
@@ -88,6 +90,19 @@ _SEND_OPTION_KEYS = frozenset({
     "default_encoding", "discard_cookies", "retry", "cache_mode",
     "priority", "content_callback", "raise_for_status",
 })
+
+#: Optional request arguments read from the locals() snapshot.  The normal
+#: request path has every one of these keys, so itemgetter keeps the extraction
+#: in C; the compatibility fallback below preserves partial mapping support.
+_PREPARE_CALL_FIELDS = (
+    "request_context", "extra_fp", "headers", "data", "files", "content",
+    "json", "params", "auth", "cookies", "hooks", "allow_redirects",
+    "stream", "max_response_bytes", "impersonate", "priority", "retry",
+    "proxy", "proxies", "verify", "cert", "http_version", "timeout",
+    "cache_mode", "default_encoding", "content_callback",
+    "raise_for_status", "discard_cookies",
+)
+_PREPARE_CALL_GET = operator.itemgetter(*_PREPARE_CALL_FIELDS)
 
 #: Hops Chromium follows inside one ``URLRequest``, from
 #: ``net::URLRequest::kMaxRedirects`` (net/url_request/url_request.h:110:
@@ -611,6 +626,8 @@ def _apply_header_policy(headers, policy, sink):
         a copy without the removed names and their removal records.
     """
     if headers is None or policy == "strict":
+        return headers
+    if policy == getattr(headers, "_policy_clean_for", None):
         return headers
     clean_key = None
     if isinstance(headers, Headers):
@@ -1843,6 +1860,14 @@ def merge_setting(request_setting, session_setting, dict_class=CaseInsensitiveDi
         return session_setting
     if not (isinstance(session_setting, Mapping) and isinstance(request_setting, Mapping)):
         return request_setting
+    # The normal request path carries an empty params mapping on both sides.
+    # Avoid materializing two temporary key/value lists for a merge that has no
+    # entries. Headers with recorded deletions must keep the full path because
+    # an empty mapping can still carry caller intent.
+    if (not request_setting and not session_setting
+            and not getattr(request_setting, "deleted_names", None)
+            and not getattr(session_setting, "deleted_names", None)):
+        return dict_class()
     merged = dict_class(to_key_val_list(session_setting))
     merged.update(to_key_val_list(request_setting))
     for key, value in request_setting.items():
@@ -3133,7 +3158,8 @@ class BaseSession(object):
         self._dropped_headers = {}
         #: Compiled header results, keyed by everything that decides them.
         #: See :meth:`_header_cache_key`; the value is ``(entries, store,
-        #: deleted, header_order, core_context, suppressed)``. The two header containers are immutable
+        #: deleted, header_order, core_context, suppressed, policy_clean_for)``.
+        #: The two header containers are immutable
         #: snapshots; each hit clones them before handing the result to a
         #: request, so no mutable ``Headers`` object is shared across requests.
         self._header_cache = OrderedDict()
@@ -3196,6 +3222,7 @@ class BaseSession(object):
 
         from .adapters import HTTPAdapter
         self.adapters = {}
+        self._adapter_order = ()
         self.mount("https://", HTTPAdapter())
         self.mount("http://", HTTPAdapter())
 
@@ -3372,10 +3399,32 @@ class BaseSession(object):
         for key in sorted((key for key in self.adapters if len(key) < len(prefix)),
                           key=len, reverse=True):
             self.adapters[key] = self.adapters.pop(key)
+        self._adapter_order = tuple(
+            (prefix.lower(), prefix)
+            for prefix in self.adapters
+        )
 
     def get_adapter(self, url):
-        for prefix, adapter in sorted(self.adapters.items(), key=lambda item: -len(item[0])):
-            if url.lower().startswith(prefix.lower()):
+        lowered_url = url.lower()
+        # ``adapters`` is public and callers can mutate it directly. A mount
+        # keeps the cached order current; this check catches direct additions,
+        # removals and reordering before a stale prefix can win the match.
+        order_is_current = len(self._adapter_order) == len(self.adapters)
+        if order_is_current:
+            order_is_current = all(
+                prefix == current
+                for (_lowered_prefix, prefix), current
+                in zip(self._adapter_order, self.adapters))
+        if not order_is_current:
+            self._adapter_order = tuple(
+                (prefix.lower(), prefix)
+                for prefix, _adapter in sorted(
+                    self.adapters.items(), key=lambda item: -len(item[0]))
+            )
+        for lowered_prefix, prefix in self._adapter_order:
+            adapter = self.adapters.get(prefix, _ADAPTER_MISSING)
+            if (adapter is not _ADAPTER_MISSING
+                    and lowered_url.startswith(lowered_prefix)):
                 return adapter
         from .exceptions import InvalidSchema
         raise InvalidSchema("No connection adapters were found for %r" % (url,))
@@ -3564,13 +3613,11 @@ class BaseSession(object):
         """Returns the identity of a compiled header set, or ``None``.
 
         Every input :meth:`_browser_headers_uncached` reads is in the key,
-        including the caller's *values* and the request's path and origin. A
-        key built from field names alone would let one request's
-        ``Referer``/``Origin`` reach another: ``build_plan`` copies caller
-        values into its output (header_plan.py, ``set_value``), so a value is
-        part of the result and not decoration. Query strings and fragments do
-        not affect context inference or origin serialization, so they are
-        removed to let request IDs reuse the same compiled headers.
+        including the caller's *values*: a key built from names alone could
+        hand one request another request's Referer or Origin. The captured
+        blocks are URL-independent, and ABI v19 generates URL-dependent context
+        fields in the Core from each native request's final URL. Neither path
+        needs the URL in this cache key.
 
         Args:
             request: The caller's :class:`Request`.
@@ -3608,10 +3655,6 @@ class BaseSession(object):
         request_context = getattr(request, "request_context", None)
         if request_context is not None and type(request_context) is not str:
             return None
-        request_url = getattr(prepared, "_header_url", None)
-        if request_url is None:
-            request_url = build_url(self._absolute_url(request.url), None)
-        url_key = request_url.partition("?")[0].partition("#")[0]
         key = (
             self.impersonate,
             bool(self.default_headers),
@@ -3623,7 +3666,6 @@ class BaseSession(object):
             bool(getattr(request, "_profile_explicit", False)),
             prepared.header_order,
             request.method.upper() if request.method else "GET",
-            url_key,
             request_context,
             caller_pairs,
             caller_deleted,
@@ -3655,6 +3697,22 @@ class BaseSession(object):
             The merged :class:`Headers`.
         """
         data_body = _data_body(request)
+        # With no caller fields, the Core context path has no header block to
+        # cache. Avoid key construction, LRU locking and snapshot cloning for
+        # this empty input. Custom fields retain the merged-header cache.
+        if (request.headers is None and not self.headers
+                and not self.headers.deleted_names
+                and self.default_headers and not prepared.header_order):
+            if getattr(request, "_profile_explicit", False):
+                profile = getattr(request, "impersonate", None)
+            else:
+                profile = getattr(request, "impersonate", None) or self.impersonate
+            requested_context = getattr(request, "request_context", None)
+            legacy_context = (isinstance(requested_context, str)
+                              and requested_context.strip().lower().replace("-", "_")
+                              == "legacy")
+            if profile == "chrome_158" and not legacy_context:
+                return self._browser_headers_uncached(request, prepared, data_body)
         key = self._header_cache_key(request, prepared, data_body)
         cache = self._header_cache
         if key is not None:
@@ -3663,7 +3721,8 @@ class BaseSession(object):
                 if cached is not None:
                     cache.move_to_end(key)
             if cached is not None:
-                entries, store_items, deleted, order, core_context, core_suppressed = cached
+                (entries, store_items, deleted, order, core_context,
+                 core_suppressed, policy_clean_for) = cached
                 prepared.header_order = order
                 prepared._core_request_context = core_context
                 prepared._core_suppressed_headers = core_suppressed
@@ -3671,8 +3730,9 @@ class BaseSession(object):
                 # header sets than the cache holds would otherwise evict the
                 # entries it keeps coming back to and pay a miss on every one
                 # of them; the bound stays the same either way.
-                return Headers._from_cached(entries, store_items,
-                                            deleted=deleted, isolated=True)
+                return Headers._from_cached(
+                    entries, store_items, deleted=deleted, isolated=True,
+                    policy_clean_for=policy_clean_for)
         headers = self._browser_headers_uncached(request, prepared, data_body)
         if key is not None and headers is not None:
             snapshot = (tuple(headers._list),
@@ -3680,7 +3740,8 @@ class BaseSession(object):
                         tuple(headers.deleted_names),
                         prepared.header_order,
                         getattr(prepared, "_core_request_context", None),
-                        getattr(prepared, "_core_suppressed_headers", ()))
+                        getattr(prepared, "_core_suppressed_headers", ()),
+                        getattr(headers, "_policy_clean_for", None))
             with self._header_cache_lock:
                 if key in cache:
                     cache.move_to_end(key)
@@ -3842,6 +3903,11 @@ class BaseSession(object):
             # The result is newly allocated from the captured profile and the
             # caller's values, so PreparedRequest may own it directly.
             result._isolated = True
+            if (not caller and self.header_policy == "compat"
+                    and not result.deleted_names
+                    and all(_header_flags(name) & _HEADER_SETTABLE
+                            for _lowered, name, _value in result._list)):
+                result._policy_clean_for = "compat"
         return result
 
     @staticmethod
@@ -4431,19 +4497,25 @@ class BaseSession(object):
         Returns:
             The registration to apply, or ``None``.
         """
+        override = (options or {}).get("cert")
+        record = getattr(self, "_client_certs", None)
+        default = getattr(self, "_client_cert_default", None)
+        # The common request path has no client certificate configuration. Do
+        # not parse the URL just to prove that there is nothing to register.
+        if not override and not record and default is None:
+            return None
         parts = urlsplit(url)
         if not parts.hostname:
             return None
         default_port = 443 if parts.scheme.lower() in ("https", "wss") else 80
         port = parts.port or default_port
-        override = (options or {}).get("cert")
         if override:
             cert_pem, key_pem = normalize_client_cert(override)
             return parts.hostname, port, cert_pem, key_pem
-        found = self._client_cert_for(url)
-        if found is not None:
-            return found
-        default = getattr(self, "_client_cert_default", None)
+        if record:
+            entry = record.get((parts.hostname, port))
+            if entry is not None:
+                return parts.hostname, port, entry[0], entry[1]
         if default is not None:
             return parts.hostname, port, default[0], default[1]
         return None
@@ -5435,28 +5507,46 @@ class BaseSession(object):
 
         Reads the caller's ``locals()`` snapshot so the sync and async signatures
         stay identical without repeating 40 argument names three times. The
-        mapping is neither copied nor modified.
+        mapping is neither copied nor modified. Values are loaded once here:
+        this is a per-request prefix shared by both drivers, and repeatedly
+        calling ``dict.get`` for the same arguments showed up as a measurable
+        GIL cost under a burst of asyncio tasks.
         """
         method = values["method"]
         url = values["url"]
-        request_context = values.get("request_context")
+        try:
+            (request_context, extra_fp, headers_arg, data, files, content,
+             json_body, params, auth, cookies, hooks, allow_redirects_value,
+             stream, limit, impersonate, priority, retry, proxy, proxies, verify,
+             cert, http_version, timeout, cache_mode, default_encoding,
+             content_callback, raise_for_status, discard_cookies) = \
+                _PREPARE_CALL_GET(values)
+        except KeyError:
+            # A few compatibility tests call this internal helper with a
+            # deliberately partial mapping. Keep their historical None defaults
+            # without making the complete request path pay for 28 get() calls.
+            get = values.get
+            (request_context, extra_fp, headers_arg, data, files, content,
+             json_body, params, auth, cookies, hooks, allow_redirects_value,
+             stream, limit, impersonate, priority, retry, proxy, proxies, verify,
+             cert, http_version, timeout, cache_mode, default_encoding,
+             content_callback, raise_for_status, discard_cookies) = \
+                (get(name) for name in _PREPARE_CALL_FIELDS)
+
         header_order, form_boundary = self.header_order, self.form_boundary
-        if values.get("extra_fp") is not None:
-            header_order, form_boundary = validate_extra_fp(values["extra_fp"])
+        if extra_fp is not None:
+            header_order, form_boundary = validate_extra_fp(extra_fp)
 
-        headers = values.get("headers")
-        headers = Headers(headers) if headers is not None else None
-
-        data = values.get("data")
-        files = values.get("files")
-        if values.get("content") is not None:
-            conflicts = [name for name in ("data", "json", "files")
-                         if values.get(name) is not None]
+        headers = Headers(headers_arg) if headers_arg is not None else None
+        if content is not None:
+            conflicts = [name for name, value in (
+                ("data", data), ("json", json_body), ("files", files))
+                         if value is not None]
             if conflicts:
                 raise ValueError(
                     "content= cannot be combined with %s=" %
                     ", ".join(conflicts))
-            data = values["content"]
+            data = content
         elif files and form_boundary:
             body, content_type = _multipart.encode_multipart(data, files,
                                                              boundary=form_boundary)
@@ -5466,88 +5556,68 @@ class BaseSession(object):
 
         request = Request(
             method=method, url=url, headers=headers, files=files, data=data,
-            json=values.get("json"), params=values.get("params"),
-            auth=values.get("auth"), cookies=values.get("cookies"),
-            hooks=values.get("hooks"),
+            json=json_body, params=params, auth=auth, cookies=cookies,
+            hooks=hooks,
         )
         request.header_order = header_order
         request.request_context = request_context
-        _reject_core_owned_removals(request.headers)
-        self._check_header_policy(request.headers)
-        allow_redirects = self.allow_redirects \
-            if values.get("allow_redirects") is None \
-            else bool(values.get("allow_redirects"))
-        stream = values.get("stream")
-        limit = values.get("max_response_bytes")
+        if request.headers is not None:
+            _reject_core_owned_removals(request.headers)
+            self._check_header_policy(request.headers)
         # Resolve the per-call profile here, once, for the priority default.
         # The engine accepts spellings like ``chrome-158`` and ``CHROME_158``;
         # passing the raw string to default_priority() made the second spelling
         # miss the 124+ boundary, so the same profile sent a different H2
         # priority depending on how the caller wrote its name.
-        per_call_supplied = values.get("impersonate") is not None
-        priority_profile = (normalize_impersonate(values["impersonate"])
+        per_call_supplied = impersonate is not None
+        normalized_impersonate = (normalize_impersonate(impersonate)
+                                  if per_call_supplied else None)
+        priority_profile = (normalized_impersonate
                             if per_call_supplied else self.impersonate)
         options = {
-            "impersonate": values.get("impersonate"),
-            "proxy": values.get("proxy"),
-            "proxies": values.get("proxies"),
-            "verify": values.get("verify"),
+            "impersonate": impersonate,
+            "proxy": proxy,
+            "proxies": proxies,
+            "verify": verify,
             # A per-call cert= used to be accepted by request() and then
             # dropped here: _effective_client_cert() reads options["cert"], so
             # only the constructor form and a direct send() could authenticate
-            # an mTLS connection.  Keep the value on the options path.
-            "cert": values.get("cert"),
-            "http_version": values.get("http_version"),
-            "timeout": self.timeout if values.get("timeout") is None else values["timeout"],
-            "stream": self.stream if stream is None else stream,
-            "max_response_bytes": self.max_response_bytes if limit is None
-            else _validate_max_response_bytes(limit),
-            "cache_mode": values.get("cache_mode"),
-            # A caller-supplied priority always wins.  When it does not, a
+            # an mTLS connection. Keep the value on the options path.
+            "cert": cert,
+            "http_version": http_version,
+            "timeout": timeout,
+            "stream": stream,
+            "max_response_bytes": limit,
+            "cache_mode": cache_mode,
+            # A caller-supplied priority always wins. When it does not, a
             # Chrome 124+ profile defaults to "highest", because that is what
-            # the browser itself sends: Blink starts a navigation at
-            # ResourceLoadPriority::kVeryHigh (document_loader.cc:2142), which
-            # ConvertToNetPriority maps to net::HIGHEST
-            # (web_url_request.cc:61-62), and net turns HIGHEST into urgency 0,
-            # i.e. "priority: u=0, i".  The Core's own default is LOWEST, which
-            # serialises as "priority: i" -- urgency omitted means "3", a
-            # subresource hint on a header set that claims to be a browser
-            # navigation.  Profiles before 124 send no priority header at all,
-            # so their default is left untouched: there is no measured defect
-            # to fix there and changing it would move their H2 fingerprint.
-            "priority": values.get("priority")
-            if values.get("priority") is not None
+            # the browser itself sends. Profiles before 124 send no priority
+            # header, so their default is left untouched.
+            "priority": priority if priority is not None
             else default_priority(priority_profile),
-            "allow_redirects": bool(allow_redirects),
-            "retry": RetryStrategy.coerce(values["retry"])
-            if values.get("retry") is not None else None,
-            "default_encoding": values.get("default_encoding"),
-            "content_callback": values.get("content_callback"),
-            "raise_for_status": values.get("raise_for_status"),
-            "discard_cookies": values.get("discard_cookies"),
+            "allow_redirects": allow_redirects_value,
+            "retry": RetryStrategy.coerce(retry)
+            if retry is not None else None,
+            "default_encoding": default_encoding,
+            "content_callback": content_callback,
+            "raise_for_status": raise_for_status,
+            "discard_cookies": discard_cookies,
         }
         # A per-call ``impersonate=`` names the profile THIS request runs under,
         # and the captured header set is part of the profile, so it has to reach
         # ``_browser_headers`` -- which reads the profile off the Request, not
         # off the options. Until now the value lived only in ``options``: it
         # reached the engine, so TLS/ALPN followed the per-call profile, while
-        # the headers did not. Measured on the wire: a plain session with
-        # ``impersonate="chrome_158"`` sent Chrome 158 TLS with four bare
-        # headers, and ``Session(impersonate="chrome_155")`` given a per-call
-        # chrome_158 sent chrome_155's headers on a chrome_158 engine. Stamped
-        # here, the one place both sessions pass through, so the two cannot
-        # disagree. Normalised for the same reason __init__ normalises: the
-        # header tables and the engine key are both keyed by chrome_<major>.
-        per_call = options.get("impersonate")
-        if per_call is not None:
-            # Remember that the caller named a profile explicitly.  A blank
+        # the headers did not. Stamped here, the one place both sessions pass
+        # through, so the two cannot disagree.
+        if impersonate is not None:
+            # Remember that the caller named a profile explicitly. A blank
             # value normalises to None, which is the "bare transport" request;
             # without this marker ``_browser_headers`` would read that None as
-            # "not supplied" and fall back to the session's profile, sending
-            # the session's captured headers on an engine that is now bare.
+            # "not supplied" and fall back to the session's profile.
             request._profile_explicit = True
-            request.impersonate = normalize_impersonate(per_call)
-        return request, options
+            request.impersonate = normalized_impersonate
+        return request, self._apply_session_defaults(options)
 
     def _open_websocket(self, url, origin, headers, timeout, proxy, proxies,
                         impersonate, protocols, verify,
@@ -5585,6 +5655,25 @@ class BaseSession(object):
                                      list(protocols or ()),
                                      max_send_queue_bytes=max_send_queue_bytes,
                                      close_timeout=close_timeout)
+    def _apply_session_defaults(self, resolved):
+        """Fills session defaults into an options mapping in place."""
+        limit = resolved.get("max_response_bytes")
+        if limit is None:
+            resolved["max_response_bytes"] = self.max_response_bytes
+        else:
+            resolved["max_response_bytes"] = _validate_max_response_bytes(limit)
+        if resolved.get("timeout") is None:
+            resolved["timeout"] = self.timeout
+        if resolved.get("stream") is None:
+            resolved["stream"] = self.stream
+        if resolved.get("discard_cookies") is None:
+            resolved["discard_cookies"] = self.discard_cookies
+        if resolved.get("retry") is None:
+            resolved["retry"] = self.retry
+        if resolved.get("allow_redirects") is None:
+            resolved["allow_redirects"] = self.allow_redirects
+        return resolved
+
     def _with_session_defaults(self, options):
         """Fills in the session-level defaults a direct ``send()`` bypasses.
 
@@ -5603,26 +5692,7 @@ class BaseSession(object):
         body, while the synchronous twin raised ``Timeout`` and
         ``ResponseTooLarge`` for the same input. One definition, two callers.
         """
-        resolved = dict(options)
-        limit = resolved.get("max_response_bytes")
-        if limit is None:
-            resolved["max_response_bytes"] = self.max_response_bytes
-        else:
-            resolved["max_response_bytes"] = _validate_max_response_bytes(limit)
-        if resolved.get("timeout") is None:
-            resolved["timeout"] = self.timeout
-        if resolved.get("stream") is None:
-            resolved["stream"] = self.stream
-        if resolved.get("discard_cookies") is None:
-            resolved["discard_cookies"] = self.discard_cookies
-        if resolved.get("retry") is None:
-            resolved["retry"] = self.retry
-        if resolved.get("allow_redirects") is None:
-            # A caller who builds the options by hand uses the requests
-            # spelling ``allow_redirects=``; it used to be dropped on the floor
-            # here, so the resolved policy always came out of the session.
-            resolved["allow_redirects"] = self.allow_redirects
-        return resolved
+        return self._apply_session_defaults(dict(options))
 
     @staticmethod
     def _validate_send_options(options):
@@ -5726,7 +5796,14 @@ class Session(BaseSession):
         signature headers; use it only to resolve an ambiguity.
         """
         request, options = self._prepare_call(locals())
-        return self.send(self.prepare_request(request), **options)
+        prepared = self.prepare_request(request)
+        # _prepare_call already resolved every Session default.  Mark this
+        # private handoff so send() does not copy and resolve the same mapping
+        # a second time; a direct send(PreparedRequest) still takes the normal
+        # default-merging path.  The marker is consumed by send() so reusing a
+        # prepared object later cannot skip caller-supplied defaults.
+        prepared._session_defaults_resolved = True
+        return self.send(prepared, **options)
 
     def send(self, request, **options):
         """Sends a ``PreparedRequest``, as ``requests.Session.send`` does."""
@@ -5734,7 +5811,14 @@ class Session(BaseSession):
         self._ensure_open()
         if not isinstance(request, PreparedRequest):
             raise ValueError("You can only send PreparedRequests")
-        options = self._with_session_defaults(options)
+        if getattr(request, "_session_defaults_resolved", False):
+            # request() already passed through _prepare_call, which fills every
+            # send option from the session. Consume the one-shot marker before
+            # doing any work so a later direct send() on the same PreparedRequest
+            # cannot inherit the shortcut.
+            request._session_defaults_resolved = False
+        else:
+            options = self._with_session_defaults(options)
         adapter = self.get_adapter(request.url)
         if not self._uses_core_adapter(adapter):
             # A custom adapter is another transport, but it is still reached
@@ -6270,7 +6354,11 @@ class AsyncSession(BaseSession):
                       content_callback=None, raise_for_status=None,
                       request_context=None):
         request, options = self._prepare_call(locals())
-        return await self.send(self.prepare_request(request), **options)
+        prepared = self.prepare_request(request)
+        # See Session.request: the marker avoids a second defaults merge in the
+        # common request() -> send() path and is consumed by send().
+        prepared._session_defaults_resolved = True
+        return await self.send(prepared, **options)
 
     async def send(self, request, **options):
         """Sends a ``PreparedRequest``, as ``requests.Session.send`` does.
@@ -6285,7 +6373,12 @@ class AsyncSession(BaseSession):
         self._ensure_open()
         if not isinstance(request, PreparedRequest):
             raise ValueError("You can only send PreparedRequests")
-        options = self._with_session_defaults(options)
+        if getattr(request, "_session_defaults_resolved", False):
+            # request() already resolved these values; consume the one-shot
+            # marker so a later direct send() cannot bypass session defaults.
+            request._session_defaults_resolved = False
+        else:
+            options = self._with_session_defaults(options)
         adapter = self.get_adapter(request.url)
         if not self._uses_core_adapter(adapter):
             response = self._send_through_adapter(request, options)

@@ -100,7 +100,7 @@ requests/curl_cffi 的 API 形状（`session.cookies` 是可变的 jar、`stream
 
 ## 2. ABI 规则
 
-- `core/abi/minicronet.h` 是**唯一** ABI 来源。当前 ABI v18，**35** 个导出符号
+- `core/abi/minicronet.h` 是**唯一** ABI 来源。当前 ABI v19，**35** 个导出符号
   （v11 只追加了 `mn_engine_config_t.max_sockets_per_group`，没有增删符号；
   v12 追加了 `mn_request_negotiated_protocol` 与 `mn_request_ech_status` 两个 getter，28 → 29；
   v13 追加了 `mn_engine_capabilities` 与 `mn_capability_t`，29 → 30；
@@ -126,6 +126,10 @@ requests/curl_cffi 的 API 形状（`session.cookies` 是可变的 jar、`stream
   绑定层按枚举猜过一次，两个扩展猜出了相反答案。
   32 位下该结构体为 88 字节（由 x86_64 布局去掉 4 个指针宽度推得），**没有**用 i686
   工具链实测过，改动它之前先实测。
+  v19 不增删导出符号；在 `mn_request_config_t` 末尾追加 `request_context`、
+  `suppressed_headers` 与 `suppressed_header_count`，把请求上下文推断和默认头抑制意图
+  交给 Core 统一处理。结构布局由 `audit-abi-layout.py` 对 `minicronet.h` 与 Rust FFI
+  逐字段核对。
 - 结构体变更必须同时更新：头文件、`crates/minicronet-sys/src/lib.rs` 的 `#[repr(C)]`
   声明与布局测试、`core/exports/minicronet.{def,exports,lds}`。
 - 每个 config 结构体以 `size` + `version` 开头，两者都要校验。

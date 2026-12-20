@@ -140,7 +140,8 @@ private:
          mn_protocol_mode_t protocol_mode,
          mn_tls_verify_mode_t tls_verify_mode,
          std::string custom_ca_pem,
-         ProfileContext profile, EngineOptions options);
+         ProfileContext profile, EngineOptions options,
+         scoped_refptr<base::SingleThreadTaskRunner> task_runner);
   ~Engine();
 
   bool Start();
@@ -175,6 +176,10 @@ private:
   const std::string custom_ca_pem_;
   const ProfileContext profile_;
   const EngineOptions options_;
+  // The Runtime selects this sequence once when the Engine is created. All
+  // URLRequestContext work must stay on that sequence when optional Core
+  // network shards are enabled.
+  scoped_refptr<base::SingleThreadTaskRunner> task_runner_;
   //: Value of the Core's fork generation when this engine was created.  An
   //: engine whose generation no longer matches was created before a fork(), so
   //: its network thread is gone and must not be waited on; see engine.cc.

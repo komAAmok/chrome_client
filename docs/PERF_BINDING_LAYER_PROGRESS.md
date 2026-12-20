@@ -377,3 +377,131 @@ On this checkout, 20,000 repeated `wire_headers()` calls over the same 16-field
 block took 9.68 ms at the median on the preordered path versus 31.23 ms with the
 old ranking path, a 69% local reduction for that binding-layer operation. The
 full Python suite passed 904 tests with one skip.
+
+## 17. Request preparation and certificate fast paths, 2026-12-20
+
+The shared `_prepare_call` prefix now extracts the complete `locals()` snapshot
+with one C-level `itemgetter` call and reuses those values for body conflict
+checks, option assembly, and the per-call profile marker. A partial mapping
+still falls back to the old `None` defaults for compatibility tests. The normal
+sync and async signatures remain the same. In the 600-request `pyhot` sample,
+aggregate `dict.get` calls fell from 37,803 to 21,003 and `_prepare_call` left
+the top self-time rows; this is a
+binding-prefix measurement and is not an end-to-end throughput claim.
+
+The request execution path also avoids URL parsing when the session has no
+client certificate configured, which is the default. When a certificate is
+configured, the host and port are parsed once and the per-host lookup reuses
+that result instead of calling the URL helper a second time. A ten-request
+instrumented run went from two client-side URL split calls per request to one
+(the remaining call is `build_url`).
+
+A bodyless GET or HEAD with no caller framing headers now exits the framing
+helper immediately. Requests carrying a body or an explicit framing field keep
+the existing removal, strict-policy, and `Content-Length: 0` behavior.
+
+Validation on this checkout: 907 Python tests passed; layer ownership, Python
+typing, compatibility-surface, session-parity, and Python stub audits passed.
+The async initial `sleep(0)` experiment was removed after paired three-run
+benchmarks showed no stable throughput gain, so the common request path pays no
+new scheduler operation.
+
+## 18. Internal handoff, policy proof and adapter lookup, 2026-12-20
+
+The normal `request() -> send()` path now carries a one-shot marker on the
+prepared request. `send()` consumes it instead of copying the options mapping and
+resolving the same session defaults a second time. A direct
+`send(PreparedRequest)` still takes the compatibility path and fills defaults.
+
+Header policy results now carry a clean proof on the private `Headers` snapshot.
+Cache hits restore that proof, while every header mutation clears it, so the
+common `compat` request does not rescan the full field block for Core
+dispositions. Empty request and session parameter mappings also return directly
+from `merge_setting` without creating temporary key/value lists.
+
+Adapter selection keeps the longest-prefix order and lower-cased prefixes once
+per `mount()`. `get_adapter()` now performs the cached prefix walk; direct public
+dictionary additions or removals rebuild the order before matching. A local
+one-million-call microbenchmark moved adapter lookup from 0.612 us to 0.544 us
+per call (11% lower).
+
+The 32-concurrent loopback profile remains dominated by the fixture socket,
+Chromium transfer and asyncio wakeups. Runs on this checkout varied from 133 to
+154 requests/s, so no end-to-end throughput increase is claimed from these
+binding changes. The useful signal is the removed per-request Python work: the
+async 600-request profile stayed around 373k calls, with header-policy scanning
+absent from the hot rows.
+
+Validation for this round: adapter compatibility tests, proxy and hot-path
+targeted tests, Python compilation and `git diff --check` passed.
+
+## 19. Optional Core shards and 64/128 socket A/B, 2026-12-20
+
+The Core runtime now accepts the process setting `MINICRONET_CORE_SHARDS`. The
+default is `1`, and values outside `1..16` fall back to `1`. Runtime startup
+creates that many Chromium IO threads. Each Engine is assigned to one runner in
+round-robin order and keeps using that runner for context setup, requests,
+cookies, cancellation and teardown. The ABI and Python constructor surface do
+not change; this is an opt-in Core scheduling control.
+
+`tools/bench-core-baseline.py` now exposes `--core-shards`,
+`--max-sockets-per-group` and `--engines`. The latter creates multiple Engine
+instances so the shard setting is exercised by independent Core sequences. The
+benchmark records all three settings in its JSON output.
+
+The local loopback A/B used 512 distinct-URL requests, sync concurrency 64,
+async concurrency 128, four Engines and two runs per cell. Median throughput
+was:
+
+| Core shards | socket cap | sync req/s | async req/s |
+| ---: | ---: | ---: | ---: |
+| 1 | 64 | 1,230 | 1,103 |
+| 1 | 128 | 1,243 | 1,089 |
+| 2 | 64 | 1,875 | 1,816 |
+| 2 | 128 | 1,914 | 1,714 |
+| 4 | 64 | 2,265 | 1,858 |
+| 4 | 128 | 2,374 | 2,036 |
+
+In this fixture, the scheduling bottleneck is pronounced when several Engines
+are active. Each cell has only two runs, so these measurements are directional
+and should be repeated on the target workload before treating the size of the
+gain as stable. The 64/128 cap difference is workload dependent and smaller
+than the shard effect here; `128` is not a universal win. One Linux process
+with four Engines and `MINICRONET_CORE_SHARDS=4` was also inspected with
+`ps -T` and showed `MiniCronetNet`, `MiniCronetNet-1`, `MiniCronetNet-2` and
+`MiniCronetNet-3`.
+
+All nine Core targets were rebuilt from the synchronized source tree and
+installed with ABI v19 manifests.
+
+## 20. Coalescing repeated tokens before the Python poll, 2026-12-20
+
+The engine batch already reduced network-thread-to-loop submissions. A fresh
+five-run loopback check exposed another cost at the Rust/Python bridge: the
+same request could be included in successive Core batches before its first
+loop callback reached poll_events(). Each copy called the same Python notify
+and made another native poll even though the request's single-flight flag was
+already available.
+
+Each BatchRegistry entry now shares the request's existing
+notify_scheduled flag. The first token schedules that request's notify;
+later tokens leave it to the same pending poll. poll_events() already clears
+the flag before draining, so a Core event that arrives during or after the
+drain can schedule the next poll. Failed loop submissions clear the claimed
+flags so requests can retry. The legacy Python 3.6 bridge remains on its direct
+per-request path. No ABI or Core source changed.
+
+The warmed loopback workload used 512 unique 1 KiB responses at concurrency
+128, one Engine and five runs per arm. All 1,536 response/body/terminal events
+were still observed. With the existing batch enabled, median poll_events()
+calls fell from 904 to 689 per run (24% fewer), and median
+call_soon_threadsafe calls fell from 234 to 195 (17% fewer). Throughput was
+1,395 versus 1,418 requests/s; the run ranges overlapped, so this is not a
+stable end-to-end throughput claim.
+
+An additional 256-request probe held the event loop for 50 ms after submission
+to expose tokens arriving before the consumer could poll. Across five runs,
+median poll calls fell from 607 to 470 and median thread-safe submissions from
+120 to 84. Throughput moved from 1,332 to 1,358 requests/s, again within local
+run variability. The evidence supports lower bridge work under callback
+bursts, while the 512-request check does not establish a throughput gain.

@@ -4,6 +4,11 @@
 “已存在的文件”与“已验证的能力”之间的区别；没有通过对应命令或真实目标机
 测试的项目不能标记为完成。
 
+**当前状态快照（2026-12-20）**：主线 ABI 为 v19，包含 35 个导出符号；九个平台 Core
+产物按当前源码构建并通过 ABI、payload、源码指纹和尺寸门禁。版本号从根
+`Cargo.toml` 读取，本文不重复当前发布号。下文中按旧版本命名的章节保留当时的实测记录；
+当前待办以“当前可执行顺序”和本快照为准。
+
 ## 约束
 
 - `libminicronet` 是唯一的 TLS、HTTP/1.1、HTTP/2、HTTP/3/QUIC、
@@ -14,13 +19,15 @@
   target 不进入发布物。
 - 随机值、会话 ID、GREASE、ClientHello/QUIC padding、WebSocket key 等必须
   继续由 Chromium/BoringSSL/QUICHE 的 CSPRNG 生成，发布配置不得注入固定种子。
-- 版本 profile 只覆盖已审计的 Chrome 99--155 差异；无法证明的行为必须
+- 版本 profile 覆盖已登记的 Chrome 86--159（74 个 profile）；无法证明的行为必须
   `fail-closed`，不能用当前 Chromium 行为冒充历史版本。
 
 ## 阶段 0：Core 重建链（已完成）
 
-**结论**：九个平台已全部重建成功，产物带 `minicronet/0.2.11` 版本串。
-这一节原本断言「产物不可从零重建」，那个结论是错的，错在哪儿写在下面。
+**当前结论**：九个平台都能从仓库源码和锁定的 Chromium checkout 重建。各产物的版本串由
+根 `Cargo.toml` 生成；`audit-core-binaries.sh`、`audit-core-source-fingerprint.py`、
+`audit-core-payloads.py` 与 `record-core-build-args.py --check` 核对版本、源码、payload
+和配置快照。早期关于“产物不可从零重建”的判断是错的，历史误判与修正过程保留在下文。
 
 ### 更正：gn gen 一直可以跑通，缺的是 pkg-config
 
@@ -84,7 +91,8 @@ done
 # Windows 三个：脚本自带 gn gen、编译与审计
 for t in x86 x86_64 arm64; do tools/build-core-windows-$t.sh; done
 
-python3 tools/install-core-binaries.py --abi-version 8 --chromium-src $CHROMIUM_SRC
+python3 tools/install-core-binaries.py \
+  --abi-version "$(cat core/abi/ABI_VERSION)" --chromium-src $CHROMIUM_SRC
 tools/audit-core-binaries.sh
 python3 tools/audit-core-payloads.py
 python3 tools/record-core-build-args.py --check
@@ -593,16 +601,12 @@ printing its samples`，`stdout_tail` 保留采样。
 
 ## 当前可执行顺序
 
-```text
-0. 锁定构建配置快照 + 声明「不可从零重建」（阶段 0；A/A2 已否决）
-1. target/linker wrapper + sysroot/SDK 检查
-2. 九个 target 的 Rust build 与产物审计
-3. ABI/Core manifest 重新核对
-4. Rust 生命周期与网络回归
-5. profile/隔离回归
-6. Python/Go/Node 薄绑定
-7. CI 和发布包验收
-```
+1. 为 `chrome_159` 补齐该版本最新官方 tag 与 DEPS revision 的第 1 级源码证据；目前记录为不可得。
+2. 获取 macOS 有头抓包，补齐 `platform="macos"` 的平台身份表。
+3. 在可用目标机补跑 macOS、Windows 与 ARM 目标的真实请求验收；交叉编译结果只证明产物可构建。
+4. 为稳定端点补齐 74 个 profile 的 H3 活体验证；当前 H3 协议差异由抓包与静态门禁覆盖。
+5. 复核 `bindings/python36` 的默认 platform 与 Python facade 默认值是否要统一，并保持 ABI 零值契约明确。
+6. 每次发布后归档 tag 触发的 wheel workflow 结果；PyPI 上传仍由显式启用的 workflow 输入控制。
 
 性能相关的两项 ABI 改动不在上面这条链里，它们各自是一次独立的 ABI 版本推进：
 「合并首包等待」可先做（只增不改、风险集中在一处），「批量唤醒投递」要等它的观测

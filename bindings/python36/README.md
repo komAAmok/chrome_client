@@ -306,6 +306,12 @@ Engine 存在后进程已是多线程，`fork()` 可能在子进程执行任何 
 Chromium 对同一 host 默认最多 6 条 HTTP/1.1 连接，这是浏览器语义的一部分：需要更高
 单 host 并发时用 HTTP/2 或 HTTP/3 端点。
 
+需要多个独立 Engine 并行时，可在创建首个 Engine 前设置进程级
+`MINICRONET_CORE_SHARDS=2`（范围 1–16，默认 1）。Core 会启动对应数量的 Chromium IO
+runner，并把每个 Engine 轮询绑定到一个 runner。它用于分散多个 Engine 的调度竞争；单个
+Engine 仍固定在一个 runner 上，这个选项也不会取消 Chromium 的连接池上限。
+`max_sockets_per_group` 是独立设置，调高它不保证吞吐一定提高。
+
 ### WebSocket / WSS
 
 ```python

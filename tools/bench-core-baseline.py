@@ -19,17 +19,24 @@ throughput scales with the number of distinct URLs (492 req/s with one, 1,604
 with eight) and then plateaus. Keep the `n=` disambiguator, or the concurrency
 numbers stop describing concurrency. `--single-url-concurrency` reproduces the
 contention deliberately.
+
+`--max-sockets-per-group` selects the Core per-origin socket ceiling (0 keeps
+Chromium's default). `--core-shards` sets `MINICRONET_CORE_SHARDS` before the
+first Engine is created; each Engine is then assigned to one Core IO shard.
+Use `--engines` to create multiple Engine instances so a shard comparison has
+work on more than one sequence.
 """
 
 import argparse
 import asyncio
 import json
 import multiprocessing
+import os
 import statistics
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -122,9 +129,10 @@ def percentile(values, fraction):
     return ordered[index]
 
 
-def sync_sequential(url, count):
+def sync_sequential(url, count, max_sockets_per_group):
     latencies = []
-    with chrome_client.Client() as client:
+    with chrome_client.Client(
+            max_sockets_per_group=max_sockets_per_group) as client:
         client.get(url)  # warm the connection pool and TLS/HTTP state
         start = time.perf_counter()
         for _ in range(count):
@@ -143,9 +151,10 @@ def sync_sequential(url, count):
 
 
 def concurrent_requests(url, count, concurrency, share_cache_key=False, *,
-                        asynchronous):
+                        asynchronous, max_sockets_per_group, engines):
     latencies = [0.0] * count
     workers = min(concurrency, count)
+    engine_count = min(engines, workers)
 
     def target(index):
         return url if share_cache_key else "%s&n=%d" % (url, index)
@@ -157,10 +166,19 @@ def concurrent_requests(url, count, concurrency, share_cache_key=False, *,
         latencies[index] = (time.perf_counter() - started) * 1000
 
     async def run_async():
-        async with chrome_client.AsyncSession(trust_env=False) as client:
-            await client.get(url)
+        clients = []
+        try:
+            for _ in range(engine_count):
+                client = chrome_client.AsyncSession(
+                    trust_env=False,
+                    max_sockets_per_group=max_sockets_per_group)
+                await client.__aenter__()
+                clients.append(client)
+            for client in clients:
+                await client.get(url)
 
             async def worker(worker_index):
+                client = clients[worker_index % engine_count]
                 for index in range(worker_index, count, workers):
                     started = time.perf_counter()
                     record(index, started, await client.get(target(index)))
@@ -168,13 +186,22 @@ def concurrent_requests(url, count, concurrency, share_cache_key=False, *,
             started, cpu = time.perf_counter(), time.process_time()
             await asyncio.gather(*(worker(i) for i in range(workers)))
             return time.perf_counter() - started, time.process_time() - cpu
+        finally:
+            for client in reversed(clients):
+                await client.__aexit__(None, None, None)
 
     def run_sync():
-        with chrome_client.Session(trust_env=False) as client, \
+        with ExitStack() as stack, \
                 ThreadPoolExecutor(max_workers=workers) as pool:
-            client.get(url)
+            clients = [stack.enter_context(chrome_client.Session(
+                trust_env=False,
+                max_sockets_per_group=max_sockets_per_group))
+                       for _ in range(engine_count)]
+            for client in clients:
+                client.get(url)
 
             def worker(worker_index):
+                client = clients[worker_index % engine_count]
                 for index in range(worker_index, count, workers):
                     started = time.perf_counter()
                     record(index, started, client.get(target(index)))
@@ -187,6 +214,7 @@ def concurrent_requests(url, count, concurrency, share_cache_key=False, *,
     return {
         "requests": count,
         "concurrency": workers,
+        "engines": engine_count,
         "distinct_cache_keys": 1 if share_cache_key else count,
         "seconds": round(elapsed, 3),
         "requests_per_second": round(count / elapsed, 1),
@@ -196,8 +224,9 @@ def concurrent_requests(url, count, concurrency, share_cache_key=False, *,
     }
 
 
-def stream_throughput(url, chunk_size):
-    with chrome_client.Client() as client:
+def stream_throughput(url, chunk_size, max_sockets_per_group):
+    with chrome_client.Client(
+            max_sockets_per_group=max_sockets_per_group) as client:
         start = time.perf_counter()
         response = client.get(url, stream=True)
         total = 0
@@ -215,7 +244,7 @@ def stream_throughput(url, chunk_size):
     }
 
 
-def stalled_consumer_isolation(base_url, probes, timeout):
+def stalled_consumer_isolation(base_url, probes, timeout, max_sockets_per_group):
     """Stalls one streaming consumer and times unrelated requests.
 
     Reading a single chunk and then stopping leaves the Rust body queue above its
@@ -227,8 +256,10 @@ def stalled_consumer_isolation(base_url, probes, timeout):
     stream = base_url + "/stream?chunks=1024&size=65536"
     result = {"probes": probes, "timeout_seconds": timeout}
 
-    with chrome_client.Client() as stalled_client, \
-            chrome_client.Client() as other_client:
+    with chrome_client.Client(
+            max_sockets_per_group=max_sockets_per_group) as stalled_client, \
+            chrome_client.Client(
+                max_sockets_per_group=max_sockets_per_group) as other_client:
         stalled = stalled_client.get(stream, stream=True)
         chunks = stalled.iter_content(65536)
         next(iter(chunks))  # take one chunk, then stop draining
@@ -268,6 +299,12 @@ def main():
     parser.add_argument("--stream-chunks", type=int, default=1024)
     parser.add_argument("--probes", type=int, default=20)
     parser.add_argument("--probe-timeout", type=float, default=5.0)
+    parser.add_argument("--max-sockets-per-group", type=int, default=0,
+                        help="per-origin Core socket cap; 0 keeps Chromium's default")
+    parser.add_argument("--core-shards", type=int, default=1,
+                        help="number of Core network shards (1..16)")
+    parser.add_argument("--engines", type=int, default=1,
+                        help="number of Engine instances used by concurrency cases")
     parser.add_argument("--skip-isolation", action="store_true")
     parser.add_argument("--single-url-concurrency", action="store_true",
                         help="point every concurrent request at one URL to "
@@ -275,6 +312,16 @@ def main():
     args = parser.parse_args()
     if min(args.requests, *args.sync_levels, *args.async_levels) <= 0:
         parser.error("request counts and concurrency levels must be positive")
+    if not 0 <= args.max_sockets_per_group <= 256:
+        parser.error("--max-sockets-per-group must be 0 or in the range 1..256")
+    if not 1 <= args.core_shards <= 16:
+        parser.error("--core-shards must be in the range 1..16")
+    if args.engines < 1:
+        parser.error("--engines must be positive")
+    # The Core reads this once, when its process-wide Runtime is first built.
+    # chrome_client import is side-effect free with respect to Engine creation,
+    # so setting it here keeps the benchmark self-contained and reproducible.
+    os.environ["MINICRONET_CORE_SHARDS"] = str(args.core_shards)
 
     report = {
         "native_module": chrome_client._python_impl._native.__name__,
@@ -284,23 +331,29 @@ def main():
         "core_version": chrome_client.core_version(),
         "abi_version": chrome_client.abi_version(),
         "fixture_process": True,
+        "core_shards": args.core_shards,
+        "max_sockets_per_group": args.max_sockets_per_group,
+        "engines": args.engines,
     }
     with fixture() as base_url:
         report["server"] = base_url
         small = base_url + "/small?size=1024"
         report["sync_sequential_1kib"] = sync_sequential(
-            small, args.requests)
+            small, args.requests, args.max_sockets_per_group)
         for mode, levels in (("sync", args.sync_levels), ("async", args.async_levels)):
             for level in levels:
                 report["%s_concurrency_%d" % (mode, level)] = concurrent_requests(
                     small, args.requests, level, args.single_url_concurrency,
-                    asynchronous=mode == "async")
+                    asynchronous=mode == "async",
+                    max_sockets_per_group=args.max_sockets_per_group,
+                    engines=args.engines)
         report["stream_throughput_64mib"] = stream_throughput(
             base_url + "/stream?chunks=%d&size=65536" % args.stream_chunks,
-            64 * 1024)
+            64 * 1024, args.max_sockets_per_group)
         if not args.skip_isolation:
             report["stalled_consumer_isolation"] = stalled_consumer_isolation(
-                base_url, args.probes, args.probe_timeout)
+                base_url, args.probes, args.probe_timeout,
+                args.max_sockets_per_group)
 
     text = json.dumps(report, indent=2, sort_keys=True)
     print(text)

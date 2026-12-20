@@ -324,6 +324,13 @@ Chromium allows six HTTP/1.1 connections per host group by default, which is bro
 semantics rather than a binding limit: use HTTP/2 or HTTP/3 endpoints when you need more
 concurrency to a single host.
 
+For several independent Engines, set the process-wide `MINICRONET_CORE_SHARDS=2` before
+creating the first Engine (range 1–16, default 1). Core starts that many Chromium IO
+runners and assigns each Engine to one in round-robin order. This spreads scheduling
+work across Engines; one Engine stays on one runner, and the setting does not remove
+Chromium's connection-pool limits. `max_sockets_per_group` is separate, and raising it
+does not guarantee higher throughput.
+
 ### WebSocket / WSS
 
 ```python

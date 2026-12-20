@@ -67,13 +67,24 @@ artifact in `$CHROMIUM_SRC/out/MiniCronet-<target>/`. Installing into the
 repository is a separate step:
 
 ```sh
-python3 tools/install-core-binaries.py --abi-version 8 --chromium-src <checkout>
+python3 tools/install-core-binaries.py \
+  --abi-version "$(cat core/abi/ABI_VERSION)" --chromium-src <checkout>
 tools/audit-core-binaries.sh
 ```
 
 A version bump requires a rebuild of every platform: `audit-core-binaries.sh`
 reads the `minicronet/<version>` marker out of each artifact's bytes and fails
 when it disagrees with the workspace version.
+
+## Runtime scheduler tuning
+
+Set `MINICRONET_CORE_SHARDS` before creating the first Engine to choose the number
+of Chromium IO runners (1–16, default 1). Engines are assigned to runners in
+round-robin order, and one Engine remains on one runner. This setting can reduce
+contention across independent Engines; it does not remove Chromium connection-pool
+limits. `max_sockets_per_group` is a separate control. Use
+`tools/bench-core-baseline.py --core-shards ... --max-sockets-per-group ...
+--engines ...` to compare workload-specific settings.
 
 ### Regenerating the build files: use `--root-target`, and install pkgconf first
 
