@@ -559,14 +559,14 @@ impl PyRequest {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_mut()
-            .and_then(ResponseStream::try_next);
+            .and_then(|stream| stream.try_next_with(|chunk| PyBytes::new(py, chunk).into()));
         if let Some(body) = body {
             return Ok(Some(match body {
                 Some(Ok(chunk)) => (
                     "body".into(),
                     0,
                     PyBytes::new(py, &[]).into(),
-                    PyBytes::new(py, &chunk).into(),
+                    chunk,
                     None,
                     Vec::new(),
                 ),
@@ -789,10 +789,7 @@ impl PyRequest {
                 ech_status,
                 mut body,
             } = response;
-            let mut bytes = Vec::new();
-            while let Some(chunk) = body.blocking_next() {
-                bytes.extend_from_slice(&chunk.map_err(error)?);
-            }
+            let bytes = body.blocking_read_to_end().map_err(error)?;
             Ok::<_, PyErr>((
                 PyResponse {
                     status_code,
@@ -842,14 +839,17 @@ impl PyRequest {
         })
     }
 
-    fn next_body(&self, py: Python) -> PyResult<Option<Vec<u8>>> {
-        py.allow_threads(|| {
+    fn next_body(&self, py: Python) -> PyResult<Option<Py<PyBytes>>> {
+        let body = py.allow_threads(|| {
             let mut stream = self.body_stream.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let stream = stream
                 .as_mut()
                 .ok_or_else(|| error("request body stream is not started"))?;
             stream.blocking_next().transpose().map_err(error)
-        })
+        })?;
+        // PyO3 0.15 converts Vec<u8> to list[int]; construct bytes directly so
+        // streaming does not allocate one Python list slot for every byte.
+        Ok(body.map(|bytes| PyBytes::new(py, &bytes).into()))
     }
 
     /// Reads the rest of the body as a Python ``bytes``.
@@ -866,11 +866,7 @@ impl PyRequest {
             let stream = stream
                 .as_mut()
                 .ok_or_else(|| error("request body stream is not started"))?;
-            let mut body = Vec::new();
-            while let Some(chunk) = stream.blocking_next() {
-                body.extend_from_slice(&chunk.map_err(error)?);
-            }
-            Ok::<Vec<u8>, PyErr>(body)
+            stream.blocking_read_to_end().map_err(error)
         })?;
         Ok(PyBytes::new(py, &body).into())
     }

@@ -505,3 +505,43 @@ median poll calls fell from 607 to 470 and median thread-safe submissions from
 120 to 84. Throughput moved from 1,332 to 1,358 requests/s, again within local
 run variability. The evidence supports lower bridge work under callback
 bursts, while the 512-request check does not establish a throughput gain.
+
+## 21. Body buffer handoff, 2026-12-21
+
+Synchronous full-body reads previously started with an empty Vec and copied
+every chunk into it, then PyO3 copied the completed vector into Python bytes.
+ResponseStream::blocking_read_to_end now adopts the first chunk's allocation
+and appends later chunks. Rust unit tests pin pointer and capacity identity for
+a single chunk and cover chunk order and terminal errors; the Python regression
+also checks a zero-byte response.
+
+The async event path had a second avoidable copy when
+take_body_buffers=True: BodyChunk::Taken was copied into a Vec, then the
+binding copied it again into Python bytes. try_next_with now converts the
+borrowed view directly into Python bytes after releasing the body-queue mutex.
+The borrow ends before the Core buffer is released, including when conversion
+unwinds. The normal owned-buffer path keeps the same runtime conversion.
+
+The cp36 next_body() path returned Vec<u8>, which PyO3 0.15 exposed as
+list[int]; the shared facade repaired that into bytes while paying one Python
+list slot per body byte. It now creates bytes at the extension boundary.
+audit-python36-artifact.py checks that native return type directly; running the
+check against the saved old extension failed with the expected list-versus-bytes
+message.
+
+tools/bench-body-handoff.py uses a separate-process loopback fixture, distinct
+URLs and exact body checks. Five-run 2 MiB response medians at concurrency 8
+measured the legacy sync streaming path at 117.1 MiB/s before and 161.6 MiB/s
+after, with client CPU falling from 32.65 to 17.61 ms/request. This comparison
+includes the removed per-byte Python list conversion. In a unified five-run
+comparison, modern small-response medians were 1,503 / 1,463 sync req/s and
+1,572 / 1,579 async req/s. For 2 MiB bodies, sync complete-read medians were
+167.2 / 165.5 MiB/s, async complete-read 170.4 / 166.1 MiB/s, async
+take-buffer 145.1 / 147.3 MiB/s, sync stream 165.5 / 165.4 MiB/s, and async
+take-buffer stream 149.7 / 146.6 MiB/s. Paired run ranges overlap for these
+modern cases, so no general modern throughput increase is claimed. The measured
+gains are one fewer full-body copy for sync reads, one fewer intermediate copy
+for async taken buffers, and removal of legacy per-byte list construction.
+
+Validation: Rust unit suite, four body-buffer regression tests, modern and cp36
+release builds, and the deliberate old-cp36 artifact failure check passed.

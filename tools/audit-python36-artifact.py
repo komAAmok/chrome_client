@@ -156,6 +156,8 @@ def check_drives_the_facade(module) -> None:
     * a redirect, whose hop tuple must have the arity the facade unpacks;
     * an async GET, whose event tuple must too, and whose body chunks must be
       ``bytes`` rather than the ``list[int]`` pyo3 0.15 builds from ``Vec<u8>``;
+    * native next_body and read_body, whose bytes can otherwise be silently
+      repaired by the facade, hiding a list[int] allocation per chunk;
     * the cookie store, which the facade reads and writes through the engine.
 
     Args:
@@ -228,6 +230,30 @@ def check_drives_the_facade(module) -> None:
             if "Set-Cookie" not in hop.history[0].headers:
                 fail("the redirect hop carried no headers; the fields the facade "
                      "reads from it are missing")
+
+        # Check native return types before the facade can normalize them with
+        # bytes(chunk). next_body used to create a list slot for every byte even
+        # though read_body and async events already returned Python bytes.
+        engine = facade_engine.EngineConfig().build()
+        request = engine.request("GET", base + "/native-stream", timeout=5.0)
+        request.start_stream()
+        chunks = []
+        while True:
+            chunk = request.next_body()
+            if chunk is None:
+                break
+            if not isinstance(chunk, bytes):
+                fail("native next_body returned %s instead of bytes; the facade's "
+                     "bytes(chunk) conversion must not hide per-byte list slots"
+                     % type(chunk).__name__)
+            chunks.append(chunk)
+        if b"".join(chunks) != b"python36":
+            fail("native next_body changed the response body")
+        request = engine.request("GET", base + "/native-read", timeout=5.0)
+        request.start_stream()
+        body = request.read_body()
+        if not isinstance(body, bytes) or body != b"python36":
+            fail("native read_body must return the complete body as bytes")
 
         # A request that names a profile is a different code path: the captured
         # header set is built first, and building it is the only caller of

@@ -26,6 +26,7 @@ use minicronet::{
 };
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::PyBytes;
 
 fn native_error(error: impl std::fmt::Display) -> PyErr {
     PyRuntimeError::new_err(error.to_string())
@@ -35,7 +36,7 @@ type PyEvent = (
     String,
     i32,
     Vec<u8>,
-    Vec<u8>,
+    Py<PyBytes>,
     Option<String>,
     Vec<(String, String)>,
 );
@@ -786,12 +787,7 @@ impl PyRequest {
                 .wait()
                 .map_err(native_error)?;
             let (head, mut stream) = response_parts(response);
-            // No capacity hint: `read_body` measured one on a 64 MiB body and
-            // geometric growth already won (336.9 vs 313.2 MiB/s).
-            let mut body = Vec::new();
-            while let Some(chunk) = stream.blocking_next() {
-                body.extend_from_slice(&chunk.map_err(native_error)?);
-            }
+            let body = stream.blocking_read_to_end().map_err(native_error)?;
             Ok((head, body))
         })
     }
@@ -850,26 +846,7 @@ impl PyRequest {
             let stream = stream
                 .as_mut()
                 .ok_or_else(|| native_error("request body stream is not started"))?;
-            // Vec::new() vs Vec::with_capacity(64 KiB) was measured on a 64 MiB
-            // body: 336.9 vs 313.2 MiB/s over six runs, so pre-sizing is not a
-            // win here and was reverted. A realloc histogram says why -- only 13
-            // of 1445 reallocations for that body were above 64 KiB, so growth
-            // was already geometric.
-            //
-            // The remaining copy is this function's return value: pyo3 turns the
-            // Vec into a Python bytes object, which copies. Removing it needs a
-            // read-into-a-caller-buffer ABI entry, not a better guess at an
-            // allocation size. See docs/ABI.md, the P1-2 section.
-            //
-            // (An earlier version of this comment blamed a clone in a
-            // PyResponse::content getter. That getter was removed in this
-            // revision: it always answered b"" because every PyResponse was
-            // built with an empty body, and no caller read it.)
-            let mut body = Vec::new();
-            while let Some(chunk) = stream.blocking_next() {
-                body.extend_from_slice(&chunk.map_err(native_error)?);
-            }
-            Ok(body)
+            stream.blocking_read_to_end().map_err(native_error)
         })
     }
 
@@ -903,11 +880,11 @@ impl PyRequest {
     /// Drains up to `limit` events in one call.  Batching keeps a large download
     /// from costing one event-loop round trip per Core chunk.
     #[pyo3(signature = (limit=64))]
-    fn poll_events(&self, limit: usize) -> PyResult<Vec<PyEvent>> {
+    fn poll_events(&self, py: Python<'_>, limit: usize) -> PyResult<Vec<PyEvent>> {
         self.notify_scheduled.store(false, Ordering::Release);
         let mut drained = Vec::new();
         while drained.len() < limit.max(1) {
-            match self.poll_one()? {
+            match self.poll_one(py)? {
                 Some(event) => {
                     let terminal = matches!(event.0.as_str(), "done" | "error");
                     drained.push(event);
@@ -982,7 +959,7 @@ impl PyRequest {
         }));
     }
 
-    fn poll_one(&self) -> PyResult<Option<PyEvent>> {
+    fn poll_one(&self, py: Python<'_>) -> PyResult<Option<PyEvent>> {
         // Redirects are reported before the response in every mode, and in
         // manual mode the response never arrives until `follow_redirect`, so the
         // hop has to reach the caller as an event of its own.
@@ -996,7 +973,7 @@ impl PyRequest {
                 "redirect".into(),
                 hop.status_code,
                 hop.headers,
-                hop.new_url.into_bytes(),
+                PyBytes::new(py, hop.new_url.as_bytes()).unbind(),
                 Some(hop.new_method),
                 fields,
             )));
@@ -1043,7 +1020,7 @@ impl PyRequest {
                         "response".into(),
                         response.status_code,
                         response.headers,
-                        Vec::new(),
+                        PyBytes::new(py, &[]).unbind(),
                         Some(response.reason_phrase),
                         fields,
                     )
@@ -1057,7 +1034,7 @@ impl PyRequest {
                         "error".into(),
                         0,
                         Vec::new(),
-                        Vec::new(),
+                        PyBytes::new(py, &[]).unbind(),
                         Some(error.to_string()),
                         Vec::new(),
                     )
@@ -1070,7 +1047,9 @@ impl PyRequest {
                 .body_stream
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            stream.as_mut().and_then(ResponseStream::try_next)
+            stream
+                .as_mut()
+                .and_then(|stream| stream.try_next_with(|chunk| PyBytes::new(py, chunk).unbind()))
         };
         if let Some(body_event) = body_event {
             return Ok(Some(match body_event {
@@ -1084,7 +1063,7 @@ impl PyRequest {
                         "error".into(),
                         0,
                         Vec::new(),
-                        Vec::new(),
+                        PyBytes::new(py, &[]).unbind(),
                         Some(error.to_string()),
                         Vec::new(),
                     )
@@ -1094,7 +1073,14 @@ impl PyRequest {
                         return Ok(None);
                     }
                     self.finish();
-                    ("done".into(), 0, Vec::new(), Vec::new(), None, Vec::new())
+                    (
+                        "done".into(),
+                        0,
+                        Vec::new(),
+                        PyBytes::new(py, &[]).unbind(),
+                        None,
+                        Vec::new(),
+                    )
                 }
             }));
         }

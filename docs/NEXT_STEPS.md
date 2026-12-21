@@ -1649,3 +1649,11 @@ extra_fp.header_order 仍保留兼容行为。已修复签名头抢占图片/文
 
 九个平台已经按同一源码重建并安装。ABI、文档和静态门禁已通过；最后要用仓库内
 Core 路径重跑完整 Python 套件，确认发布 wheel 仍加载 ABI v19。
+
+### Body buffer handoff（2026-12-21）
+
+已完成同步整包首块复用、异步 take-buffer 直接转换 Python bytes、cp36 流式 bytes
+返回以及对应 Rust/Python 回归。当前对照证明 cp36 流式吞吐与 CPU 有明显改善；现代
+扩展的端到端吞吐仍由 Chromium、本机 loopback 与 Python 运行时共同决定。下一步性能
+分析继续按同步/异步、常规/流式、接管/借用分格测量，记录 CPU/request、吞吐和内存；
+避免用同一个 URL 造成 HttpCache key 串行，也避免把本机波动写成普遍吞吐结论。

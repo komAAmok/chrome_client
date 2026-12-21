@@ -7,11 +7,11 @@
   document deliberately does not restate it. Crate and Python versions have
   been the same number since 0.2.2 (the earlier four-component 0.2.1.1 mapping
   no longer exists).
-- The native boundary consumed by `minicronet-sys` is ABI v8.
+- The native boundary consumed by `minicronet-sys` is ABI v19.
 - No compatibility aliases or deprecated entry points are provided.
 
 `minicronet-sys` contains only the ABI constants, opaque handles, C enums,
-`#[repr(C)]` structures, callback types, and the 20 exported C functions. It
+`#[repr(C)]` structures, callback types, and the 35 exported C functions. It
 contains no networking implementation or async runtime.
 
 `minicronet` owns `Engine`, `Request`, response streams, WebSocket streams,
@@ -32,10 +32,27 @@ behavior.
 - Dropping Engine does not cancel active Core operations. Dropping an active
   request or WebSocket releases only the caller handle; Core retains the
   operation until its terminal callback.
-- Callback buffers are copied before entering Rust-owned state.
+- Callback buffers are copied before entering Rust-owned state by default.
+  `RequestConfig::take_body_buffers` may instead retain a Core-owned body buffer
+  below the backpressure ceiling; its drop returns it through the ABI.
 - Callback panics are caught and never unwind through C.
 - `Send`/`Sync` are implemented only for handles whose ABI contract is
   thread-safe; mutable callback state is protected by synchronization.
+
+## Body consumption
+
+`ResponseStream::try_next`, `blocking_next` and its `Stream` implementation
+return Rust-owned `Vec<u8>` chunks. Conversion of a retained Core buffer happens
+after releasing the queue mutex. `blocking_read_to_end` reuses the first chunk's
+allocation and appends subsequent chunks; it returns an error instead of a
+partial body if the stream fails.
+
+`ResponseStream::try_next_with` lets a binding convert a ready chunk directly
+from its backing bytes, without first allocating an intermediate Rust vector.
+The converter runs outside the queue mutex, and the view cannot outlive that
+call. A retained Core buffer is returned after conversion, including on unwind.
+This removes an intermediate copy for the Python async take-buffer path; Python
+`bytes` creation and multi-chunk concatenation still copy.
 
 ## Deliberate exclusions
 

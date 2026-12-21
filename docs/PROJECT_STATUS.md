@@ -1888,3 +1888,14 @@ Rust fmt/check/clippy/test、Python 3.6 artifact 与完整 Python 回归均通�
 
 九个平台的结果证明交叉构建和静态审计通过；本机真实请求回归覆盖 Linux x86_64。GitHub
 tag workflow 仍负责构建平台 wheel；本轮没有触发 PyPI 上传。
+
+### Body buffer handoff 热路径（2026-12-21）
+
+同步完整读取现在复用首个 body chunk 的分配；异步 take_body_buffers=True
+直接从 Core 借出的缓冲构造 Python bytes，省去中间 Vec；cp36 原生 next_body()
+现在返回 bytes，避免 facade 把每个块的 list[int] 再转换一次。
+PERF_BINDING_LAYER_PROGRESS 第 21 节记录了统一计时的受控对照：cp36 同步流式 2 MiB
+body 在并发 8 时由 117.1 提至 161.6 MiB/s，CPU 从 32.65 降至 17.61 ms/请求；现代
+扩展同步完整读取为 167.2/165.5 MiB/s、异步完整读取为 170.4/166.1 MiB/s，其他
+2 MiB 流式与 take-buffer 项也处在重跑区间内。现代样本区间重叠，只确认拷贝减少，
+不宣称现代扩展有吞吐提升。

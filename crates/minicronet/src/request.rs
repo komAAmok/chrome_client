@@ -456,12 +456,18 @@ impl BodyChunk {
         }
     }
 
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            BodyChunk::Owned(bytes) => bytes,
+            BodyChunk::Taken(chunk) => chunk.as_slice(),
+        }
+    }
+
     fn into_bytes(self) -> Vec<u8> {
         match self {
             BodyChunk::Owned(bytes) => bytes,
-            // The Python side needs an owned bytes object, so a taken buffer is
-            // copied once here. The saving is the Core-side copy that no longer
-            // happens, not this one.
+            // Vec consumers need Rust-owned storage. Consumers that can copy
+            // directly into their own runtime use try_next_with instead.
             BodyChunk::Taken(chunk) => chunk.as_slice().to_vec(),
         }
     }
@@ -1000,6 +1006,25 @@ impl Drop for ResponseStream {
 impl ResponseStream {
     /// Takes one body event without blocking. `None` means no event is ready.
     pub fn try_next(&mut self) -> Option<Option<Result<Vec<u8>, RequestError>>> {
+        self.try_next_chunk()
+            .map(|event| event.map(|chunk| chunk.map(BodyChunk::into_bytes)))
+    }
+
+    /// Converts one ready body chunk directly from its backing storage.
+    ///
+    /// The view is valid only during `consume`, which runs after the queue lock
+    /// is released. A taken Core buffer is returned when `consume` finishes,
+    /// including on panic. This avoids an intermediate Vec when a binding needs
+    /// to create its own runtime's bytes object.
+    pub fn try_next_with<T>(
+        &mut self,
+        consume: impl FnOnce(&[u8]) -> T,
+    ) -> Option<Option<Result<T, RequestError>>> {
+        self.try_next_chunk()
+            .map(|event| event.map(|chunk| chunk.map(|chunk| consume(chunk.as_slice()))))
+    }
+
+    fn try_next_chunk(&mut self) -> Option<Option<Result<BodyChunk, RequestError>>> {
         let mut state = lock(&self.shared.state);
         let item = take_body(&mut state)?;
         let resume = clear_pause(&mut state);
@@ -1010,6 +1035,24 @@ impl ResponseStream {
     }
 
     pub fn blocking_next(&mut self) -> Option<Result<Vec<u8>, RequestError>> {
+        self.blocking_next_chunk()
+            .map(|chunk| chunk.map(BodyChunk::into_bytes))
+    }
+
+    /// Collects the remaining body, reusing the first chunk's allocation.
+    /// Returns the stream error rather than a partial body if reading fails.
+    pub fn blocking_read_to_end(&mut self) -> Result<Vec<u8>, RequestError> {
+        let Some(first) = self.blocking_next() else {
+            return Ok(Vec::new());
+        };
+        let mut body = first?;
+        while let Some(chunk) = self.blocking_next() {
+            body.extend_from_slice(&chunk?);
+        }
+        Ok(body)
+    }
+
+    fn blocking_next_chunk(&mut self) -> Option<Result<BodyChunk, RequestError>> {
         let mut state = lock(&self.shared.state);
         loop {
             if let Some(item) = take_body(&mut state) {
@@ -1047,7 +1090,7 @@ impl Stream for ResponseStream {
             self.shared.changed.notify_all();
             drop(state);
             self.resume_if(resume);
-            return Poll::Ready(item);
+            return Poll::Ready(item.map(|chunk| chunk.map(BodyChunk::into_bytes)));
         }
         state.body_waker = Some(context.waker().clone());
         Poll::Pending
@@ -1126,10 +1169,10 @@ fn may_take_buffer(opted_in: bool, body_bytes: usize, has_buffer: bool, length: 
     opted_in && body_bytes < BODY_BUFFER_LIMIT && has_buffer && length > 0
 }
 
-fn take_body(state: &mut RequestState) -> Option<Option<Result<Vec<u8>, RequestError>>> {
+fn take_body(state: &mut RequestState) -> Option<Option<Result<BodyChunk, RequestError>>> {
     if let Some(body) = state.body.pop_front() {
         state.body_bytes = state.body_bytes.saturating_sub(body.len());
-        return Some(Some(Ok(body.into_bytes())));
+        return Some(Some(Ok(body)));
     }
     match state.terminal {
         Some(Ok(_)) => Some(None),
@@ -1417,7 +1460,10 @@ mod tests {
         assert_eq!(head.header_fields[0].name, "Set-Cookie");
         assert_eq!(head.header_fields[0].value, "a=1");
         assert_eq!(head.header_fields[1].value, "b=2");
-        assert_eq!(take_body(&mut state).unwrap().unwrap().unwrap(), b"body");
+        assert_eq!(
+            take_body(&mut state).unwrap().unwrap().unwrap().as_slice(),
+            b"body"
+        );
         assert!(take_body(&mut state).unwrap().is_none());
         drop(state);
         assert!(!shared.callback_ref_live.load(Ordering::Acquire));
@@ -1644,6 +1690,118 @@ mod abi_regressions {
         for nanos in [0u64, 1, 999_999, 1_000_000, 1_000_000_000] {
             assert!(timeout_ms(Some(Duration::from_nanos(nanos))) >= 1);
         }
+    }
+
+    fn queued_stream(
+        chunks: Vec<Vec<u8>>,
+        terminal: Option<Result<i32, RequestError>>,
+    ) -> ResponseStream {
+        // A real, unstarted handle exercises the stream methods and Drop. No
+        // network request is made; the queue is populated as callbacks do.
+        let engine = crate::Engine::new(crate::EngineConfig::default()).expect("engine");
+        let request = engine
+            .request(RequestConfig::get("http://127.0.0.1/"))
+            .expect("request");
+        let shared = Arc::clone(&request.0.shared);
+        {
+            let mut state = lock(&shared.state);
+            state.body_bytes = chunks.iter().map(Vec::len).sum();
+            state.body = chunks.into_iter().map(BodyChunk::Owned).collect();
+            state.terminal = terminal;
+        }
+        ResponseStream { shared, request }
+    }
+
+    #[test]
+    fn collecting_a_single_chunk_reuses_its_allocation() {
+        let mut first = Vec::with_capacity(4096);
+        first.extend_from_slice(b"single chunk");
+        let allocation = first.as_ptr();
+        let capacity = first.capacity();
+        let mut stream = queued_stream(vec![first], Some(Ok(200)));
+        let body = stream.blocking_read_to_end().expect("body");
+        assert_eq!(body, b"single chunk");
+        assert_eq!(body.as_ptr(), allocation, "the first chunk was copied");
+        assert_eq!(body.capacity(), capacity);
+        assert!(stream.blocking_read_to_end().expect("EOF").is_empty());
+    }
+
+    #[test]
+    fn collecting_chunks_preserves_order_and_reports_errors() {
+        let mut stream = queued_stream(
+            vec![b"first".to_vec(), Vec::new(), b"last".to_vec()],
+            Some(Ok(200)),
+        );
+        assert_eq!(stream.blocking_read_to_end().expect("body"), b"firstlast");
+        let failure = RequestError {
+            error: Error::Network,
+            net_error: -100,
+        };
+        let mut stream = queued_stream(vec![b"partial".to_vec()], Some(Err(failure)));
+        assert_eq!(stream.blocking_read_to_end().unwrap_err(), failure);
+        assert!(stream.blocking_next().is_none(), "error is consumed once");
+    }
+
+    #[test]
+    fn chunk_conversion_uses_the_original_storage_outside_the_queue_lock() {
+        let bytes = b"direct conversion".to_vec();
+        let allocation = bytes.as_ptr();
+        let mut stream = queued_stream(vec![bytes], Some(Ok(200)));
+        let shared = Arc::clone(&stream.shared);
+        let converted = stream
+            .try_next_with(|bytes| {
+                let state = shared
+                    .state
+                    .try_lock()
+                    .expect("conversion holds queue lock");
+                assert_eq!(state.body_bytes, 0);
+                assert_eq!(bytes.as_ptr(), allocation);
+                bytes.to_vec()
+            })
+            .expect("ready")
+            .expect("chunk")
+            .expect("bytes");
+        assert_eq!(converted, b"direct conversion");
+        assert!(stream
+            .try_next_with(|_| panic!("converter called at EOF"))
+            .expect("EOF")
+            .is_none());
+    }
+
+    #[test]
+    fn a_panicking_converter_leaves_the_remaining_stream_readable() {
+        let mut stream = queued_stream(
+            vec![b"consumed".to_vec(), b"remaining".to_vec()],
+            Some(Ok(200)),
+        );
+        assert!(catch_unwind(AssertUnwindSafe(|| {
+            stream.try_next_with(|_| panic!("conversion failed"));
+        }))
+        .is_err());
+        assert_eq!(
+            stream.blocking_read_to_end().expect("remaining body"),
+            b"remaining"
+        );
+    }
+
+    #[test]
+    fn chunk_conversion_does_not_run_without_bytes() {
+        let mut stream = queued_stream(Vec::new(), None);
+        assert!(stream
+            .try_next_with(|_| panic!("converter called without an event"))
+            .is_none());
+        let failure = RequestError {
+            error: Error::Canceled,
+            net_error: 0,
+        };
+        lock(&stream.shared.state).terminal = Some(Err(failure));
+        assert_eq!(
+            stream
+                .try_next_with(|_| panic!("converter called on error"))
+                .expect("ready")
+                .expect("error"),
+            Err(failure)
+        );
     }
 
     #[test]
