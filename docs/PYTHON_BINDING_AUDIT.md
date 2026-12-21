@@ -53,7 +53,7 @@ cookie store。
 `<none>`，同一 session 不带 override 时返回完整 cookie。
 
 修复：`engine.EngineCache` 按配置缓存 Engine——每个 session 独立、有界
-（`max_engines`，默认 8）、带锁、跨 fork 自动重建。
+（`max_engines`，默认 20）、带锁、跨 fork 自动重建。
 
 ### 3. 流式请求失败时死锁
 

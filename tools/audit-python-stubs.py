@@ -97,7 +97,7 @@ AUDITED = IMPL_MODULES
 #: Runtime constants the stubs spell as literals.
 CONSTANTS = {
     "DEFAULT_REDIRECT_LIMIT": "30",
-    "DEFAULT_MAX_ENGINES": "8",
+    "DEFAULT_MAX_ENGINES": "20",
     "CONTENT_CHUNK_SIZE": "10240",
     "ITER_CHUNK_SIZE": "512",
     "OK": "1000",

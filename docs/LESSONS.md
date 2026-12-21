@@ -693,7 +693,7 @@ HTTPS 记录」两种情形，调用方无法区分。要分开需要新 ABI 值
 
 **根因**：代理是 Engine 级设置（`engine.py` 的 `EngineConfig` 键含 `proxy`），而一个
 Engine 是一整个 Chromium `URLRequestContext`——独立线程、socket 池、DNS 缓存、TLS
-会话缓存。会话默认只保留 `max_engines=8` 个（`engine.py:DEFAULT_MAX_ENGINES`），超出
+会话缓存。当时会话默认只保留 `max_engines=8` 个（`engine.py:DEFAULT_MAX_ENGINES`），超出
 按 LRU 淘汰。**池比 8 大时，几乎每个请求都命中一次淘汰**，于是每个请求重建一个上下文
 并新开一条 TCP 连接，连接复用彻底失效。实测（20 端点池、200 请求）：
 
@@ -701,6 +701,9 @@ Engine 是一整个 Chromium `URLRequestContext`——独立线程、socket 池�
 max_engines=8   -> 构建 200 个 Chromium 上下文、代理侧 200 条 TCP、遗留 TIME_WAIT +180
 max_engines=20  -> 构建 20 个、20 条 TCP、TIME_WAIT +20
 ```
+
+2026-12-20 起默认上限调整为 20，覆盖这组已测量的池规模；缓存仍有界且按实际用到的
+Engine 配置增长。池大于 20 时仍需显式设置 `max_engines`，否则连接复用仍会退化。
 
 每条废弃连接留下一个 TIME_WAIT；临时端口（`32768-60999`）耗尽后 `connect()` 拿不到
 源端口，代理路径随即报 -130。同一台机器上，**资源耗尽在代理路径上的表现就是 -130**：

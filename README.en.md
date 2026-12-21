@@ -119,7 +119,7 @@ with Session(impersonate="chrome_151") as session:
     session.get(url)
     print(session.stats)
     # {'live': 1, 'hits': 0, 'builds': 1, 'evictions': 0, 'deferred': 0,
-    #  'inflight': 0, 'max_engines': 8}
+    #  'inflight': 0, 'max_engines': 20}
     print(session.binding("https://example.com"))
     # SessionBinding(accept_language='zh-CN,zh;q=0.9', impersonate='chrome_151')
     # only non-default fields are shown, so accept_language may differ or be absent
@@ -147,9 +147,11 @@ an explicit `proxy=` wins, and `NO_PROXY`/`HTTP_PROXY`/`HTTPS_PROXY` apply when
 (`http=h:p`, `http=h:p;https=h:p`, comma-separated fallback lists, `direct://`).
 Multi-hop uses `proxy_chain="socks5://a:1080,http://b:8080"`.
 
-A proxy is an Engine-level setting: changing it switches Engine. A session keeps 8
-Engines by default (`max_engines=8`), so when the proxy pool is larger, raise it to at
-least the pool size or every request rebuilds its context.
+A proxy is an Engine-level setting: changing it switches Engine. A session keeps up to 20
+Engines by default (`max_engines=20`), covering the measured 20-endpoint rotating pool.
+For larger pools, set it to at least the pool size to avoid rebuilding contexts and
+connections for endpoints outside the cache. The cache grows only as configurations are used;
+each Engine has its own Chromium cache, so a higher limit increases possible memory use.
 
 ### Fingerprints: impersonate and platform
 

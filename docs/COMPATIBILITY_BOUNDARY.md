@@ -135,7 +135,7 @@ are not interchangeable.
 `impersonate`, `proxy`, `verify`, `http_version`, `user_agent`,
 `accept_language` and `cache` are frozen at Engine creation, so a per-request
 override selects a *different* Engine. Sessions keep those Engines in a bounded
-per-session cache (`max_engines`, default 8): an override costs one Engine the
+per-session cache (`max_engines`, default 20): an override costs one Engine the
 first time and nothing afterwards. Engines are never shared between sessions --
 two sessions with identical configuration must not see each other's cookies.
 
@@ -968,7 +968,7 @@ who cannot accept replay risk on a non-idempotent request should pin
 **One Engine per distinct proxy.** The proxy is an Engine-level setting
 (`engine.py`, `EngineConfig`), and an Engine is a whole Chromium
 `URLRequestContext` with its own threads, socket pools, DNS cache and TLS session
-cache. A session keeps `max_engines` of them (default 8) and evicts the
+cache. A session keeps `max_engines` of them (default 20) and evicts the
 least-recently-used one, so a proxy pool larger than `max_engines` rebuilds a
 context and opens a fresh TCP connection on **every** request instead of reusing
 one. Measured on a 20-endpoint pool over 200 requests:

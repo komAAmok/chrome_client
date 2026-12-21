@@ -1854,6 +1854,16 @@ header policy 的 clean proof 随私有 `Headers` 快照缓存，任何 header �
 `docs/PERF_BINDING_LAYER_PROGRESS.md` 第 17–18 节；端到端结果波动明显，因此不把这些局部
 开销下降写成稳定吞吐提升。
 
+### 代理池 Engine 缓存默认值（2026-12-20）
+
+默认 `max_engines` 从 8 提到 20，以覆盖已复现的 20 节点轮换池：原默认在 200 个请求中
+构建 200 个 Chromium 上下文和 200 条代理 TCP 连接，导致 TIME_WAIT 累积；上限 20 时只建
+20 个上下文并复用连接。缓存仍有界且惰性增长。同步更新 Python 类型桩、双语 README、
+兼容边界与资源预算文档。新增 20 节点本地代理回归，锁定两个轮次只有 20 次构建、20 次命中、
+零淘汰且每个代理只接受一条连接。每个 Engine 的内存 HttpCache 上限可达 50 MiB，因此 20 个
+Engine 的缓存容量理论上限约 1 GiB；实际用量随请求增长。此改动针对代理池连接 churn；
+`ERR_TIMED_OUT` 仍需结合调用方 deadline、协议和目标服务负载排查；不通过默认重试掩盖。
+
 ### 本轮版本重建与验收（2026-12-20）
 
 版本源 `tools/version.py --check`、两套 Python crate、两个 Cargo lockfile 与 facade

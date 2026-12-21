@@ -39,10 +39,11 @@ from operator import attrgetter
 from .exceptions import SessionClosed, SSLError, map_native_error
 from ._native import native
 
-#: Extra engines a single session keeps alive for per-request overrides.  Eight
-#: covers proxy rotation across a handful of endpoints without letting a runaway
-#: caller hold an unbounded number of Chromium contexts.
-DEFAULT_MAX_ENGINES = 8
+#: Extra engines a single session keeps alive for per-request overrides.  The
+#: measured 20-endpoint proxy pool otherwise rebuilt a Chromium context and TCP
+#: connection for every request.  The cache is still bounded, and grows only as
+#: distinct configurations are actually used.
+DEFAULT_MAX_ENGINES = 20
 
 #: Every field that participates in transport identity, in key order.  The order
 #: is part of the cache key and therefore of ``__hash__``; adding a field is a

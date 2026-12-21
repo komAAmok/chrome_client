@@ -47,7 +47,7 @@ Core 产物 `core/binaries/linux-x86_64/libminicronet.so`（0.2.11，ABI v11）�
 | 同步实现方式 | **调用线程阻塞**在 Rust `Condvar` 上，等 Core 回调线程投递事件；阻塞期间通过 `py.detach` 释放 GIL。不是「每请求一线程」，也不是协程池 | `crates/minicronet/src/request.rs:193-196`、`bindings/python/src/lib.rs` 的 `py.detach` |
 | 异步实现方式 | asyncio `Future` + `loop.call_soon_threadsafe`；`max_clients` 落到 `asyncio.Semaphore`；**没有**自带事件循环，底层与同步共用同一个网络线程 | `sessions.py` 的 `AsyncSession`、`_AsyncState` |
 | 底层 IO | Chromium `MessagePumpLibevent`（epoll）+ 全局 `ThreadPoolInstance` + 单条 `network_thread_`（`MiniCronetNet`） | `core/source/engine.cc:253-276` |
-| 连接管理 | **每个 Engine 一整个 `URLRequestContext`**：独立 socket 池、H2/H3 池、TLS session cache、DNS cache、内存 HttpCache。Session 默认 `max_engines=8` 且 LRU 淘汰。keep-alive 由 Chromium socket 池自己维持，facade 的 `upkeep()` 是 no-op | `engine.py:DEFAULT_MAX_ENGINES`、`sessions.py` 的 `upkeep` |
+| 连接管理 | **每个 Engine 一整个 `URLRequestContext`**：独立 socket 池、H2/H3 池、TLS session cache、DNS cache、内存 HttpCache。Session 默认 `max_engines=20` 且 LRU 淘汰。keep-alive 由 Chromium socket 池自己维持，facade 的 `upkeep()` 是 no-op | `engine.py:DEFAULT_MAX_ENGINES`、`sessions.py` 的 `upkeep` |
 | 依赖 | Chromium `58bcc148…`（156.0.8078.31）、BoringSSL、QUICHE、PyO3 0.30.1 | `CHROMIUM_REVISION`、`docs/PROJECT_STATUS.md` |
 
 这一节决定了后面的每一个测试选择。两条最重要的推论：

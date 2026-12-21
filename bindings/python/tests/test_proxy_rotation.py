@@ -66,7 +66,7 @@ class ProxyRotationTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.proxies = [_ProxyServer() for _ in range(4)]
+        cls.proxies = [_ProxyServer() for _ in range(20)]
         cls.target = "http://proxy-target.test/hello"
 
     @classmethod
@@ -99,7 +99,7 @@ class ProxyRotationTests(unittest.TestCase):
         """Four proxies, max_engines=1: every proxy is a fresh build and socket."""
         with chrome_client.Session(max_engines=1, http_version="v1",
                                    trust_env=False) as session:
-            for proxy in self.proxies:
+            for proxy in self.proxies[:4]:
                 response = session.get(
                     self.target, proxies={"http": proxy.url}, timeout=10)
                 self.assertEqual(response.status_code, 200)
@@ -109,7 +109,7 @@ class ProxyRotationTests(unittest.TestCase):
         self.assertEqual(stats["hits"], 0, stats)
         self.assertEqual(stats["evictions"], 3, stats)
         self.assertEqual(stats["live"], 1, stats)
-        self.assertEqual([proxy.server.connections for proxy in self.proxies],
+        self.assertEqual([proxy.server.connections for proxy in self.proxies[:4]],
                          [1, 1, 1, 1])
 
     def test_a_pool_that_fits_the_cache_reuses_each_engine_and_socket(self):
@@ -117,7 +117,7 @@ class ProxyRotationTests(unittest.TestCase):
         with chrome_client.Session(max_engines=4, http_version="v1",
                                    trust_env=False) as session:
             for _ in range(2):
-                for proxy in self.proxies:
+                for proxy in self.proxies[:4]:
                     response = session.get(
                         self.target, proxies={"http": proxy.url}, timeout=10)
                     self.assertEqual(response.status_code, 200)
@@ -127,11 +127,28 @@ class ProxyRotationTests(unittest.TestCase):
         self.assertEqual(stats["hits"], 4, stats)
         self.assertEqual(stats["evictions"], 0, stats)
         self.assertEqual(stats["live"], 4, stats)
-        self.assertEqual([proxy.server.connections for proxy in self.proxies],
+        self.assertEqual([proxy.server.connections for proxy in self.proxies[:4]],
                          [1, 1, 1, 1],
                          "a hot working set did not keep one socket per proxy")
-        self.assertEqual([len(proxy.server.seen) for proxy in self.proxies],
+        self.assertEqual([len(proxy.server.seen) for proxy in self.proxies[:4]],
                          [2, 2, 2, 2])
+
+    def test_the_default_budget_keeps_a_twenty_proxy_pool_warm(self):
+        """The default covers the measured pool size without explicit tuning."""
+        with chrome_client.Session(http_version="v1", trust_env=False) as session:
+            for _ in range(2):
+                for proxy in self.proxies:
+                    response = session.get(
+                        self.target, proxies={"http": proxy.url}, timeout=10)
+                    self.assertEqual(response.status_code, 200)
+            stats = session.stats
+
+        self.assertEqual(stats["max_engines"], 20, stats)
+        self.assertEqual(stats["builds"], 20, stats)
+        self.assertEqual(stats["hits"], 20, stats)
+        self.assertEqual(stats["evictions"], 0, stats)
+        self.assertEqual([proxy.server.connections for proxy in self.proxies],
+                         [1] * 20)
 
 
 if __name__ == "__main__":

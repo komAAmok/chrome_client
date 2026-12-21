@@ -968,9 +968,9 @@ class EngineBudgetValidationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self._cache(value)
 
-    def test_the_session_default_is_unchanged(self):
+    def test_the_session_default_covers_the_measured_proxy_pool(self):
         with chrome_client.Session() as session:
-            self.assertEqual(session.stats["max_engines"], 8)
+            self.assertEqual(session.stats["max_engines"], 20)
 
 
 class EngineEvictionWarningTests(unittest.TestCase):

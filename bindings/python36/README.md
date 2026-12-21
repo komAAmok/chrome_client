@@ -117,7 +117,7 @@ with Session(impersonate="chrome_151") as session:
     session.get(url)
     print(session.stats)
     # {'live': 1, 'hits': 0, 'builds': 1, 'evictions': 0, 'deferred': 0,
-    #  'inflight': 0, 'max_engines': 8}
+    #  'inflight': 0, 'max_engines': 20}
     print(session.binding("https://example.com"))
     # SessionBinding(accept_language='zh-CN,zh;q=0.9', impersonate='chrome_151')
     # 只列出非默认字段，所以在别的机器上 accept_language 可能是别的值或不存在
@@ -143,8 +143,10 @@ session.get("https://example.com", proxy="socks5://127.0.0.1:1080")   # 单次�
 Chromium 原生规则语法（`http=h:p`、`http=h:p;https=h:p`、逗号分隔的回退列表、
 `direct://`）。多跳用 `proxy_chain="socks5://a:1080,http://b:8080"`。
 
-代理是 Engine 级设置：换代理会换一个 Engine。会话默认保留 8 个 Engine
-（`max_engines=8`），代理池更大时把它设到不小于池大小，否则每个请求都要重建上下文。
+代理是 Engine 级设置：换代理会换一个 Engine。会话默认最多保留 20 个 Engine
+（`max_engines=20`），覆盖已测量的 20 节点轮换池；更大的池仍应把它设到不小于池大小，
+否则超出缓存的节点会反复重建上下文和连接。缓存按实际用到的配置增长；每个 Engine
+都有独立的 Chromium 缓存，调高上限也会提高可用内存容量。
 
 ### 指纹：impersonate 与 platform
 
