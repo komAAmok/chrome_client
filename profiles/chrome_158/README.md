@@ -42,3 +42,15 @@ Imported from the reference capture set by
 repository: it is what a real Chrome build produced on the machine that
 ran the capture, and `meta.json` records the executable path and target
 each entry was collected against.
+
+The source-evidence ledger records Chromium tag `158.0.8127.99`. On
+2026-12-22, `tools/audit-profile-addition.py --profile chrome_158 --levels 1`
+resolved `158.0.8127.138` as the latest tag and found all nine audited source
+files plus the BoringSSL and QUICHE revisions identical to the recorded ledger.
+The `.99` ledger is retained because this check found no audited source change
+to record; `.99` is not claimed to be the latest tag.
+
+The complete three-level report from
+`tools/audit-profile-addition.py --levels 1,2,3 --profile chrome_158 --json` is saved
+as `audit-20261222.json`. Source and wire checks passed, with six live connections
+in the binary check.

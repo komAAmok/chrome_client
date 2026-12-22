@@ -61,6 +61,7 @@ class _Server(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        cls.server.server_close()
         cls.thread.join(timeout=5)
 
     @staticmethod

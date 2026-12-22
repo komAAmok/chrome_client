@@ -34,7 +34,7 @@ int main(void) {
   // span the table no longer had. Both ends now match the table, which
   // tools/audit-h3-profile-support.py and audit-padding-rule.py read directly.
   struct engine_node *head = NULL;
-  for (int major = 86; major <= 157; ++major) {
+  for (int major = 86; major <= 159; ++major) {
     char profile_id[16];
     snprintf(profile_id, sizeof(profile_id), "chrome_%d", major);
     mn_engine_t *engine = create_engine(profile_id);
@@ -68,6 +68,6 @@ int main(void) {
     mn_engine_release(node->engine);
     free(node);
   }
-  puts("Chrome 86-157 profile isolation passed");
+  puts("Chrome 86-159 profile isolation passed");
   return 0;
 }

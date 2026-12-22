@@ -1,0 +1,176 @@
+{
+  "profile": "chrome_158",
+  "major": 158,
+  "levels": {
+    "1_source": {
+      "status": "PASS",
+      "failures": [],
+      "facts": {
+        "latest_tag": "158.0.8127.138",
+        "recorded_tag": "158.0.8127.99",
+        "recorded_tag_is_latest": false,
+        "newer_tags_exist": [
+          "158.0.8127.138",
+          "158.0.8127.137",
+          "158.0.8127.136",
+          "158.0.8127.135",
+          "158.0.8127.127"
+        ],
+        "boringssl_revision_from_deps": "ea9f3a34c3977144c45d272be81842fd891a0bdb",
+        "quiche_revision_from_deps": "132bfd90ea370faeacee616c70d10210bb12ba66",
+        "sources": {
+          "alpn": {
+            "repository": "chromium",
+            "path": "net/http/http_network_session.cc",
+            "bytes": 19125,
+            "sha256": "ce48d6ddbfd82e43628ece7a1555401ac9bc4d464e3e9add4ebe809dcd27bae6",
+            "recorded_sha256": "ce48d6ddbfd82e43628ece7a1555401ac9bc4d464e3e9add4ebe809dcd27bae6"
+          },
+          "features": {
+            "repository": "chromium",
+            "path": "net/base/features.cc",
+            "bytes": 43381,
+            "sha256": "34fa5fc46343c193b46b55c6ba4277624a7180560be299f119d6ca924bcd9163",
+            "recorded_sha256": "34fa5fc46343c193b46b55c6ba4277624a7180560be299f119d6ca924bcd9163"
+          },
+          "http2": {
+            "repository": "chromium",
+            "path": "net/spdy/spdy_session.cc",
+            "bytes": 129380,
+            "sha256": "721cff0260ffbe58320c47aec8a0a96f2aec446bfdeea114e97881b2b6eef5aa",
+            "recorded_sha256": "721cff0260ffbe58320c47aec8a0a96f2aec446bfdeea114e97881b2b6eef5aa"
+          },
+          "http3": {
+            "repository": "chromium",
+            "path": "net/quic/quic_chromium_client_session.cc",
+            "bytes": 185508,
+            "sha256": "830d3efe43f5c6bebcb80294345190e80bd551762b9f5078c1e69dd7dbeff306",
+            "recorded_sha256": "830d3efe43f5c6bebcb80294345190e80bd551762b9f5078c1e69dd7dbeff306"
+          },
+          "tls": {
+            "repository": "chromium",
+            "path": "net/socket/ssl_client_socket_impl.cc",
+            "bytes": 68770,
+            "sha256": "361f86011d6376ff1827107340b67174444c02d84fbe358d9fe85f27944b6ad5",
+            "recorded_sha256": "361f86011d6376ff1827107340b67174444c02d84fbe358d9fe85f27944b6ad5"
+          },
+          "websocket": {
+            "repository": "chromium",
+            "path": "net/websockets/websocket_basic_handshake_stream.cc",
+            "bytes": 19923,
+            "sha256": "9c09b957485095d19190b639d150e33d7acd0cfd9a8b8875d7fe0cc83ebe419a",
+            "recorded_sha256": "9c09b957485095d19190b639d150e33d7acd0cfd9a8b8875d7fe0cc83ebe419a"
+          },
+          "boringssl_extensions": {
+            "repository": "boringssl",
+            "path": "ssl/extensions.cc",
+            "bytes": 177295,
+            "sha256": "65c73a76c8be76288e39b338c9f717293d4080856930eacc579c52a1185d7c92",
+            "recorded_sha256": "65c73a76c8be76288e39b338c9f717293d4080856930eacc579c52a1185d7c92"
+          },
+          "boringssl_handshake_client": {
+            "repository": "boringssl",
+            "path": "ssl/handshake_client.cc",
+            "bytes": 68031,
+            "sha256": "7d5d0b6d9c2f89c52f4cc9284d3ad4a9b07325cd42403da59ba5e884e3828052",
+            "recorded_sha256": "7d5d0b6d9c2f89c52f4cc9284d3ad4a9b07325cd42403da59ba5e884e3828052"
+          },
+          "quiche_h3": {
+            "repository": "quiche",
+            "path": "quiche/quic/core/quic_config.cc",
+            "bytes": 56033,
+            "sha256": "408ed26a4e5a11c9ae87abf8d9c567b0efd937f13bde3da7e4ec819d4410ee77",
+            "recorded_sha256": "408ed26a4e5a11c9ae87abf8d9c567b0efd937f13bde3da7e4ec819d4410ee77"
+          }
+        }
+      }
+    },
+    "2_wire": {
+      "status": "PASS",
+      "failures": [],
+      "facts": {
+        "trust_anchors": {
+          "h1": {
+            "wire_ids": 28,
+            "table_ids": 28,
+            "match": true
+          },
+          "h2": {
+            "wire_ids": 28,
+            "table_ids": 28,
+            "match": true
+          },
+          "h3": {
+            "wire_ids": null,
+            "table_ids": 28,
+            "match": null,
+            "note": "h3 captures carry no extension payload"
+          }
+        },
+        "h1": {
+          "captures": 6,
+          "stochastic_unavailable": [],
+          "status": "CAPTURED",
+          "stable_fields": [
+            "ciphers",
+            "extensions",
+            "http2_settings",
+            "supported_versions",
+            "user_agent_version"
+          ],
+          "stochastic_fields": [
+            "client_random",
+            "grease_values",
+            "session_id"
+          ]
+        },
+        "h2": {
+          "captures": 6,
+          "stochastic_unavailable": [],
+          "status": "CAPTURED",
+          "stable_fields": [
+            "ciphers",
+            "extensions",
+            "http2_settings",
+            "supported_versions",
+            "user_agent_version"
+          ],
+          "stochastic_fields": [
+            "client_random",
+            "grease_values",
+            "session_id"
+          ]
+        },
+        "h3": {
+          "captures": 6,
+          "stochastic_unavailable": [],
+          "status": "CAPTURED",
+          "stable_fields": [
+            "ciphers",
+            "extensions",
+            "h3_hash",
+            "h3_settings",
+            "h3_text",
+            "ja4",
+            "quic_version",
+            "selected_version",
+            "transport_parameters"
+          ],
+          "stochastic_fields": [
+            "client_random",
+            "destination_connection_id",
+            "source_connection_id"
+          ]
+        }
+      }
+    },
+    "3_binary": {
+      "status": "PASS",
+      "failures": [],
+      "facts": {
+        "live_connections": 6
+      }
+    }
+  },
+  "result": "PASS"
+}

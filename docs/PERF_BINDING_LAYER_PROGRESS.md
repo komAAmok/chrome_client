@@ -545,3 +545,60 @@ for async taken buffers, and removal of legacy per-byte list construction.
 
 Validation: Rust unit suite, four body-buffer regression tests, modern and cp36
 release builds, and the deliberate old-cp36 artifact failure check passed.
+
+## 22. Async response completion locks, 2026-12-22
+
+Each completed async response previously locked response_future once to call
+try_take() and a second time to remove the completed future. The response
+already carries negotiated HTTP version and ECH status, but the facade then
+made two separate native getter calls. Completion now checks and removes the
+future under one lock. It stores the two small metadata values in a OnceLock,
+so the facade fetches them through one method without adding fields to the
+six-element event tuple or calling the two ABI getters. The same change is in
+the modern and cp36 extensions; the ABI is unchanged. The synchronous
+manual-redirect waiter had the same two-lock completion pattern, and now also
+checks and removes its completed future under one lock in both extensions. That
+synchronous path was not included in the loopback A/B.
+
+The separate-process loopback A/B used distinct URLs and exact response checks.
+Each outer run contained three or five inner samples. The first three-sample
+series had median-of-outer medians of 1,452 -> 1,529 req/s for 512 1-KiB
+responses at concurrency 64 (+5.3%), and 79.3 -> 81.2 req/s for 64 2-MiB
+responses at concurrency 8 (+2.4%). An independent five-sample series measured
+1,531 -> 1,546 req/s (+1.0%) and 78.95 -> 76.20 req/s (-3.5%), respectively.
+The outer ranges overlap in both cells, and CPU/request moved in opposite
+directions in the second series. These runs do not establish a stable
+end-to-end throughput gain; the supported result is the structural reduction
+from two future-lock acquisitions to one and from two ABI metadata getters to
+zero. Raw samples and both series are in
+docs/perf/async-response-hotpath-20261222.json.
+
+An async cProfile run over 512 distinct 1-KiB URLs at concurrency 64 counted
+513 urlsplit calls and 513 prepare_request calls including the warm-up request.
+The current request path therefore has one URL split per request; the profile
+did not reveal a duplicate parse that can be removed safely. Its wall times are
+instrumented and are not used as throughput evidence.
+
+Validation: modern and cp36 release builds and clippy, Rust workspace tests,
+the full 913-test Python suite (one skipped) after both async and synchronous
+waiter changes, cp36 artifact audit, binding-surface audit, format check and
+git diff --check passed. Test fixtures also close their HTTP server sockets
+after shutdown; the second full run exited without leaked-fixture socket warnings.
+
+## 23. Repeated Core shard check, 2026-12-22
+
+The 2026-12-20 shard result used two runs per setting. A repeat used three
+independent benchmark processes per setting, four Engine instances, 2,048
+distinct 1-KiB loopback responses, sync concurrency 64, async concurrency 128,
+and the default socket cap. With one Core shard, median throughput was 1,261.9
+sync and 1,208.5 async requests/s. With four shards, it was 1,867.5 sync and
+2,207.1 async requests/s (+48.0% and +82.6% in this fixture). The six raw
+samples are recorded in docs/perf/core-shards-20261222.json.
+
+The sync p99 median moved from 62.19 ms to 70.22 ms, with overlapping run
+ranges; async p99 moved from 126.61 ms to 94.63 ms. This supports an opt-in
+throughput setting for workloads that use several independent Engines. It does
+not show a gain for a single Engine, because each Engine stays on one assigned
+runner, and it does not establish a general latency improvement. Keep the
+default at one shard; test `MINICRONET_CORE_SHARDS=4` against the deployment's
+Engine count and workload before adopting it.

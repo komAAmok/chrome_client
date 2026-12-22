@@ -194,8 +194,7 @@ fn cookie_tuple(
 /// HTTP/1.1 there is exactly the misreport v9 removed.
 /// Maps the Core's ECH result onto the string the facade reports.
 ///
-/// Same vocabulary as `PyRequest::ech_status`; `None` before a response has
-/// started, which is the only case the ABI getter refuses.
+/// Same vocabulary as the Core response metadata.
 fn ech_status_name(value: EchStatus) -> Option<&'static str> {
     Some(match value {
         EchStatus::Success => "success",
@@ -284,11 +283,8 @@ struct PyResponse {
     http_version: Option<&'static str>,
     /// Whether Encrypted ClientHello was used, as the Core reported it.
     ///
-    /// The facade reads this off the head object (models.ech_of), so a head
-    /// without the attribute made `Response.ech_status` permanently None on
-    /// every synchronous request while the async path -- which asks the
-    /// request object -- reported the real value. Same value vocabulary as
-    /// `PyRequest::ech_status`.
+    /// The synchronous facade reads this from the native Response object; the
+    /// async path carries the same value with its response event.
     #[pyo3(get)]
     ech_status: Option<&'static str>,
 }
@@ -393,6 +389,7 @@ struct PyRequest {
     inner: minicronet::Request,
     response_future: Mutex<Option<ResponseFuture>>,
     body_stream: Mutex<Option<ResponseStream>>,
+    response_metadata: std::sync::OnceLock<(Option<&'static str>, Option<&'static str>)>,
     notify_scheduled: Arc<AtomicBool>,
     done: AtomicBool,
     /// ABI 16: the engine's batch table, shared so one report can wake the loop
@@ -628,12 +625,13 @@ impl PyRequest {
         py.detach(|| self.inner.upload_finish().map_err(native_error))
     }
 
-    /// The protocol the connection used, or `None` when the Core does not know.
-    ///
-    /// Readable from the response event onwards. The async pump calls this when
-    /// it sees that event, rather than widening the event tuple: the tuple is
-    /// unpacked positionally in several places, and a sixth element would break
-    /// every one of them for a value only the head needs.
+    /// Returns the protocol and ECH metadata captured with the response event.
+    fn response_metadata(&self) -> (Option<&'static str>, Option<&'static str>) {
+        self.response_metadata
+            .get()
+            .copied()
+            .unwrap_or((None, None))
+    }
     /// The parsed header fields of the response head, duplicates preserved.
     fn header_fields(&self) -> Option<Vec<(String, String)>> {
         self.inner.response_head().map(|head| {
@@ -644,22 +642,9 @@ impl PyRequest {
         })
     }
 
-    /// Whether Encrypted ClientHello was used, once a response has started.
-    fn ech_status(&self) -> Option<&'static str> {
-        self.inner.ech_status().map(|value| match value {
-            EchStatus::Success => "success",
-            EchStatus::Rejected => "rejected",
-            EchStatus::NotAttempted => "not_attempted",
-        })
-    }
-
     /// The reason phrase the Core extracted, if a response has started.
     fn reason_phrase(&self) -> Option<String> {
         self.inner.response_head().map(|head| head.reason_phrase)
-    }
-
-    fn http_version(&self) -> Option<&'static str> {
-        http_version_name(self.inner.negotiated_protocol()?)
     }
 
     /// Read-side queue measurements: (queued, peak, pauses, paused).
@@ -717,13 +702,13 @@ impl PyRequest {
                         .response_future
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    future.as_mut().and_then(ResponseFuture::try_take)
+                    let response = future.as_mut().and_then(ResponseFuture::try_take);
+                    if response.is_some() {
+                        future.take();
+                    }
+                    response
                 };
                 if let Some(result) = taken {
-                    self.response_future
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .take();
                     let response = result.map_err(|error| {
                         self.finish();
                         native_error(error)
@@ -984,15 +969,19 @@ impl PyRequest {
                 .response_future
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            future.as_mut().and_then(ResponseFuture::try_take)
+            let response = future.as_mut().and_then(ResponseFuture::try_take);
+            if response.is_some() {
+                future.take();
+            }
+            response
         };
         if let Some(response) = response {
-            self.response_future
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
             return Ok(Some(match response {
                 Ok(response) => {
+                    let _ = self.response_metadata.set((
+                        http_version_name(response.http_version),
+                        ech_status_name(response.ech_status),
+                    ));
                     *self
                         .body_stream
                         .lock()
@@ -1006,11 +995,8 @@ impl PyRequest {
                     // one place the facade still redid the Core's grammar
                     // (AGENTS.md 1.1).
                     //
-                    // Element 4 is the message slot, unused on a response event;
-                    // element 5 is the fields slot. The tuple keeps its width, so
-                    // no other unpack site changes. The phrase is passed even when
-                    // empty, which is exactly what the synchronous path hands
-                    // _finalize from PyResponse.reason_phrase.
+                    // Protocol and ECH metadata are stashed with the consumed
+                    // head so the facade can fetch both with one native call.
                     let fields = response
                         .header_fields
                         .into_iter()
@@ -1512,6 +1498,7 @@ impl PyEngine {
             inner: self.inner.request(config).map_err(native_error)?,
             response_future: Mutex::new(None),
             body_stream: Mutex::new(None),
+            response_metadata: std::sync::OnceLock::new(),
             notify_scheduled: Arc::new(AtomicBool::new(false)),
             done: AtomicBool::new(false),
         })

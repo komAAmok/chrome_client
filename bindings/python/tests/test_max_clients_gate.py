@@ -134,6 +134,7 @@ class _Fixture(object):
 
     def stop(self):
         self.server.shutdown()
+        self.server.server_close()
         self.thread.join(timeout=5)
 
 

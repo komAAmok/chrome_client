@@ -1,0 +1,111 @@
+{
+  "date": "2026-12-22",
+  "abi_version": 19,
+  "core_version": "0.2.25",
+  "workload": {
+    "fixture": "separate-process loopback HTTP server",
+    "engines": 4,
+    "distinct_urls": 2048,
+    "response_bytes": 1024,
+    "sync_concurrency": 64,
+    "async_concurrency": 128,
+    "max_sockets_per_group": 0,
+    "runs_per_shard_setting": 3
+  },
+  "settings": {
+    "1": [
+      {
+        "run": 1,
+        "sync": {
+          "requests_per_second": 1244.1,
+          "latency_ms_p50": 49.29,
+          "latency_ms_p99": 61.45,
+          "cpu_ms_per_request": 1.557
+        },
+        "async": {
+          "requests_per_second": 1208.5,
+          "latency_ms_p50": 103.27,
+          "latency_ms_p99": 125.88,
+          "cpu_ms_per_request": 2.005
+        }
+      },
+      {
+        "run": 2,
+        "sync": {
+          "requests_per_second": 1272.8,
+          "latency_ms_p50": 48.28,
+          "latency_ms_p99": 73.57,
+          "cpu_ms_per_request": 1.536
+        },
+        "async": {
+          "requests_per_second": 1215.1,
+          "latency_ms_p50": 102.2,
+          "latency_ms_p99": 126.61,
+          "cpu_ms_per_request": 2.012
+        }
+      },
+      {
+        "run": 3,
+        "sync": {
+          "requests_per_second": 1261.9,
+          "latency_ms_p50": 49.23,
+          "latency_ms_p99": 62.19,
+          "cpu_ms_per_request": 1.566
+        },
+        "async": {
+          "requests_per_second": 1145.9,
+          "latency_ms_p50": 109.81,
+          "latency_ms_p99": 135.97,
+          "cpu_ms_per_request": 2.105
+        }
+      }
+    ],
+    "4": [
+      {
+        "run": 1,
+        "sync": {
+          "requests_per_second": 1969.0,
+          "latency_ms_p50": 11.02,
+          "latency_ms_p99": 54.05,
+          "cpu_ms_per_request": 1.92
+        },
+        "async": {
+          "requests_per_second": 2207.1,
+          "latency_ms_p50": 54.32,
+          "latency_ms_p99": 94.63,
+          "cpu_ms_per_request": 1.668
+        }
+      },
+      {
+        "run": 2,
+        "sync": {
+          "requests_per_second": 1823.2,
+          "latency_ms_p50": 13.05,
+          "latency_ms_p99": 91.33,
+          "cpu_ms_per_request": 2.083
+        },
+        "async": {
+          "requests_per_second": 2105.3,
+          "latency_ms_p50": 57.59,
+          "latency_ms_p99": 90.23,
+          "cpu_ms_per_request": 1.745
+        }
+      },
+      {
+        "run": 3,
+        "sync": {
+          "requests_per_second": 1867.5,
+          "latency_ms_p50": 13.38,
+          "latency_ms_p99": 70.22,
+          "cpu_ms_per_request": 2.026
+        },
+        "async": {
+          "requests_per_second": 2244.5,
+          "latency_ms_p50": 54.19,
+          "latency_ms_p99": 102.01,
+          "cpu_ms_per_request": 1.662
+        }
+      }
+    ]
+  }
+}

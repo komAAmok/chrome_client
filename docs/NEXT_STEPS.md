@@ -186,13 +186,12 @@ v12 加了两个参数后 `minicronet_smoke` 编译失败，`build-core-linux-x8
 smoke 程序。本轮把它修好并重建，但**这个缺口仍在**：下次动 ABI 时同样的失败还会先出现在
 构建脚本里。
 
-构建机的三个环境变量（本轮实测）：`CHROMIUM_TOOLCHAIN` 必须指向 `/home/sj/chromium`
-（不是 `/home/sj/chromium/toolchains`），`XWIN_ROOT` 指向
+构建机的三个环境变量（本轮实测）：`CHROMIUM_TOOLCHAIN` 必须指向 Chromium 检出根目录
+（不是其 `toolchains/` 子目录），`XWIN_ROOT` 指向
 `$CHROMIUM_TOOLCHAIN/xwin-winsysroot`，`OSXCROSS_TARGET` 指向
-`$CHROMIUM_TOOLCHAIN/toolchains/osxcross-target`。默认值按 `$HOME` 推导，本会话的
-`HOME` 是 `/home/sj`，但 `resolve_chromium_toolchain` 期望的是 Chromium 检出**同级**目录，
-两者不一致时第一次交叉构建会把路径解析成 `/chromium/...` 并报「xwin winsysroot is
-incomplete」，而真正的错误是根目录少了一层。
+`$CHROMIUM_TOOLCHAIN/toolchains/osxcross-target`。工具会按 `$HOME/chromium` 推导默认根目录；
+如果工具链放在其他位置，显式设置 `CHROMIUM_TOOLCHAIN`，否则构建脚本可能在错误目录下找不到
+`xwin-winsysroot`。
 
 ### 0.2.11 的实测结果
 
@@ -1643,3 +1642,15 @@ Core 路径重跑完整 Python 套件，确认发布 wheel 仍加载 ABI v19。
 扩展的端到端吞吐仍由 Chromium、本机 loopback 与 Python 运行时共同决定。下一步性能
 分析继续按同步/异步、常规/流式、接管/借用分格测量，记录 CPU/request、吞吐和内存；
 避免用同一个 URL 造成 HttpCache key 串行，也避免把本机波动写成普遍吞吐结论。
+
+### Async response 完成路径（2026-12-22）
+
+已把 async pump 与同步手动重定向等待器的 response future 完成检查和移除合并为一次锁区间，
+并复用 async Response 自带的协议/ECH 状态，避免两次 ABI getter。调整后完整 Python 套件（913 项，
+1 项跳过）与 Rust workspace 测试通过，现代/cp36 clippy 也通过。两组换序 A/B
+区间重叠且中位吞吐方向不完全一致，因此后续要在目标 workload 上复测，不能把 async 路径的
+局部锁与跨 ABI 调用减少写成稳定吞吐收益。同步等待器的锁调整没有单独做吞吐基准。原始样本见
+docs/perf/async-response-hotpath-20261222.json。
+同一轮 async cProfile 在 512 个不同 URL 的 1-KiB 请求、并发 64 下观察到 513 次 URL
+split（含预热请求），没有发现每请求重复解析；要继续削减这块开销，需先证明能保留
+requests 兼容的 URL 校验和编码语义。

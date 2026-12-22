@@ -1,0 +1,1100 @@
+{
+  "date": "2026-12-22",
+  "baseline_commit": "6f518829e96b51a05d7152971a1968c09f5195fc",
+  "candidate": "uncommitted working-tree source after async response metadata and response-future lock reductions",
+  "host": {
+    "system": "Linux",
+    "machine": "x86_64",
+    "python": "3.12.3"
+  },
+  "benchmark": {
+    "tool": "tools/bench-body-handoff.py",
+    "fixture": "separate-process HTTP/1.1 loopback, distinct URLs, exact status/body validation",
+    "outer_order": [
+      "control-1",
+      "candidate-1",
+      "candidate-2",
+      "control-2",
+      "control-3",
+      "candidate-3"
+    ],
+    "inner_repeats": 3,
+    "cells": {
+      "async-small": {
+        "requests": 512,
+        "body_bytes": 1024,
+        "concurrency": 64
+      },
+      "async-large": {
+        "requests": 64,
+        "body_bytes": 2097152,
+        "concurrency": 8
+      }
+    }
+  },
+  "summary": {
+    "async-small": {
+      "arms": {
+        "control": {
+          "rps_median_of_outer_medians": 1452.2639890765008,
+          "rps_outer_range": [
+            1429.6201450964286,
+            1522.6677450558916
+          ],
+          "cpu_ms_median_of_outer_medians": 1.525140380859375,
+          "cpu_ms_outer_range": [
+            1.4815585781249998,
+            1.55438884375
+          ]
+        },
+        "candidate": {
+          "rps_median_of_outer_medians": 1528.5559721579996,
+          "rps_outer_range": [
+            1505.4746217073298,
+            1539.8256490893784
+          ],
+          "cpu_ms_median_of_outer_medians": 1.5061226523437496,
+          "cpu_ms_outer_range": [
+            1.484947369140625,
+            1.506401189453125
+          ],
+          "rps_median_of_outer_medians_change_pct": 5.253313698841566,
+          "cpu_ms_median_of_outer_medians_change_pct": -1.2469493794997066
+        }
+      }
+    },
+    "async-large": {
+      "arms": {
+        "control": {
+          "rps_median_of_outer_medians": 79.28689426760026,
+          "rps_outer_range": [
+            78.32197201537844,
+            79.93790393648226
+          ],
+          "cpu_ms_median_of_outer_medians": 19.92955642187501,
+          "cpu_ms_outer_range": [
+            19.767296828125,
+            20.387351171874997
+          ]
+        },
+        "candidate": {
+          "rps_median_of_outer_medians": 81.17219220488627,
+          "rps_outer_range": [
+            78.89942404410301,
+            83.39626417602679
+          ],
+          "cpu_ms_median_of_outer_medians": 19.687158125000007,
+          "cpu_ms_outer_range": [
+            19.369635921875002,
+            19.901224546875
+          ],
+          "rps_median_of_outer_medians_change_pct": 2.3778178659930482,
+          "cpu_ms_median_of_outer_medians_change_pct": -1.2162754240176765
+        }
+      }
+    }
+  },
+  "outer_runs": [
+    {
+      "order": 1,
+      "arm": "control",
+      "outer_run": 1,
+      "cells": {
+        "async-small": {
+          "requests": 512,
+          "body_bytes": 1024,
+          "concurrency": 64,
+          "asynchronous": true,
+          "stream": false,
+          "take_body_buffers": false,
+          "samples": [
+            {
+              "rps": 1429.6201450964286,
+              "mib_s": 1.396113422945731,
+              "cpu_ms": 1.525140380859375
+            },
+            {
+              "rps": 1521.2768468765214,
+              "mib_s": 1.485621920777853,
+              "cpu_ms": 1.494603623046875
+            },
+            {
+              "rps": 1381.1825019884982,
+              "mib_s": 1.3488110370981428,
+              "cpu_ms": 1.6411823066406253
+            }
+          ],
+          "median": {
+            "rps": 1429.6201450964286,
+            "mib_s": 1.396113422945731,
+            "cpu_ms": 1.525140380859375
+          }
+        },
+        "async-large": {
+          "requests": 64,
+          "body_bytes": 2097152,
+          "concurrency": 8,
+          "asynchronous": true,
+          "stream": false,
+          "take_body_buffers": false,
+          "samples": [
+            {
+              "rps": 78.32197201537844,
+              "mib_s": 156.64394403075687,
+              "cpu_ms": 20.228393859375
+            },
+            {
+              "rps": 79.29766022689257,
+              "mib_s": 158.59532045378515,
+              "cpu_ms": 20.387351171874997
+            },
+            {
+              "rps": 77.74455419591959,
+              "mib_s": 155.48910839183918,
+              "cpu_ms": 20.74229140625
+            }
+          ],
+          "median": {
+            "rps": 78.32197201537844,
+            "mib_s": 156.64394403075687,
+            "cpu_ms": 20.387351171874997
+          }
+        }
+      }
+    },
+    {
+      "order": 2,
+      "arm": "candidate",
+      "outer_run": 1,
+      "cells": {
+        "async-small": {
+          "requests": 512,
+          "body_bytes": 1024,
+          "concurrency": 64,
+          "asynchronous": true,
+          "stream": false,
+          "take_body_buffers": false,
+          "samples": [
+            {
+              "rps": 1471.3223793497195,
+              "mib_s": 1.4368382610837105,
+              "cpu_ms": 1.500795625
+            },
+            {
+              "rps": 1505.4746217073298,
+              "mib_s": 1.4701900602610642,
+              "cpu_ms": 1.484947369140625
+            },
+            {
+              "rps": 1571.055005319223,
+              "mib_s": 1.5342334036320537,
+              "cpu_ms": 1.456747330078125
+            }
+          ],
+          "median": {
+            "rps": 1505.4746217073298,
+            "mib_s": 1.4701900602610642,
+            "cpu_ms": 1.484947369140625
+          }
+        },
+        "async-large": {
+          "requests": 64,
+          "body_bytes": 2097152,
+          "concurrency": 8,
+          "asynchronous": true,
+          "stream": false,
+          "take_body_buffers": false,
+          "samples": [
+            {
+              "rps": 78.50334876762635,
+              "mib_s": 157.0066975352527,
+              "cpu_ms": 19.901224546875
+            },
+            {
+              "rps": 78.89942404410301,
+              "mib_s": 157.79884808820603,
+              "cpu_ms": 20.266311406250008
+            },
+            {
+              "rps": 80.46264198671749,
+              "mib_s": 160.92528397343497,
+              "cpu_ms": 19.66203265625001
+            }
+          ],
+          "median": {
+            "rps": 78.89942404410301,
+            "mib_s": 157.79884808820603,
+            "cpu_ms": 19.901224546875
+          }
+        }
+      }
+    },
+    {
+      "order": 3,
+      "arm": "candidate",
+      "outer_run": 2,
+      "cells": {
+        "async-small": {
+          "requests": 512,
+          "body_bytes": 1024,
+          "concurrency": 64,
+          "asynchronous": true,
+          "stream": false,
+          "take_body_buffers": false,
+          "samples": [
+            {
+              "rps": 1443.7644226272837,
+              "mib_s": 1.4099261939719567,
+              "cpu_ms": 1.5106196523437498
+            },
+            {
+              "rps": 1568.9930446272847,
+              "mib_s": 1.5322197701438327,
+              "cpu_ms": 1.485102884765625
+            },
+            {
+              "rps": 1528.5559721579996,
+              "mib_s": 1.4927304415605465,
+              "cpu_ms": 1.506401189453125
+            }
+          ],
+          "median": {
+            "rps": 1528.5559721579996,
+            "mib_s": 1.4927304415605465,
+            "cpu_ms": 1.506401189453125
+          }
+        },
+        "async-large": {
+          "requests": 64,
+          "body_bytes": 2097152,
+          "concurrency": 8,
+          "asynchronous": true,
+          "stream": false,
+          "take_body_buffers": false,
+          "samples": [
+            {
+              "rps": 78.24911080769327,
+              "mib_s": 156.49822161538654,
+              "cpu_ms": 20.242349921875
+            },
+            {
+              "rps": 83.12978626318173,
+              "mib_s": 166.25957252636346,
+              "cpu_ms": 19.358142531249996
+            },
+            {
+              "rps": 81.17219220488627,
+              "mib_s": 162.34438440977254,
+              "cpu_ms": 19.687158125000007
+            }
+          ],
+          "median": {
+            "rps": 81.17219220488627,
+            "mib_s": 162.34438440977254,
+            "cpu_ms": 19.687158125000007
+          }
+        }
+      }
+    },
+    {
+      "order": 4,
+      "arm": "control",
+      "outer_run": 2,
+      "cells": {
+        "async-small": {
+          "requests": 512,
+          "body_bytes": 1024,
+          "concurrency": 64,
+          "asynchronous": true,
+          "stream": false,
+          "take_body_buffers": false,
+          "samples": [
+            {
+              "rps": 1423.9794920257286,
+              "mib_s": 1.3906049726813756,
+              "cpu_ms": 1.55438884375
+            },
+            {
+              "rps": 1452.2639890765008,
+              "mib_s": 1.4182265518325203,
+              "cpu_ms": 1.557889283203125
+            },
+            {
+              "rps": 1454.1626751394078,
+              "mib_s": 1.420080737440828,
+              "cpu_ms": 1.5400523124999999
+            }
+          ],
+          "median": {
+            "rps": 1452.2639890765008,
+            "mib_s": 1.4182265518325203,
+            "cpu_ms": 1.55438884375
+          }
+        },
+        "async-large": {
+          "requests": 64,
+          "body_bytes": 2097152,
+          "concurrency": 8,
+          "asynchronous": true,
+          "stream": false,
+          "take_body_buffers": false,
+          "samples": [
+            {
+              "rps": 82.40693400269184,
+              "mib_s": 164.81386800538368,
+              "cpu_ms": 19.367550656249996
+            },
+            {
+              "rps": 79.93790393648226,
+              "mib_s": 159.87580787296451,
+              "cpu_ms": 19.767296828125
+            },
+            {
+              "rps": 77.64969957279533,
+              "mib_s": 155.29939914559066,
+              "cpu_ms": 20.580948765624996
+            }
+          ],
+          "median": {
+            "rps": 79.93790393648226,
+            "mib_s": 159.87580787296451,
+            "cpu_ms": 19.767296828125
+          }
+        }
+      }
+    },
+    {
+      "order": 5,
+      "arm": "control",
+      "outer_run": 3,
+      "cells": {
+        "async-small": {
+          "requests": 512,
+          "body_bytes": 1024,
+          "concurrency": 64,
+          "asynchronous": true,
+          "stream": false,
+          "take_body_buffers": false,
+          "samples": [
+            {
+              "rps": 1460.628745045485,
+              "mib_s": 1.4263952588334814,
+              "cpu_ms": 1.519754384765625
+            },
+            {
+              "rps": 1522.6677450558916,
+              "mib_s": 1.4869802197811441,
+              "cpu_ms": 1.470448736328125
+            },
+            {
+              "rps": 1577.6019276139382,
+              "mib_s": 1.5406268824354865,
+              "cpu_ms": 1.4815585781249998
+            }
+          ],
+          "median": {
+            "rps": 1522.6677450558916,
+            "mib_s": 1.4869802197811441,
+            "cpu_ms": 1.4815585781249998
+          }
+        },
+        "async-large": {
+          "requests": 64,
+          "body_bytes": 2097152,
+          "concurrency": 8,
+          "asynchronous": true,
+          "stream": false,
+          "take_body_buffers": false,
+          "samples": [
+            {
+              "rps": 79.8588479887946,
+              "mib_s": 159.7176959775892,
+              "cpu_ms": 19.6207254375
+            },
+            {
+              "rps": 78.62199601050288,
+              "mib_s": 157.24399202100577,
+              "cpu_ms": 20.591903390625
+            },
+            {
+              "rps": 79.28689426760026,
+              "mib_s": 158.57378853520052,
+              "cpu_ms": 19.92955642187501
+            }
+          ],
+          "median": {
+            "rps": 79.28689426760026,
+            "mib_s": 158.57378853520052,
+            "cpu_ms": 19.92955642187501
+          }
+        }
+      }
+    },
+    {
+      "order": 6,
+      "arm": "candidate",
+      "outer_run": 3,
+      "cells": {
+        "async-small": {
+          "requests": 512,
+          "body_bytes": 1024,
+          "concurrency": 64,
+          "asynchronous": true,
+          "stream": false,
+          "take_body_buffers": false,
+          "samples": [
+            {
+              "rps": 1472.1148779574396,
+              "mib_s": 1.4376121855053121,
+              "cpu_ms": 1.522981947265625
+            },
+            {
+              "rps": 1610.0054189272787,
+              "mib_s": 1.5722709169211706,
+              "cpu_ms": 1.4395582812499996
+            },
+            {
+              "rps": 1539.8256490893784,
+              "mib_s": 1.5037359854388461,
+              "cpu_ms": 1.5061226523437496
+            }
+          ],
+          "median": {
+            "rps": 1539.8256490893784,
+            "mib_s": 1.5037359854388461,
+            "cpu_ms": 1.5061226523437496
+          }
+        },
+        "async-large": {
+          "requests": 64,
+          "body_bytes": 2097152,
+          "concurrency": 8,
+          "asynchronous": true,
+          "stream": false,
+          "take_body_buffers": false,
+          "samples": [
+            {
+              "rps": 77.35705810810326,
+              "mib_s": 154.71411621620652,
+              "cpu_ms": 20.075150234375005
+            },
+            {
+              "rps": 84.0278681943729,
+              "mib_s": 168.0557363887458,
+              "cpu_ms": 18.998243109375
+            },
+            {
+              "rps": 83.39626417602679,
+              "mib_s": 166.79252835205358,
+              "cpu_ms": 19.369635921875002
+            }
+          ],
+          "median": {
+            "rps": 83.39626417602679,
+            "mib_s": 166.79252835205358,
+            "cpu_ms": 19.369635921875002
+          }
+        }
+      }
+    }
+  ],
+  "interpretation": "The first three-inner-sample series was directionally positive; the independent five-sample recheck was mixed. Outer ranges overlap, so no stable end-to-end improvement is established.",
+  "five_inner_samples_recheck": {
+    "outer_order": [
+      "control-1",
+      "candidate-1",
+      "candidate-2",
+      "control-2",
+      "control-3",
+      "candidate-3"
+    ],
+    "inner_repeats": 5,
+    "summary": {
+      "async-small": {
+        "arms": {
+          "control": {
+            "rps_median_of_outer_medians": 1531.017765052513,
+            "rps_outer_range": [
+              1509.9443207737058,
+              1557.8830030114711
+            ],
+            "cpu_ms_median_of_outer_medians": 1.4734676855468753,
+            "cpu_ms_outer_range": [
+              1.4260994609375002,
+              1.5265761445312498
+            ]
+          },
+          "candidate": {
+            "rps_median_of_outer_medians": 1546.131101346605,
+            "rps_outer_range": [
+              1381.1649010212495,
+              1558.9911138832738
+            ],
+            "cpu_ms_median_of_outer_medians": 1.466636587890625,
+            "cpu_ms_outer_range": [
+              1.4557585273437499,
+              1.6583716933593753
+            ],
+            "rps_median_of_outer_medians_change_pct": 0.9871431043501744,
+            "cpu_ms_median_of_outer_medians_change_pct": -0.46360688620837864
+          }
+        }
+      },
+      "async-large": {
+        "arms": {
+          "control": {
+            "rps_median_of_outer_medians": 78.94931819653547,
+            "rps_outer_range": [
+              78.6539546620308,
+              81.63101960784385
+            ],
+            "cpu_ms_median_of_outer_medians": 20.059687734374997,
+            "cpu_ms_outer_range": [
+              19.204142656249992,
+              20.12374571875
+            ]
+          },
+          "candidate": {
+            "rps_median_of_outer_medians": 76.19734256887847,
+            "rps_outer_range": [
+              74.51253133589685,
+              83.948167526136
+            ],
+            "cpu_ms_median_of_outer_medians": 21.3022889375,
+            "cpu_ms_outer_range": [
+              19.166874468749985,
+              21.66840000000002
+            ],
+            "rps_median_of_outer_medians_change_pct": -3.48574970692751,
+            "cpu_ms_median_of_outer_medians_change_pct": 6.194519174870483
+          }
+        }
+      }
+    },
+    "outer_runs": [
+      {
+        "order": 1,
+        "arm": "control",
+        "outer_run": 1,
+        "cells": {
+          "async-small": {
+            "requests": 512,
+            "body_bytes": 1024,
+            "concurrency": 64,
+            "asynchronous": true,
+            "stream": false,
+            "take_body_buffers": false,
+            "samples": [
+              {
+                "rps": 1538.949863715401,
+                "mib_s": 1.5028807262845714,
+                "cpu_ms": 1.44591090234375
+              },
+              {
+                "rps": 1536.8770173332337,
+                "mib_s": 1.500856462239486,
+                "cpu_ms": 1.478247224609375
+              },
+              {
+                "rps": 1557.8830030114711,
+                "mib_s": 1.5213701201283898,
+                "cpu_ms": 1.4260994609375002
+              },
+              {
+                "rps": 1596.9666765815377,
+                "mib_s": 1.559537770099158,
+                "cpu_ms": 1.4127083124999993
+              },
+              {
+                "rps": 1620.9315141366258,
+                "mib_s": 1.5829409317740486,
+                "cpu_ms": 1.3724123964843749
+              }
+            ],
+            "median": {
+              "rps": 1557.8830030114711,
+              "mib_s": 1.5213701201283898,
+              "cpu_ms": 1.4260994609375002
+            }
+          },
+          "async-large": {
+            "requests": 64,
+            "body_bytes": 2097152,
+            "concurrency": 8,
+            "asynchronous": true,
+            "stream": false,
+            "take_body_buffers": false,
+            "samples": [
+              {
+                "rps": 78.39359961139625,
+                "mib_s": 156.7871992227925,
+                "cpu_ms": 19.33739551562501
+              },
+              {
+                "rps": 83.09013014528072,
+                "mib_s": 166.18026029056145,
+                "cpu_ms": 19.389295437499996
+              },
+              {
+                "rps": 82.0755083211328,
+                "mib_s": 164.1510166422656,
+                "cpu_ms": 19.109608921875008
+              },
+              {
+                "rps": 79.69666582287154,
+                "mib_s": 159.39333164574307,
+                "cpu_ms": 19.204142656249992
+              },
+              {
+                "rps": 81.63101960784385,
+                "mib_s": 163.2620392156877,
+                "cpu_ms": 19.151534656250025
+              }
+            ],
+            "median": {
+              "rps": 81.63101960784385,
+              "mib_s": 163.2620392156877,
+              "cpu_ms": 19.204142656249992
+            }
+          }
+        }
+      },
+      {
+        "order": 2,
+        "arm": "candidate",
+        "outer_run": 1,
+        "cells": {
+          "async-small": {
+            "requests": 512,
+            "body_bytes": 1024,
+            "concurrency": 64,
+            "asynchronous": true,
+            "stream": false,
+            "take_body_buffers": false,
+            "samples": [
+              {
+                "rps": 1521.8410269697758,
+                "mib_s": 1.4861728779001717,
+                "cpu_ms": 1.4367111445312502
+              },
+              {
+                "rps": 1546.131101346605,
+                "mib_s": 1.509893653658794,
+                "cpu_ms": 1.45369069921875
+              },
+              {
+                "rps": 1579.628664472146,
+                "mib_s": 1.5426061176485801,
+                "cpu_ms": 1.466636587890625
+              },
+              {
+                "rps": 1586.3388415250517,
+                "mib_s": 1.5491590249268083,
+                "cpu_ms": 1.468577099609375
+              },
+              {
+                "rps": 1528.8442673395637,
+                "mib_s": 1.4930119798237926,
+                "cpu_ms": 1.471374595703125
+              }
+            ],
+            "median": {
+              "rps": 1546.131101346605,
+              "mib_s": 1.509893653658794,
+              "cpu_ms": 1.466636587890625
+            }
+          },
+          "async-large": {
+            "requests": 64,
+            "body_bytes": 2097152,
+            "concurrency": 8,
+            "asynchronous": true,
+            "stream": false,
+            "take_body_buffers": false,
+            "samples": [
+              {
+                "rps": 83.948167526136,
+                "mib_s": 167.896335052272,
+                "cpu_ms": 18.791606031249998
+              },
+              {
+                "rps": 83.99919638495425,
+                "mib_s": 167.9983927699085,
+                "cpu_ms": 19.192279734375
+              },
+              {
+                "rps": 84.64599196516006,
+                "mib_s": 169.29198393032013,
+                "cpu_ms": 19.133445546874988
+              },
+              {
+                "rps": 82.5371541515088,
+                "mib_s": 165.0743083030176,
+                "cpu_ms": 19.166874468749985
+              },
+              {
+                "rps": 83.598142969133,
+                "mib_s": 167.196285938266,
+                "cpu_ms": 19.34489723437499
+              }
+            ],
+            "median": {
+              "rps": 83.948167526136,
+              "mib_s": 167.896335052272,
+              "cpu_ms": 19.166874468749985
+            }
+          }
+        }
+      },
+      {
+        "order": 3,
+        "arm": "candidate",
+        "outer_run": 2,
+        "cells": {
+          "async-small": {
+            "requests": 512,
+            "body_bytes": 1024,
+            "concurrency": 64,
+            "asynchronous": true,
+            "stream": false,
+            "take_body_buffers": false,
+            "samples": [
+              {
+                "rps": 1443.26139731353,
+                "mib_s": 1.4094349583139942,
+                "cpu_ms": 1.52907843359375
+              },
+              {
+                "rps": 1393.2753288695899,
+                "mib_s": 1.3606204383492089,
+                "cpu_ms": 1.64144977734375
+              },
+              {
+                "rps": 1562.1038106582796,
+                "mib_s": 1.5254920025959762,
+                "cpu_ms": 1.4162688300781252
+              },
+              {
+                "rps": 1628.6876119828737,
+                "mib_s": 1.590515246077025,
+                "cpu_ms": 1.4056546152343747
+              },
+              {
+                "rps": 1558.9911138832738,
+                "mib_s": 1.5224522596516346,
+                "cpu_ms": 1.4557585273437499
+              }
+            ],
+            "median": {
+              "rps": 1558.9911138832738,
+              "mib_s": 1.5224522596516346,
+              "cpu_ms": 1.4557585273437499
+            }
+          },
+          "async-large": {
+            "requests": 64,
+            "body_bytes": 2097152,
+            "concurrency": 8,
+            "asynchronous": true,
+            "stream": false,
+            "take_body_buffers": false,
+            "samples": [
+              {
+                "rps": 80.58693428546245,
+                "mib_s": 161.1738685709249,
+                "cpu_ms": 19.684062500000003
+              },
+              {
+                "rps": 79.50711334120538,
+                "mib_s": 159.01422668241077,
+                "cpu_ms": 19.869309515625
+              },
+              {
+                "rps": 76.19734256887847,
+                "mib_s": 152.39468513775694,
+                "cpu_ms": 21.5161805625
+              },
+              {
+                "rps": 71.13171955096685,
+                "mib_s": 142.2634391019337,
+                "cpu_ms": 22.92732265625
+              },
+              {
+                "rps": 75.58109533143883,
+                "mib_s": 151.16219066287766,
+                "cpu_ms": 21.3022889375
+              }
+            ],
+            "median": {
+              "rps": 76.19734256887847,
+              "mib_s": 152.39468513775694,
+              "cpu_ms": 21.3022889375
+            }
+          }
+        }
+      },
+      {
+        "order": 4,
+        "arm": "control",
+        "outer_run": 2,
+        "cells": {
+          "async-small": {
+            "requests": 512,
+            "body_bytes": 1024,
+            "concurrency": 64,
+            "asynchronous": true,
+            "stream": false,
+            "take_body_buffers": false,
+            "samples": [
+              {
+                "rps": 1364.5948400775783,
+                "mib_s": 1.33261214851326,
+                "cpu_ms": 1.60649876171875
+              },
+              {
+                "rps": 1509.9443207737058,
+                "mib_s": 1.474555000755572,
+                "cpu_ms": 1.5265761445312498
+              },
+              {
+                "rps": 1483.5761914717223,
+                "mib_s": 1.4488048744841038,
+                "cpu_ms": 1.5506679550781255
+              },
+              {
+                "rps": 1545.209581996661,
+                "mib_s": 1.5089937324186142,
+                "cpu_ms": 1.4585381367187498
+              },
+              {
+                "rps": 1572.8125538807817,
+                "mib_s": 1.5359497596492009,
+                "cpu_ms": 1.4832824257812505
+              }
+            ],
+            "median": {
+              "rps": 1509.9443207737058,
+              "mib_s": 1.474555000755572,
+              "cpu_ms": 1.5265761445312498
+            }
+          },
+          "async-large": {
+            "requests": 64,
+            "body_bytes": 2097152,
+            "concurrency": 8,
+            "asynchronous": true,
+            "stream": false,
+            "take_body_buffers": false,
+            "samples": [
+              {
+                "rps": 77.65373943752,
+                "mib_s": 155.30747887504,
+                "cpu_ms": 20.059687734374997
+              },
+              {
+                "rps": 77.79908167860427,
+                "mib_s": 155.59816335720853,
+                "cpu_ms": 20.76134390625001
+              },
+              {
+                "rps": 78.94931819653547,
+                "mib_s": 157.89863639307094,
+                "cpu_ms": 20.174200968750014
+              },
+              {
+                "rps": 80.93770028680359,
+                "mib_s": 161.87540057360718,
+                "cpu_ms": 19.270481296875
+              },
+              {
+                "rps": 81.99614395454098,
+                "mib_s": 163.99228790908197,
+                "cpu_ms": 19.459724828124997
+              }
+            ],
+            "median": {
+              "rps": 78.94931819653547,
+              "mib_s": 157.89863639307094,
+              "cpu_ms": 20.059687734374997
+            }
+          }
+        }
+      },
+      {
+        "order": 5,
+        "arm": "control",
+        "outer_run": 3,
+        "cells": {
+          "async-small": {
+            "requests": 512,
+            "body_bytes": 1024,
+            "concurrency": 64,
+            "asynchronous": true,
+            "stream": false,
+            "take_body_buffers": false,
+            "samples": [
+              {
+                "rps": 1446.605918240565,
+                "mib_s": 1.4127010920318017,
+                "cpu_ms": 1.544962294921875
+              },
+              {
+                "rps": 1549.1223020990215,
+                "mib_s": 1.5128147481435756,
+                "cpu_ms": 1.4707605039062501
+              },
+              {
+                "rps": 1423.5547881331777,
+                "mib_s": 1.3901902227863063,
+                "cpu_ms": 1.6403648789062504
+              },
+              {
+                "rps": 1531.017765052513,
+                "mib_s": 1.4951345361840946,
+                "cpu_ms": 1.4734676855468753
+              },
+              {
+                "rps": 1555.0815189224988,
+                "mib_s": 1.5186342958227528,
+                "cpu_ms": 1.4665956249999998
+              }
+            ],
+            "median": {
+              "rps": 1531.017765052513,
+              "mib_s": 1.4951345361840946,
+              "cpu_ms": 1.4734676855468753
+            }
+          },
+          "async-large": {
+            "requests": 64,
+            "body_bytes": 2097152,
+            "concurrency": 8,
+            "asynchronous": true,
+            "stream": false,
+            "take_body_buffers": false,
+            "samples": [
+              {
+                "rps": 78.6539546620308,
+                "mib_s": 157.3079093240616,
+                "cpu_ms": 20.12374571875
+              },
+              {
+                "rps": 82.4871349777855,
+                "mib_s": 164.974269955571,
+                "cpu_ms": 19.470881484374996
+              },
+              {
+                "rps": 79.49622210602176,
+                "mib_s": 158.99244421204352,
+                "cpu_ms": 20.086375031249993
+              },
+              {
+                "rps": 73.33236044970234,
+                "mib_s": 146.66472089940467,
+                "cpu_ms": 22.499528531250007
+              },
+              {
+                "rps": 70.18312595741571,
+                "mib_s": 140.36625191483142,
+                "cpu_ms": 23.240330140625016
+              }
+            ],
+            "median": {
+              "rps": 78.6539546620308,
+              "mib_s": 157.3079093240616,
+              "cpu_ms": 20.12374571875
+            }
+          }
+        }
+      },
+      {
+        "order": 6,
+        "arm": "candidate",
+        "outer_run": 3,
+        "cells": {
+          "async-small": {
+            "requests": 512,
+            "body_bytes": 1024,
+            "concurrency": 64,
+            "asynchronous": true,
+            "stream": false,
+            "take_body_buffers": false,
+            "samples": [
+              {
+                "rps": 1381.1649010212495,
+                "mib_s": 1.348793848653564,
+                "cpu_ms": 1.6583716933593753
+              },
+              {
+                "rps": 1384.400429410605,
+                "mib_s": 1.351953544346294,
+                "cpu_ms": 1.6221468183593748
+              },
+              {
+                "rps": 1351.2602889338123,
+                "mib_s": 1.319590125911926,
+                "cpu_ms": 1.6925991250000003
+              },
+              {
+                "rps": 1364.2840751846097,
+                "mib_s": 1.3323086671724704,
+                "cpu_ms": 1.6701733261718748
+              },
+              {
+                "rps": 1383.8528417821763,
+                "mib_s": 1.3514187908029065,
+                "cpu_ms": 1.653382072265625
+              }
+            ],
+            "median": {
+              "rps": 1381.1649010212495,
+              "mib_s": 1.348793848653564,
+              "cpu_ms": 1.6583716933593753
+            }
+          },
+          "async-large": {
+            "requests": 64,
+            "body_bytes": 2097152,
+            "concurrency": 8,
+            "asynchronous": true,
+            "stream": false,
+            "take_body_buffers": false,
+            "samples": [
+              {
+                "rps": 77.92474463082725,
+                "mib_s": 155.8494892616545,
+                "cpu_ms": 20.011253078125012
+              },
+              {
+                "rps": 72.71613534220138,
+                "mib_s": 145.43227068440277,
+                "cpu_ms": 22.409495781249998
+              },
+              {
+                "rps": 71.2031231888248,
+                "mib_s": 142.4062463776496,
+                "cpu_ms": 21.66840000000002
+              },
+              {
+                "rps": 77.57639163344757,
+                "mib_s": 155.15278326689514,
+                "cpu_ms": 20.89732551562498
+              },
+              {
+                "rps": 74.51253133589685,
+                "mib_s": 149.0250626717937,
+                "cpu_ms": 21.758103671875002
+              }
+            ],
+            "median": {
+              "rps": 74.51253133589685,
+              "mib_s": 149.0250626717937,
+              "cpu_ms": 21.66840000000002
+            }
+          }
+        }
+      }
+    ],
+    "interpretation": "Outer ranges overlap in both cells; this independent recheck does not establish a stable end-to-end throughput or CPU improvement."
+  }
+}

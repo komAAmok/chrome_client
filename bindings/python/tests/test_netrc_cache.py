@@ -266,6 +266,7 @@ class NetrcCacheTests(unittest.TestCase):
             self.assertEqual(decoded, "alice:secret")
         finally:
             server.shutdown()
+            server.server_close()
             thread.join(timeout=5)
 
 

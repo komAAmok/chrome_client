@@ -181,9 +181,9 @@ complete 1 次，即 `4 + 2 x chunk 数`。读缓冲固定 32 KiB（`request.cc:
 
 | 事实 | 证据 |
 | --- | --- |
-| 9 个目标**全部**有已配置的构建目录（`build.ninja` 存在） | `/home/sj/chromium/src/out/MiniCronet-{linux-x86_64,linux-x86,linux-arm64,linux-armv7,macos-x86_64,macos-arm64,win-x86,win-x86_64,win-arm64}` |
-| 交叉工具链在位且完整 | `toolchains/` 共 13 GB，内含 `SDK/` 与 `toolchain.cmake`（osxcross 本体，macOS 两目标用）；Windows 三目标用的 `xwin-winsysroot` 在 `/home/sj/chromium/` 下 |
-| ninja 在位 | `/home/sj/chromium/src/third_party/ninja/ninja` |
+| 9 个目标**全部**有已配置的构建目录（`build.ninja` 存在） | `$CHROMIUM_SRC/out/MiniCronet-{linux-x86_64,linux-x86,linux-arm64,linux-armv7,macos-x86_64,macos-arm64,win-x86,win-x86_64,win-arm64}` |
+| 交叉工具链在位且完整 | `$CHROMIUM_TOOLCHAIN` 下的 macOS SDK/osxcross 与 Windows `xwin-winsysroot` |
+| ninja 在位 | `$CHROMIUM_SRC/third_party/ninja/ninja` |
 | 9 个 manifest 都带 `core_sources_sha256` | `grep -l core_sources_sha256 core/binaries/*/manifest.json` = 9；`audit-core-source-fingerprint.py:58-95` 逐个比对，所以改一处 Core 源码会让 9 个 manifest **全部**变红，除非 9 个产物一起重建并重新记录（`--record` 只改哈希不重建就是撒谎） |
 
 所以真正的约束**不是能力，而是成本**：`ninja -n libminicronet.so` 在 linux-x86_64 目录里第一步就是 `Regenerating ninja files`，说明该目录相对当前树已过期——`gn gen` 之后要重编多少、每个平台多久，现在没有数字，必须先跑一次才知道。

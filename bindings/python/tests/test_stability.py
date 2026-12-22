@@ -296,6 +296,7 @@ class StabilityTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        cls.server.server_close()
         cls.ws_server.close()
         if cls.wss_server is not None:
             cls.wss_server.close()

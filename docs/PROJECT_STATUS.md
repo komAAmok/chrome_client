@@ -1571,14 +1571,14 @@ Core 的 `Request::OnAuthRequired` 一次都不执行。逐层证据与调用点
 | `tools/audit-pypi-metadata.sh` 的扩展分界断言 | `abi3-py3N`（N=9）== facade 的 `(3, M)`（M=9），另断言 py36 仍 `=0.15.1`+`abi3-py36`、现代 crate 不得用 `abi3-py37/38`、pyo3 必须 `=` pin | 是 |
 | 真 Python 3.9 上安装并实发一次请求 | `build-wheels.yml` 的 `python39-smoke`；已进 `publish.needs`，装不上的轮子无法发布 | 是（需要构建产物） |
 | 扩展可 import 且能发一次真实请求与一次真实 WebSocket | 通过。ABI 18 起这一项多发一条分帧 WebSocket：HTTP 一条路径看不见 `PyEngine.websocket` 少了两个必传关键字，也看不见事件元组只有 4 个元素 | 是 |
-| `tools/audit-core-linux.sh` | 通过（体积上限 8,850,000；Linux 四目标最大 8,666,672） | 否，需 Chromium 树 |
-| 9 个平台构建 | 全部通过 | 否，需 Chromium 树与交叉工具链 |
+| `tools/audit-core-linux.sh` | 通过（体积上限 8,880,000；Linux 四目标最大 8,703,536） | 是 |
+| 9 个平台构建 | 本轮 9/9 构建与安装通过；来源指纹、ABI/导出及 payload 门禁通过 | 是（需 Chromium 树与交叉工具链） |
 | `tools/generate-profile-table.py` | 重新生成与已提交表逐字节一致 | 否，未接入 |
-| `tools/audit-padding-rule.py` | 146 组 profile/协议：86–118 固定宽度、119–123 条件、124+ 永不；**并断言编译进 Core 的表里 `client_hello_padding_length` 全为 0**（宽度是规则的输出，不是配置值） | 是 |
-| `tools/audit-tls-version-range.py` | 73 个 profile：86–97 下限 TLS1、98+ TLS1_2，读生成表而非 JSON 输入 | 是 |
-| `tools/audit-h1-alps-absence.py` | 73 个 profile：h1 从不发 ALPS、h2 从 91 起发；参考抓包集存在时额外做 wire 对比，缺失时打印 SKIP | 是 |
-| `tools/audit-h3-profile-support.py` | 73 个 profile，86–92 标为不支持 H3，其余支持 | 是 |
-| `tools/audit-profile-probes.sh` | `profile_feature_probe`（含 chrome_92/93 的 H3 边界）与 `profile_isolation_probe`（86–157 全区间）真实运行通过；`profile_state_isolation_probe` 的 HTTP/HTTPS harness 已补在 `tools/profile_state_harness.py` 并自测通过，但本机缺完整 Chromium 树，probe 本身仍未构建/运行 | 否，需 Chromium 树 |
+| `tools/audit-padding-rule.py` | 148 组 profile/协议：86–118 固定宽度、119–123 条件、124+ 永不；**并断言编译进 Core 的表里 `client_hello_padding_length` 全为 0**（宽度是规则的输出，不是配置值） | 是 |
+| `tools/audit-tls-version-range.py` | 74 个 profile：86–97 下限 TLS1、98+ TLS1_2，读生成表而非 JSON 输入 | 是 |
+| `tools/audit-h1-alps-absence.py` | 74 个 profile：h1 从不发 ALPS、h2 从 91 起发；参考抓包集存在时额外做 wire 对比，缺失时打印 SKIP | 是 |
+| `tools/audit-h3-profile-support.py` | 74 个 profile，86–92 标为不支持 H3，其余支持 | 是 |
+| `tools/audit-profile-probes.sh` | feature boundary、profile isolation（Chrome 86–159）和 state isolation 全部实际运行通过 | 是 |
 | `tools/verify-wire-capture.py` | chrome_152 `wire_verified: true` | 否，需抓包 |
 | `tools/inspect-client-hello.py` | 11 个 profile 改动前后指纹一致 | 否，需已构建扩展 |
 
@@ -1896,3 +1896,16 @@ body 在并发 8 时由 117.1 提至 161.6 MiB/s，CPU 从 32.65 降至 17.61 ms
 扩展同步完整读取为 167.2/165.5 MiB/s、异步完整读取为 170.4/166.1 MiB/s，其他
 2 MiB 流式与 take-buffer 项也处在重跑区间内。现代样本区间重叠，只确认拷贝减少，
 不宣称现代扩展有吞吐提升。
+
+### Async response 完成路径（2026-12-22）
+
+现代与 cp36 扩展现在在 async pump 和同步手动重定向等待器中，都在同一个 response_future
+锁区间里检查并移除已完成 future，每次完成少一次 Mutex 获取；HTTP 版本和 ECH 状态直接取自
+已经交付的 Response，使用 OnceLock 暂存并由 facade 一次取回，避免两次额外 ABI getter。没有
+改动 ABI 或六字段事件形状。
+两组换序 loopback A/B 的中位吞吐方向不一致、外层区间相交，所以不记录稳定吞吐提升；
+原始样本与具体范围见 docs/PERF_BINDING_LAYER_PROGRESS.md 第 22 节和
+docs/perf/async-response-hotpath-20261222.json。现代/cp36 release、clippy、Rust 测试、
+913 项 Python 测试（1 跳过）在同步等待器调整后完整通过，Rust workspace tests、clippy 与
+cp36 artifact audit 也通过。测试 fixture 现于 shutdown 后关闭监听 socket；第二轮完整套件退出时
+未再报告这些 fixture 的 socket 泄漏。

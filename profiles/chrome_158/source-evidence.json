@@ -7,7 +7,7 @@
   "boringssl_revision": "ea9f3a34c3977144c45d272be81842fd891a0bdb",
   "quiche_revision": "132bfd90ea370faeacee616c70d10210bb12ba66",
   "source": "fetched from chromium.googlesource.com at the tag above",
-  "note": "The wire capture was collected from 158.0.8127.37, while the source baseline is the release line latest tag 158.0.8127.99, as section 9 requires. The two tags share boringssl_revision and quiche_revision, and every audited chromium file except base/rand_util.cc is byte-identical between them; the ledger below is the .99 revision.",
+  "note": "The wire capture was collected from 158.0.8127.37. The source-evidence ledger is recorded against tag 158.0.8127.99. On 2026-12-22, the profile source audit resolved 158.0.8127.138 as the latest tag and found all nine audited source files plus the BoringSSL and QUICHE revisions identical to this ledger. The .99 ledger is retained because the latest-tag audit found no audited source change to record; .99 is not claimed to be the latest tag.",
   "source_files": {
     "alpn": {
       "bytes": 19125,

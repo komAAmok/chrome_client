@@ -264,9 +264,9 @@ struct PyResponse {
     /// The protocol the connection actually used; None when the Core does not
     /// know (a response served from the HTTP cache).
     http_version: Option<&'static str>,
-    /// Whether Encrypted ClientHello was used. The facade reads this off the
-    /// head object, so the 3.6 extension needs it for the same reason the
-    /// modern one does -- without it Response.ech_status is always None.
+    /// Whether Encrypted ClientHello was used. The synchronous facade reads
+    /// this from the native Response object; the async path carries the same
+    /// value with its response event.
     ech_status: Option<&'static str>,
 }
 
@@ -315,6 +315,7 @@ struct PyRequest {
     inner: minicronet::Request,
     response_future: Mutex<Option<ResponseFuture>>,
     body_stream: Mutex<Option<ResponseStream>>,
+    response_metadata: std::sync::OnceLock<(Option<&'static str>, Option<&'static str>)>,
     notify_scheduled: Arc<AtomicBool>,
     done: AtomicBool,
 }
@@ -498,32 +499,32 @@ impl PyRequest {
                 fields,
             )));
         }
-        let response = self
-            .response_future
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_mut()
-            .and_then(ResponseFuture::try_take);
-        if let Some(response) = response {
-            self.response_future
+        let response = {
+            let mut future = self
+                .response_future
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let response = future.as_mut().and_then(ResponseFuture::try_take);
+            if response.is_some() {
+                future.take();
+            }
+            response
+        };
+        if let Some(response) = response {
             return Ok(Some(match response {
                 Ok(response) => {
+                    let _ = self.response_metadata.set((
+                        http_version_name(response.http_version),
+                        ech_status_name(response.ech_status),
+                    ));
                     *self
                         .body_stream
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(response.body);
                     // The reason phrase and the parsed fields ride along in this
                     // event, because the response head they came from is consumed
-                    // right here. Filling element 4 with None and element 5 with
-                    // an empty Vec -- what this crate did -- left the facade with
-                    // no way to learn either, so on the cp36 wheel every
-                    // asynchronous response re-parsed the raw header block in
-                    // Python, which is the one thing the facade must not do
-                    // (AGENTS.md 1.1). The tuple keeps its six elements, so no
-                    // other unpack site changes.
+                    // right here. Protocol and ECH metadata are stashed with
+                    // the head so the facade fetches both with one native call.
                     let fields = response
                         .header_fields
                         .into_iter()
@@ -643,23 +644,17 @@ impl PyRequest {
         })
     }
 
-    /// Whether Encrypted ClientHello was used, once a response has started.
-    fn ech_status(&self) -> Option<&'static str> {
-        self.inner.ech_status().map(|value| match value {
-            EchStatus::Success => "success",
-            EchStatus::Rejected => "rejected",
-            EchStatus::NotAttempted => "not_attempted",
-        })
+    /// Returns the protocol and ECH metadata captured with the response event.
+    fn response_metadata(&self) -> (Option<&'static str>, Option<&'static str>) {
+        self.response_metadata
+            .get()
+            .copied()
+            .unwrap_or((None, None))
     }
 
     /// The reason phrase the Core extracted, if a response has started.
     fn reason_phrase(&self) -> Option<String> {
         self.inner.response_head().map(|head| head.reason_phrase)
-    }
-
-    /// The protocol the connection used, or None when the Core does not know.
-    fn http_version(&self) -> Option<&'static str> {
-        http_version_name(self.inner.negotiated_protocol()?)
     }
 
     /// Read-side queue measurements: (queued, peak, pauses, paused).
@@ -708,17 +703,18 @@ impl PyRequest {
                 if let Some(hop) = self.inner.take_redirect() {
                     return Ok(Waited::Hop(hop));
                 }
-                let taken = self
-                    .response_future
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .as_mut()
-                    .and_then(ResponseFuture::try_take);
-                if let Some(result) = taken {
-                    self.response_future
+                let taken = {
+                    let mut future = self
+                        .response_future
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .take();
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let response = future.as_mut().and_then(ResponseFuture::try_take);
+                    if response.is_some() {
+                        future.take();
+                    }
+                    response
+                };
+                if let Some(result) = taken {
                     let response = match result {
                         Ok(response) => response,
                         Err(err) => {
@@ -1242,6 +1238,7 @@ impl PyEngine {
             inner: self.inner.request(config).map_err(error)?,
             response_future: Mutex::new(None),
             body_stream: Mutex::new(None),
+            response_metadata: std::sync::OnceLock::new(),
             notify_scheduled: Arc::new(AtomicBool::new(false)),
             done: AtomicBool::new(false),
         })

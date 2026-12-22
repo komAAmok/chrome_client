@@ -217,6 +217,7 @@ class Base(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        cls.server.server_close()
         cls.thread.join(timeout=5)
 
     @staticmethod
@@ -494,6 +495,7 @@ class ProxyTests(Base):
     @classmethod
     def tearDownClass(cls):
         cls.proxy.shutdown()
+        cls.proxy.server_close()
         cls.proxy_thread.join(timeout=5)
         super(ProxyTests, cls).tearDownClass()
 
@@ -2889,6 +2891,7 @@ class TlsServer(object):
 
     def close(self):
         self._server.shutdown()
+        self._server.server_close()
 
 
 @unittest.skipUnless(_HAS_CRYPTOGRAPHY, "needs the cryptography package")
@@ -4033,6 +4036,18 @@ class SilentLossRegressionTests(unittest.TestCase):
             response = session.get(self.base + "/")
             self.assertEqual(response.http_version, "HTTP/1.1")
 
+    def test_async_response_protocol_metadata_matches_sync(self):
+        with chrome_client.Session() as session:
+            sync = session.get(self.base + "/")
+
+        async def run():
+            async with chrome_client.AsyncSession() as session:
+                response = await session.get(self.base + "/")
+                self.assertEqual(response.http_version, sync.http_version)
+                self.assertEqual(response.ech_status, sync.ech_status)
+
+        asyncio.run(run())
+
     def test_priority_rejects_an_int_with_a_clear_error(self):
         """The stub advertised Optional[int]; the Core parses strings."""
         with chrome_client.Session() as session:
@@ -4257,6 +4272,7 @@ class ProxyAuthenticationTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.proxy.shutdown()
+        cls.proxy.server_close()
         cls.proxy_thread.join(timeout=5)
 
     def test_challenge_with_a_realm_authenticates(self):
@@ -4330,6 +4346,7 @@ class ProxyRegressionTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.proxy.shutdown()
+        cls.proxy.server_close()
         cls.proxy_thread.join(timeout=5)
 
     def test_session_proxy_constructor_is_used(self):
@@ -4713,6 +4730,7 @@ class NativeProxyRuleTests(unittest.TestCase):
                 self.assertEqual(response.text, "proxied:" + target, rule)
         finally:
             proxy.shutdown()
+            proxy.server_close()
             proxy_thread.join(timeout=5)
 
 class ProxyURLPortTests(unittest.TestCase):
@@ -4793,6 +4811,7 @@ class ProxyCredentialScopeTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.proxy.shutdown()
+        cls.proxy.server_close()
         cls.proxy_thread.join(timeout=5)
 
     def test_credentials_follow_only_the_session_proxy(self):
@@ -4881,6 +4900,7 @@ class ProxyCredentialScopeTests(unittest.TestCase):
                     pass
         finally:
             challenger.shutdown()
+            challenger.server_close()
             challenger_thread.join(timeout=5)
         self.assertTrue(Challenger.seen, "the per-request proxy was never used")
         self.assertEqual([value for value in Challenger.seen if value is not None], [])
@@ -4923,6 +4943,7 @@ class ProxyCredentialScopeTests(unittest.TestCase):
                     pass
         finally:
             challenger.shutdown()
+            challenger.server_close()
             challenger_thread.join(timeout=5)
         self.assertTrue(Challenger.seen, "the per-request proxy was never used")
         self.assertEqual([value for value in Challenger.seen if value is not None], [])
@@ -4964,6 +4985,7 @@ class ProxyCredentialScopeTests(unittest.TestCase):
                     pass
         finally:
             challenger.shutdown()
+            challenger.server_close()
             challenger_thread.join(timeout=5)
         self.assertTrue(Challenger.seen, "the per-request proxy was never used")
         self.assertEqual([value for value in Challenger.seen if value is not None], [])
@@ -4995,6 +5017,7 @@ class ProxyCredentialScopeTests(unittest.TestCase):
         finally:
             AuthProxyHandler.do_GET = original
             proxy.shutdown()
+            proxy.server_close()
             proxy_thread.join(timeout=5)
         self.assertEqual(response.status_code, 200)
         self.assertTrue(any(value for value in received), received)
@@ -5317,6 +5340,7 @@ class AsyncReleaseWithoutLoopTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        cls.server.server_close()
         cls.thread.join(timeout=5)
 
     def test_close_after_the_loop_stopped(self):

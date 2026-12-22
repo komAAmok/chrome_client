@@ -21,10 +21,10 @@
     "seconds": 0.151
   },
   "core_version": "0.2.24",
-  "facade_path": "/home/sj/\u684c\u9762/chrome_client/bindings/python/chrome_client/__init__.py",
+  "facade_path": "bindings/python/chrome_client/__init__.py",
   "fixture_process": true,
   "native_module": "chrome_client_native",
-  "native_path": "/home/sj/\u684c\u9762/chrome_client/target/release/libchrome_client_native.so",
+  "native_path": "target/release/libchrome_client_native.so",
   "python": "3.12.3",
   "server": "http://127.0.0.1:43021",
   "stalled_consumer_isolation": {

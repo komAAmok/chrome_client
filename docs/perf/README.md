@@ -8,6 +8,7 @@
 | `leak-after-fix-churn.json` | 上述的 `churn-nogc` 单形态明细 | `tools/leak-hunt.py` |
 | `repro_churn_nogc.py` | 该形态的最小复现（自带服务器） | 由 `leak-hunt.py` 生成 |
 | `ab-gate-0.2.11/` | 两处 P0 修复的并发 A/B，含换序复测 | `tools/concurrency-ab.py` + `tools/mtls-concurrency.py` + `tools/perf-ab-summary.py` |
+| `async-response-hotpath-20261222.json` | async response 完成路径锁与元数据 getter 的两组换序 A/B 原始样本 | `tools/bench-body-handoff.py` |
 
 每条记录都可以用对应工具重跑；`ab-gate-0.2.11/summary*.json` 由原始 JSON 重算，
 不手抄数字。

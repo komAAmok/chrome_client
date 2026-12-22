@@ -2410,11 +2410,7 @@ class _AsyncState(object):
                 # UNKNOWN, not for one binding's gap.
                 self.reason_phrase = message
                 self.header_fields = fields or None
-                # These two are still getters: neither the protocol nor the ECH
-                # status is part of the response head, and widening the tuple
-                # would change a shape several places unpack positionally.
-                self.http_version = self.request.http_version()
-                self.ech_status = self.request.ech_status()
+                self.http_version, self.ech_status = self.request.response_metadata()
                 if self.stream:
                     self._signal()
             elif kind == "redirect":
