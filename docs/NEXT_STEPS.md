@@ -1452,32 +1452,18 @@ live_connections: 5 / 1 / 4   （凑不满 6 条，无法比对）
 `chromium_revision` 与 `CHROMIUM_REVISION` 一致。要真正证明二进制来自这份源码，
 需要一条能跑 Chromium 构建的 CI 路径：重建 → 比对 → 记录，或对产物签名/attestation。
 
-## 待办：Linux 交叉构建的 pkgconf 未进仓库
+## 交叉编译环境已锁定（2026-12-22）
 
-`linux-x86` / `linux-arm64` 的交叉构建需要 `pkg-config`（gn 为 NSS 调用它）。
-**获取方式已文档化**，见 [`BUILD.md`](BUILD.md) 的「Linux cross-builds need
-pkg-config」一节：从发行版取三个 deb、解包到仓库外、用
-`MINICRONET_PKGCONF_DIR` 指过去即可。仓库里不放这份工具（它是发行版包，
-不属于本项目的产物）。
+[`cross-toolchain-lock.json`](../toolchains/cross-toolchain-lock.json) 记录 Ubuntu 24.04
+x86_64 host 包版本与 SHA-256、Rust 1.99.1 的九个 target、固定 Chromium revision 下的 Linux
+sysroot，以及 Windows/macOS SDK 快照指纹。[`prepare-cross-build.sh`](../tools/prepare-cross-build.sh)
+安装 Rust target、缺失的 i386/ARMhf sysroot 和锁定的 pkgconf/ripgrep；
+[`check-cross-toolchains.py`](../tools/check-cross-toolchains.py) 校验完整环境。当前 build host
+完整校验通过。
 
-```bash
-MINICRONET_PKGCONF_DIR=/tmp/pkgconf/root tools/build-core-linux-arm64.sh
-```
-
-两条**实测**结论，都与旧版本文档不同：
-
-- `PKG_CONFIG_LIBDIR` **不需要设置**。旧文档要求显式指向
-  `.../debian_bullseye_<arch>-sysroot/usr/lib/pkgconfig`，但
-  `build/config/linux/pkg-config.py` 会自己从 `--sysroot` 推导并覆盖这个变量。
-  用 `/nonexistent/bogus/path` 覆盖它仍然构建成功，且产物与不设置时逐字节相同
-  （`069276f884924c4f`）。
-- 不要设置 `PKG_CONFIG_SYSROOT_DIR`：gn 自己会传 `--sysroot`，再设一次会拼出双
-  前缀（`.../sysroot/home/.../sysroot/usr/include/nss`），构建死在
-  `pk11pub.h: file not found`。这一条已复现确认。
-
-剩余项只是「要不要把 deb 也纳入仓库以支持离线构建」，不是「命令未知」。
-
-完成条件是每项都有命令输出或目标机报告；“文件存在”不等于“平台支持完成”。
+Windows SDK/MSVC 与 macOS SDK/osxcross payload 较大，不进 Git；新机器需从可信的外部归档
+恢复锁定快照。仓库还没有为这些快照配置自动下载地址。Windows 匹配的上游安装清单尚未恢复，
+macOS 生成输入也未形成干净重建链，因此这两组目前是内容指纹锁定，不宣称可从上游零开始重建。
 
 ## 本轮实测：并发瓶颈已归因到 Chromium 侧，批量唤醒是唯一剩下的结构项（2026-11-26）
 

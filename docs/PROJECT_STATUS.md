@@ -992,13 +992,11 @@ is the new one」。同一条检查也覆盖了历史上 `core_version()` 长期
 `test_compat.CertificateErrorTests`。那 8 个用例只需要本地生成证书，不依赖外网，可以直接在
 目标机上跑；断言里的 `assertNotIn("ERR_ABORTED", message)` 就是为此写的。
 
-Linux x86/ARM64 交叉编译需要 `pkg-config`（gn 为 NSS 调用它）。仓库外的 deb 在
-`new/.tools/pkgconf/`，展开后用 `MINICRONET_PKGCONF_DIR` 指向解包目录：
-
-```sh
-cd new/.tools/pkgconf && mkdir -p root && for deb in *.deb; do dpkg-deb -x "$deb" root/; done
-MINICRONET_PKGCONF_DIR=$PWD/root tools/build-core-linux-arm64.sh
-```
+Linux 交叉编译的 pkgconf 与 ripgrep 版本和 SHA-256 已记录在
+[`cross-toolchain-lock.json`](../toolchains/cross-toolchain-lock.json)。新机器运行
+[`prepare-cross-build.sh`](../tools/prepare-cross-build.sh) 即可安装固定版本；完整 host 与
+SDK 检查由 [`check-cross-toolchains.py`](../tools/check-cross-toolchains.py) 执行。Windows/macOS
+大型 SDK 快照仍需从可信外部归档恢复；仓库尚无自动下载地址，内容指纹在锁文件里。
 
 ### NSS 保留（已决策，不再是阻塞）
 
@@ -1062,9 +1060,8 @@ MINICRONET_PKGCONF_DIR=$PWD/root tools/build-core-linux-arm64.sh
   `tools/sync-core.sh` 因此只在这台机器上通过、在任何干净克隆上都会 `die`；现已迁入
   `core/source/`，并由 `tools/audit-core-inputs.sh` 与 `sync-core.sh` 的安装后置校验
   双向守住（见下）
-- Linux x86/ARM64 交叉编译目前还依赖 `new/.tools/pkgconf` 的 deb（通过
-  `MINICRONET_PKGCONF_DIR` 指向解包目录），因为 gn 为 NSS 调用 `pkg-config`；
-  仓库里没有这一层，换机器需要先解包，见上文「证书错误码修复的跨平台验收状态」
+- Windows SDK/MSVC 与 macOS SDK/osxcross 目前以快照内容指纹锁定，仍需从可信外部归档恢复；
+  对应上游输入尚未形成可从零重建的完整链路。
 
 ### 阶段 5：profile v2 剩余专题
 
@@ -1466,7 +1463,7 @@ pinned profile」改为**抛 `ImpersonateError`**，必须给出精确的 `chrom
 - 8 个平台 Core 已按上述 Core 源码改动全部重建并刷新 manifest。
 
 仍未闭合、已记入 `NEXT_STEPS.md` 的：ABI v9 协商协议、ABI v9 逐请求/会话级 DNS 配置、32 位布局的 CI 执行路径、
-产物来源证明（重建比对/签名）、Linux 交叉构建的 pkgconf 迁移、git 历史瘦身。
+产物来源证明（重建比对/签名）、Windows/macOS SDK 快照的上游来源与干净重建链、git 历史瘦身。
 
 ## 代理认证修复（2026-09-24）
 

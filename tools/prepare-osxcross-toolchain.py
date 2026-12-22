@@ -2,15 +2,12 @@
 """Expose an osxcross SDK as Chromium's hermetic Xcode layout."""
 
 import plistlib
+import json
 import subprocess
 import sys
 from pathlib import Path
 
-
-SDK_VERSION = "26.5"
-SDK_BUILD = "25F70"
-XCODE_VERSION = "26.5"
-XCODE_BUILD = "17F42"
+LOCK_PATH = Path(__file__).resolve().parents[1] / "toolchains" / "cross-toolchain-lock.json"
 
 
 def fail(message: str) -> None:
@@ -34,7 +31,13 @@ def main() -> None:
 
     target = Path(sys.argv[1]).resolve()
     chromium = Path(sys.argv[2]).resolve()
-    sdk = target / "SDK" / f"MacOSX{SDK_VERSION}.sdk"
+    lock = json.loads(LOCK_PATH.read_text())
+    macos = lock["macos"]
+    sdk_version = macos["sdk_version"]
+    sdk_build = macos["sdk_build"]
+    xcode_version = macos["xcode_version"]
+    xcode_build = macos["xcode_build"]
+    sdk = target / "SDK" / f"MacOSX{sdk_version}.sdk"
     clang_runtime = (
         chromium
         / "third_party"
@@ -77,10 +80,10 @@ def main() -> None:
     with system_version_path.open("rb") as stream:
         system_version = plistlib.load(stream)
     if (
-        sdk_settings.get("Version") != SDK_VERSION
-        or system_version.get("ProductBuildVersion") != SDK_BUILD
+        sdk_settings.get("Version") != sdk_version
+        or system_version.get("ProductBuildVersion") != sdk_build
     ):
-        fail(f"expected macOS SDK {SDK_VERSION} ({SDK_BUILD})")
+        fail(f"expected macOS SDK {sdk_version} ({sdk_build})")
 
     result = subprocess.run(
         (readobj, "--file-headers", clang_runtime),
@@ -100,8 +103,8 @@ def main() -> None:
     contents = xcode / "Contents"
     contents.mkdir(parents=True, exist_ok=True)
     version = {
-        "CFBundleShortVersionString": XCODE_VERSION,
-        "ProductBuildVersion": XCODE_BUILD,
+        "CFBundleShortVersionString": xcode_version,
+        "ProductBuildVersion": xcode_build,
     }
     version_path = contents / "version.plist"
     encoded = plistlib.dumps(version, fmt=plistlib.FMT_XML, sort_keys=True)
@@ -118,7 +121,7 @@ def main() -> None:
         target / "bin",
     )
 
-    print(f"Prepared Chromium macOS SDK {SDK_VERSION} from {target}")
+    print(f"Prepared Chromium macOS SDK {sdk_version} from {target}")
 
 
 if __name__ == "__main__":

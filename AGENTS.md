@@ -260,6 +260,7 @@ python3 tools/audit-python-typing.py
 python3 tools/audit-binding-surface.py
 tools/audit-core-binaries.sh
 tools/audit-core-inputs.sh
+python3 tools/check-cross-toolchains.py --lock-only
 # Whether each artifact was built from the sources this tree holds now. The
 # manifests carry core_sources_sha256 for exactly this comparison; without it
 # an edited core/source/*.cc and its stale .so look identical to every other

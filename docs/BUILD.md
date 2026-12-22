@@ -121,36 +121,20 @@ wrong command.
 `python3 tools/record-core-build-args.py --check` guard against a rebuild that
 silently changes the configuration.
 
-### Linux cross-builds need pkg-config
+### Pinned cross-build tools
 
-`gn` invokes `pkg-config` for NSS (`build/config/linux/nss/BUILD.gn`), and the
-Linux cross targets have no system one. The package is deliberately **not**
-vendored here; fetch and unpack it outside the repository:
+pkg-config is required when GN resolves NSS for Linux and macOS targets. The exact host packages, Rust version and targets, Chromium revision, sysroots, and Windows/macOS SDK snapshots are recorded in [`CROSS_TOOLCHAINS.md`](CROSS_TOOLCHAINS.md). On a new Ubuntu 24.04 x86_64 build host, bootstrap the locked Rust targets and host tools with:
 
-```sh
-mkdir -p /tmp/pkgconf && cd /tmp/pkgconf
-apt-get download pkgconf pkgconf-bin libpkgconf3   # or copy the three .debs
-mkdir -p root && for deb in *.deb; do dpkg-deb -x "$deb" root/; done
-```
+    tools/prepare-cross-build.sh
 
-Then point `MINICRONET_PKGCONF_DIR` at the unpacked root:
+The script downloads the exact Debian package versions and verifies their hashes. Build scripts add the unpacked pkg-config and rg binaries to PATH automatically; an explicit MINICRONET_PKGCONF_DIR still overrides the default. Restore the Windows and macOS payloads to the paths in CROSS_TOOLCHAINS.md, then verify the complete environment with `python3 tools/check-cross-toolchains.py`.
 
-```sh
-MINICRONET_PKGCONF_DIR=/tmp/pkgconf/root tools/build-core-linux-x86.sh
-MINICRONET_PKGCONF_DIR=/tmp/pkgconf/root tools/build-core-linux-arm64.sh
-```
+For a manual package override, unpack the locked pkgconf, pkgconf-bin and libpkgconf3 packages outside the repository and point MINICRONET_PKGCONF_DIR at the resulting root:
 
-The scripts put `$MINICRONET_PKGCONF_DIR/usr/bin` on `PATH` and
-`$MINICRONET_PKGCONF_DIR/usr/lib/x86_64-linux-gnu` on `LD_LIBRARY_PATH`, which
-is what `libpkgconf.so.3` needs; running the unpacked `pkg-config` directly
-without that fails with "cannot open shared object file".
+    MINICRONET_PKGCONF_DIR=/tmp/pkgconf/root tools/build-core-linux-x86.sh
+    MINICRONET_PKGCONF_DIR=/tmp/pkgconf/root tools/build-core-linux-arm64.sh
 
-Do **not** set `PKG_CONFIG_SYSROOT_DIR`. Chromium's `build/config/linux/pkg-config.py`
-already passes `--sysroot` and computes `PKG_CONFIG_LIBDIR` from it, so a second
-prefix yields `.../sysroot/<checkout>/build/linux/debian_bullseye_i386-sysroot/usr/include/nss`
-and the build dies on `pk11pub.h: file not found`.
+The scripts put the pkgconf root's usr/bin on PATH and usr/lib/x86_64-linux-gnu on LD_LIBRARY_PATH, which is what libpkgconf.so.3 needs; running the unpacked pkg-config directly without that fails with a missing shared library error.
 
-`PKG_CONFIG_LIBDIR` does not need to be set either: the wrapper overwrites it
-from the sysroot it is given. Verified by building `linux-x86` with
-`PKG_CONFIG_LIBDIR=/nonexistent/bogus/path` and getting a byte-identical
-artifact (`069276f884924c4f`).
+Do not set PKG_CONFIG_SYSROOT_DIR. Chromium's build/config/linux/pkg-config.py already passes --sysroot and computes PKG_CONFIG_LIBDIR from it, so a second prefix yields a doubled sysroot path and the build fails to find NSS headers. PKG_CONFIG_LIBDIR does not need to be set either: Chromium's wrapper overwrites it from the supplied sysroot.
+This was verified by setting PKG_CONFIG_LIBDIR to a nonexistent path and rebuilding linux-x86; the output remained byte-identical (artifact prefix 069276f884924c4f).

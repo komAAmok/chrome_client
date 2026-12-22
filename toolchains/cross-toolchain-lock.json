@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "host": {
+    "os": "ubuntu",
+    "release": "24.04",
+    "architecture": "x86_64",
+    "python_version": "3.12.3",
+    "packages": [
+      {
+        "name": "pkgconf",
+        "version": "1.8.1-2build1",
+        "sha256": "834a58031069d97d7cfb8b2f5bfd5effc69cecf7f30cc362071875f1f8dc1828",
+        "group": "pkgconf"
+      },
+      {
+        "name": "pkgconf-bin",
+        "version": "1.8.1-2build1",
+        "sha256": "7a812f05ee1610154b433e2ad54f6e4163fcbb306b9fb31afe959afb2e5e1545",
+        "group": "pkgconf"
+      },
+      {
+        "name": "libpkgconf3",
+        "version": "1.8.1-2build1",
+        "sha256": "fc3a57e8f931ec06cb7c51acc56878f1fec247ff02a7adcab26905c2faeb2792",
+        "group": "pkgconf"
+      },
+      {
+        "name": "ripgrep",
+        "version": "14.1.0-1",
+        "sha256": "c5ae63c7bee915b1cfc9f0bd07c55b4ce7f2bcd1133cba4da56719aac26101a4",
+        "group": "rg"
+      }
+    ]
+  },
+  "chromium": {
+    "revision_file": "CHROMIUM_REVISION",
+    "linux_sysroots": ["i386", "armhf", "arm64"],
+    "build_tools": "GN, Ninja, clang, lld, and llvm-objcopy come from this checkout"
+  },
+  "rust": {
+    "targets": [
+      "x86_64-unknown-linux-gnu",
+      "i686-unknown-linux-gnu",
+      "armv7-unknown-linux-gnueabihf",
+      "aarch64-unknown-linux-gnu",
+      "i686-pc-windows-msvc",
+      "x86_64-pc-windows-msvc",
+      "aarch64-pc-windows-msvc",
+      "x86_64-apple-darwin",
+      "aarch64-apple-darwin"
+    ]
+  },
+  "windows": {
+    "sdk_version": "10.0.28000",
+    "chromium_sdk_version": "10.0.28000.0",
+    "msvc_version": "14.51",
+    "clang_runtime_version": "24",
+    "winsysroot_dir": "xwin-winsysroot",
+    "provisioning": "artifact-snapshot-only",
+    "provenance_note": "The SDK/MSVC pair is present in the validated tree, but the matching xwin/Visual Studio package manifest was not recovered. Do not claim a from-scratch installer until provenance is added.",
+    "tree_sha256": "6522c212b7b3fa7fc083ed2f0b37951719d4b8a734ae612aed01329cad60cf3d"
+  },
+  "macos": {
+    "sdk_version": "26.5",
+    "sdk_build": "25F70",
+    "xcode_version": "26.5",
+    "xcode_build": "17F42",
+    "minimum_deployment_target": "13.0",
+    "osxcross_source": {
+      "url": "https://github.com/tpoechtrager/osxcross.git",
+      "commit": "27d21e4977c9751d01199c7a226a6faf494c3dd9",
+      "rebuildability": "artifact-snapshot-only",
+      "provenance_note": "The installed target includes generated and locally modified dependency trees; its content fingerprint is the reproducibility boundary until those build inputs are committed."
+    },
+    "sdk_archive": {
+      "filename": "MacOSX26.5.sdk.tar.xz",
+      "sha256": "4c6492526c8ef888d8c1d53ec5b3450f91c2b2d4422249681758d2a0c9f58ec6"
+    },
+    "target_dir": "toolchains/osxcross-target",
+    "tree_sha256": "a5f47dcef20356390d7be65230de08b154869ff081f449ba3d0455ddf288f545"
+  }
+}

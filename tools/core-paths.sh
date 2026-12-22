@@ -5,7 +5,7 @@
 #   chromium_src       - the pinned Chromium checkout
 #   chromium_toolchain - the cross toolchain root (xwin / osxcross)
 #
-# The previous defaults were absolute developer paths (/home/sj/chromium/src),
+# The previous defaults were absolute developer-specific paths,
 # which broke on any other machine with a misleading "no Chromium checkout"
 # error. The default is now discovered, and CHROMIUM_SRC still overrides it.
 
@@ -47,6 +47,19 @@ resolve_chromium_src() {
 # every Core script, because a bare `if rg -q ...` with no rg on PATH evaluates
 # false: the check reports clean without having searched anything.
 require_rg() {
+  local toolchain host_tools pkgconf_root rg_root
+  toolchain=$(resolve_chromium_toolchain)
+  host_tools=$toolchain/host-tools/ubuntu-24.04-x86_64
+  pkgconf_root=${MINICRONET_PKGCONF_DIR:-$host_tools/pkgconf/root}
+  rg_root=$host_tools/rg/root
+  if [[ -x $rg_root/usr/bin/rg ]]; then
+    export PATH="$rg_root/usr/bin:$PATH"
+  fi
+  if [[ -x $pkgconf_root/usr/bin/pkg-config ]]; then
+    export MINICRONET_PKGCONF_DIR=$pkgconf_root
+    export PATH="$pkgconf_root/usr/bin:$PATH"
+    export LD_LIBRARY_PATH="$pkgconf_root/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  fi
   # `type -P` looks the executable up on PATH only. `command -v` also matches
   # shell functions, so it would resolve to the rg() wrapper below, and the
   # wrapper calling "$RG" would then call itself until the shell segfaults.

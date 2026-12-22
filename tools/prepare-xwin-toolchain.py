@@ -5,10 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-
-SDK_VERSION = "10.0.28000"
-CHROMIUM_SDK_VERSION = f"{SDK_VERSION}.0"
-MSVC_VERSION = "14.51"
+LOCK_PATH = Path(__file__).resolve().parents[1] / "toolchains" / "cross-toolchain-lock.json"
 
 
 def fail(message: str) -> None:
@@ -21,26 +18,32 @@ def main() -> None:
 
     root = Path(sys.argv[1]).resolve()
     chromium_src = Path(sys.argv[2]).resolve()
+    lock = json.loads(LOCK_PATH.read_text())
+    windows = lock["windows"]
+    sdk_version = windows["sdk_version"]
+    chromium_sdk_version = windows["chromium_sdk_version"]
+    msvc_version = windows["msvc_version"]
+    clang_runtime_version = windows["clang_runtime_version"]
     sdk = root / "Windows Kits" / "10"
-    msvc = root / "VC" / "Tools" / "MSVC" / MSVC_VERSION
+    msvc = root / "VC" / "Tools" / "MSVC" / msvc_version
     required = (
-        sdk / "Include" / SDK_VERSION / "um" / "windows.h",
-        sdk / "Lib" / SDK_VERSION / "um" / "x64" / "kernel32.lib",
-        sdk / "Lib" / SDK_VERSION / "um" / "x86" / "kernel32.lib",
-        sdk / "Lib" / SDK_VERSION / "um" / "arm64" / "kernel32.lib",
+        sdk / "Include" / sdk_version / "um" / "windows.h",
+        sdk / "Lib" / sdk_version / "um" / "x64" / "kernel32.lib",
+        sdk / "Lib" / sdk_version / "um" / "x86" / "kernel32.lib",
+        sdk / "Lib" / sdk_version / "um" / "arm64" / "kernel32.lib",
         msvc / "include" / "vcruntime.h",
         msvc / "include" / "atldef.h",
         msvc / "lib" / "x64" / "libcmt.lib",
         msvc / "lib" / "x86" / "libcmt.lib",
         msvc / "lib" / "arm64" / "libcmt.lib",
         chromium_src
-        / "third_party/llvm-build/Release+Asserts/lib/clang/24/lib/windows"
+        / f"third_party/llvm-build/Release+Asserts/lib/clang/{windows['clang_runtime_version']}/lib/windows"
         / "clang_rt.builtins-x86_64.lib",
         chromium_src
-        / "third_party/llvm-build/Release+Asserts/lib/clang/24/lib/windows"
+        / f"third_party/llvm-build/Release+Asserts/lib/clang/{clang_runtime_version}/lib/windows"
         / "clang_rt.builtins-i386.lib",
         chromium_src
-        / "third_party/llvm-build/Release+Asserts/lib/clang/24/lib/windows"
+        / f"third_party/llvm-build/Release+Asserts/lib/clang/{clang_runtime_version}/lib/windows"
         / "clang_rt.builtins-aarch64.lib",
     )
     missing = [str(path) for path in required if not path.exists()]
@@ -48,14 +51,14 @@ def main() -> None:
         fail("xwin winsysroot is incomplete:\n" + "\n".join(missing))
 
     include = [
-        ["Windows Kits", "10", "Include", CHROMIUM_SDK_VERSION, part]
+        ["Windows Kits", "10", "Include", chromium_sdk_version, part]
         for part in ("um", "shared", "winrt", "ucrt")
     ]
-    include.append(["VC", "Tools", "MSVC", MSVC_VERSION, "include"])
+    include.append(["VC", "Tools", "MSVC", msvc_version, "include"])
     common = {
         "VSINSTALLDIR": [["."]],
         "VCINSTALLDIR": [["VC"]],
-        "VCToolsInstallDir": [["VC", "Tools", "MSVC", MSVC_VERSION]],
+        "VCToolsInstallDir": [["VC", "Tools", "MSVC", msvc_version]],
         "INCLUDE": include,
         "LIBPATH": [],
         "PATH": [],
@@ -65,9 +68,9 @@ def main() -> None:
     for cpu in ("x86", "x64", "arm64"):
         env = dict(common)
         env["LIB"] = [
-            ["VC", "Tools", "MSVC", MSVC_VERSION, "lib", cpu],
-            ["Windows Kits", "10", "Lib", SDK_VERSION, "um", cpu],
-            ["Windows Kits", "10", "Lib", SDK_VERSION, "ucrt", cpu],
+            ["VC", "Tools", "MSVC", msvc_version, "lib", cpu],
+            ["Windows Kits", "10", "Lib", sdk_version, "um", cpu],
+            ["Windows Kits", "10", "Lib", sdk_version, "ucrt", cpu],
         ]
         output = bin_dir / f"SetEnv.{cpu}.json"
         content = json.dumps({"env": env}, indent=2) + "\n"
@@ -77,14 +80,14 @@ def main() -> None:
     # Chromium's pinned SDK identifier has a fourth component; xwin's layout
     # omits it. Clang discovers either layout, while vs_toolchain.py needs this
     # alias for its SDK capability check.
-    include_alias = sdk / "Include" / CHROMIUM_SDK_VERSION
+    include_alias = sdk / "Include" / chromium_sdk_version
     if not include_alias.exists():
-        include_alias.symlink_to(SDK_VERSION, target_is_directory=True)
-    lib_alias = sdk / "Lib" / CHROMIUM_SDK_VERSION
+        include_alias.symlink_to(sdk_version, target_is_directory=True)
+    lib_alias = sdk / "Lib" / chromium_sdk_version
     if not lib_alias.exists():
-        lib_alias.symlink_to(SDK_VERSION, target_is_directory=True)
+        lib_alias.symlink_to(sdk_version, target_is_directory=True)
     for alias, target in (("NCrypt.h", "ncrypt.h"), ("Winsock2.h", "winsock2.h")):
-        header_alias = sdk / "Include" / SDK_VERSION / "um" / alias
+        header_alias = sdk / "Include" / sdk_version / "um" / alias
         if not header_alias.exists():
             header_alias.symlink_to(target)
 

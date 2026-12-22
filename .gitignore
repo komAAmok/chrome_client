@@ -4,6 +4,9 @@ Thumbs.db
 .idea/
 .vscode/
 
+# Downloaded xwin metadata cache (toolchain payloads stay outside the repository).
+.xwin-cache/
+
 # Python caches and virtual environments
 __pycache__/
 *.py[cod]
