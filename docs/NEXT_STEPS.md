@@ -4,8 +4,9 @@
 “已存在的文件”与“已验证的能力”之间的区别；没有通过对应命令或真实目标机
 测试的项目不能标记为完成。
 
-**当前状态快照（2026-12-20）**：主线 ABI 为 v19，包含 35 个导出符号；九个平台 Core
-产物按当前源码构建并通过 ABI、payload、源码指纹和尺寸门禁。版本号从根
+**当前状态快照（2026-12-22）**：主线 ABI 为 v20，包含 36 个导出符号；九个平台 Core
+产物按当前源码构建并通过 ABI、payload、源码指纹和尺寸门禁。Edge Windows 95–159 已接入
+capture-only family catalog；该范围不代表 Linux/macOS Edge 或真实 Edge 到 Core 的 L3 对照。版本号从根
 `Cargo.toml` 读取，本文不重复当前发布号。下文中按旧版本命名的章节保留当时的实测记录；
 当前待办以“当前可执行顺序”和本快照为准。
 
@@ -1654,3 +1655,8 @@ docs/perf/async-response-hotpath-20261222.json。
 同一轮 async cProfile 在 512 个不同 URL 的 1-KiB 请求、并发 64 下观察到 513 次 URL
 split（含预热请求），没有发现每请求重复解析；要继续削减这块开销，需先证明能保留
 requests 兼容的 URL 校验和编码语义。
+
+
+## Chromium 系多家族、多平台 profile：Edge Windows 已实现，其他矩阵待采集
+
+新 Chromium family 的 capture-only 轨道见 [CHROMIUM_FAMILY_SUPPORT_PLAN.md](CHROMIUM_FAMILY_SUPPORT_PLAN.md)。Edge Windows 95–159 的 65 个矩阵单元已通过 H1/H2/H3 各六条 gate，并接入 ABI v20 的 Core family catalog；capture-only 行保持 wire_verified=false，运行许可由 Core 的独立 runtime admission 判断。Chrome §9 及其门禁未放宽。九个平台 Core 产物已从本次源码重建、安装并通过 ABI、payload、source fingerprint、build args 与尺寸门禁。当前未完成项是为 Edge 收集 Linux/macOS 证据，以及接入未来 Chromium family 数据。

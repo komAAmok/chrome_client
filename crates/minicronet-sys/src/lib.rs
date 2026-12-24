@@ -1,9 +1,9 @@
 #![no_std]
 #![allow(non_camel_case_types)]
 
-use core::ffi::c_void;
+use core::ffi::{c_char, c_void};
 
-pub const MN_ABI_VERSION: u32 = 19;
+pub const MN_ABI_VERSION: u32 = 20;
 
 #[repr(C)]
 pub struct mn_engine_t {
@@ -460,6 +460,7 @@ pub struct mn_websocket_config_t {
 }
 
 extern "C" {
+    pub fn mn_family_profiles(out_length: *mut usize) -> *const c_char;
     pub fn mn_abi_version() -> u32;
     pub fn mn_version_string() -> *const i8;
     pub fn mn_header_disposition(
@@ -1134,7 +1135,7 @@ mod abi_layout_tests {
         // Compared against the header, not against a literal: this line
         // was the second place ABI 11 appeared, and a bump that changed
         // only the constant left the test asserting the old number.
-        assert_eq!(MN_ABI_VERSION, 19);
+        assert_eq!(MN_ABI_VERSION, 20);
         assert_eq!(mn_request_priority_t::MN_REQUEST_PRIORITY_IDLE.0, 5);
         assert_eq!(mn_header_policy_t::MN_HEADER_POLICY_DROP.0, 1);
         assert_eq!(mn_header_scope_t::MN_HEADER_SCOPE_WEBSOCKET.0, 1);

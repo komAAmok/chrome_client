@@ -34,6 +34,7 @@ Two rules follow from the split:
 import os
 import threading
 import warnings
+import weakref
 from operator import attrgetter
 
 from .exceptions import SessionClosed, SSLError, map_native_error
@@ -60,6 +61,55 @@ BINDING_FIELDS = ("impersonate", "proxy", "proxy_username", "proxy_password",
 # the field order in one place while moving the repeated attribute lookups into
 # C; the resulting tuple is identical to the old generator expression.
 _binding_key_values = attrgetter(*BINDING_FIELDS)
+
+
+class _EngineCacheKey(object):
+    """Private engine-cache key with a hash computed once.
+
+    ``EngineConfig.key`` remains the public tuple used by the binding API. The
+    cache sees a separate immutable wrapper so a warm lookup does not re-hash
+    all transport fields before entering its dictionary. Equal configurations
+    compare by the same tuple, so this changes only the lookup representation.
+    """
+
+    __slots__ = ("values", "_hash")
+
+    def __init__(self, values):
+        self.values = values
+        self._hash = hash(values)
+
+    def __hash__(self):
+        return self._hash
+
+    def __eq__(self, other):
+        return (isinstance(other, _EngineCacheKey)
+                and self.values == other.values)
+
+
+_ENGINE_CACHE_REFS = []
+_ENGINE_CACHE_AT_FORK = False
+
+
+def _reset_engine_caches_after_fork():
+    """Reinitialise inherited cache state before child Python code runs."""
+    for cache_ref in tuple(_ENGINE_CACHE_REFS):
+        cache = cache_ref()
+        if cache is not None:
+            cache._reset_after_fork()
+
+
+def _register_engine_cache(cache):
+    """Installs one process-wide at-fork hook when the runtime supports it."""
+    global _ENGINE_CACHE_AT_FORK
+    if not hasattr(os, "register_at_fork"):
+        return False
+    global _ENGINE_CACHE_REFS
+    _ENGINE_CACHE_REFS = [ref for ref in _ENGINE_CACHE_REFS if ref() is not None]
+    _ENGINE_CACHE_REFS.append(weakref.ref(cache))
+    if not _ENGINE_CACHE_AT_FORK:
+        os.register_at_fork(after_in_child=_reset_engine_caches_after_fork)
+        _ENGINE_CACHE_AT_FORK = True
+    return True
 
 #: The value every binding field takes when the caller did not set it.  Used by
 #: :meth:`SessionBinding.describe` so "which fields did this caller choose?" is
@@ -343,7 +393,7 @@ class EngineConfig(object):
         key: The hashable tuple of every field above.
     """
 
-    __slots__ = BINDING_FIELDS + ("_key",)
+    __slots__ = BINDING_FIELDS + ("_key", "_cache_key")
 
     def __init__(self, impersonate=None, proxy=None, verify=True, ca_pem=None,
                  user_agent=None, accept_language=None, proxy_username=None,
@@ -396,6 +446,7 @@ class EngineConfig(object):
         self.platform = platform
         self.max_sockets_per_group = int(max_sockets_per_group)
         self._key = _binding_key_values(self)
+        self._cache_key = _EngineCacheKey(self._key)
 
     @property
     def binding(self):
@@ -583,7 +634,10 @@ class EngineSlot(object):
         #: findable in the cache, and the request still running on it would have
         #: its engine torn down underneath it.
         self._single_use = bool(single_use)
-        self._lock = threading.RLock()
+        # No method acquires this lock recursively. A plain Lock is enough for
+        # the exclusion around certificate publication, in-flight accounting
+        # and teardown.
+        self._lock = threading.Lock()
         self._inflight = 0
         self._batch_loop = None
         #: ``(host, port) -> (cert_pem, key_pem)``: what the Core currently holds,
@@ -607,9 +661,9 @@ class EngineSlot(object):
         #: as soon as the value it wants is the one the Core holds.
         self._pending_certs = {}
         #: Signals a registration finishing, so a second caller that wants the
-        #: same value waits for the first Core call instead of repeating it. Tied
-        #: to the slot lock, which is reentrant, so the bookkeeping below can hold
-        #: it across the whole decision without deadlocking on itself.
+        #: same value waits for the first Core call instead of repeating it. It
+        #: uses the slot lock so certificate bookkeeping stays one critical
+        #: section, without recursive acquisition.
         self._cert_cond = threading.Condition(self._lock)
 
     @property
@@ -985,7 +1039,10 @@ class EngineCache(object):
         #: may store data here.
         self._order = {}
         self._max = _engine_budget(max_engines)
-        self._lock = threading.RLock()
+        # Cache operations never recursively acquire this lock. A plain Lock
+        # keeps the LRU/eviction critical section smaller than RLock's owner
+        # bookkeeping on every request.
+        self._lock = threading.Lock()
         self._pid = os.getpid()
         self._closed = False
         self._stats = {"hits": 0, "builds": 0, "evictions": 0, "deferred": 0}
@@ -1012,6 +1069,10 @@ class EngineCache(object):
         #: Set once the thrash warning has been reported, so a cache that never
         #: hits warns once instead of once per request.
         self._warned_evictions = False
+        # Python 3.7+ resets every live cache in the child at the fork hook, so
+        # the warm get path does not call os.getpid(). Python 3.6 has no hook and
+        # keeps the old per-lookup fallback below.
+        self._at_fork_reset = _register_engine_cache(self)
 
     def _reset_after_fork_locked(self):
         # Chromium's threads do not survive fork(); a child inheriting the parent
@@ -1027,6 +1088,18 @@ class EngineCache(object):
             # claim the key itself instead of waiting for ever.
             self._builds.clear()
             self._warned_evictions = False
+
+    def _reset_after_fork(self):
+        """Reset inherited state without taking a lock held by a vanished thread."""
+        self._lock = threading.Lock()
+        self._slots.clear()
+        self._order.clear()
+        self._deferred_slots.clear()
+        self._builds.clear()
+        self._generation += 1
+        self._pid = os.getpid()
+        self._stats = {"hits": 0, "builds": 0, "evictions": 0, "deferred": 0}
+        self._warned_evictions = False
 
     def get(self, config):
         """Returns the engine for a configuration, building it on first use.
@@ -1055,14 +1128,10 @@ class EngineCache(object):
         Example:
             >>> slot = cache.get(EngineConfig(proxy="http://127.0.0.1:8080"))  # doctest: +SKIP
         """
-        # Bound once instead of five times. NOTE: this is not where the cost is.
-        # EngineConfig.key returns a tuple memoised in __init__ (see engine.py:384),
-        # so five accesses cost five attribute reads, and hoisting them measured
-        # 13.50 -> 13.54 us for a warm get(), i.e. nothing. What the 13.5 us is:
-        # the RLock, os.getpid() for the fork check, and hashing a twenty-field
-        # tuple. Kept because one local is simpler than five repeated lookups,
-        # not because it made anything faster (docs/PERF_AUDIT_0.2.20.md).
-        key = config.key
+        # The private key memoises the tuple hash as well as the field tuple.
+        # ``config.key`` remains available to callers, while this path avoids
+        # hashing twenty transport fields on every warm lookup.
+        key = config._cache_key
         # One iteration per attempt: the first finds the slot, claims the
         # construction, or waits for another thread's construction.
         while True:
@@ -1074,7 +1143,9 @@ class EngineCache(object):
                     # closed state through the cache rather than through
                     # BaseSession._ensure_open.
                     raise SessionClosed("Session is closed")
-                self._reset_after_fork_locked()
+                if (not self._at_fork_reset
+                        or self._pid < 0):
+                    self._reset_after_fork_locked()
                 slot = self._slots.get(key)
                 if slot is not None:
                     self._order.pop(key, None)
@@ -1113,7 +1184,11 @@ class EngineCache(object):
                     # which is what concurrent.futures does for the same reason.
                     raise build.error
                 continue
-            pid = os.getpid()
+            # Python 3.7+ turns a fork into a generation change in the child;
+            # the build publication check below can therefore detect it without
+            # another syscall. Python 3.6 has no at-fork hook and keeps the PID
+            # snapshot as its fallback.
+            pid = None if self._at_fork_reset else os.getpid()
             try:
                 slot = EngineSlot(config.build(), config)
             except BaseException as error:
@@ -1131,7 +1206,7 @@ class EngineCache(object):
                     # so it is dropped with this frame instead of cached.
                     build.fail(SessionClosed("Session is closed"))
                     raise SessionClosed("Session is closed")
-                if os.getpid() != pid:
+                if pid is not None and os.getpid() != pid:
                     # A fork while building: this context belongs to the
                     # parent's Chromium threads and a child cannot use it.
                     # Drop it and start over; the reset also empties the claims,
@@ -1231,7 +1306,7 @@ class EngineCache(object):
         Returns:
             ``None``.
         """
-        key = config.key
+        key = config._cache_key
         with self._lock:
             if self._slots.pop(key, None) is not None:
                 self._order.pop(key, None)

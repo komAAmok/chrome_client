@@ -279,7 +279,7 @@ std::vector<HeaderPair> BuildContextHeaders(
   }
 
   HeaderValues base;
-  const BrowserHeaderSet &set = GetBrowserHeaderSet(profile.browser_header_set);
+  const BrowserHeaderSet &set = engine.profile().headers();
   const LinuxIdentity *linux =
       LinuxIdentityFor(profile, engine.platform() == MN_PLATFORM_LINUX);
   for (const BrowserHeader &entry : set.headers) {
@@ -553,7 +553,7 @@ Request::~Request() = default;
 
 mn_result_t Request::Start() {
 #if !defined(MINICRONET_PROFILE_VERIFICATION)
-  if (!engine_->profile().wire_verified()) {
+  if (!engine_->profile().runtime_supported()) {
     return MN_ERROR_PROFILE_UNSUPPORTED;
   }
 #endif
@@ -710,8 +710,9 @@ void Request::StartOnNetworkThread() {
       }
       block.SetHeader(name, value);
     }
-  } else if (profile && engine_->inject_client_hints()) {
-    const BrowserHeaderSet &set = GetBrowserHeaderSet(profile->browser_header_set);
+  } else if (profile &&
+             (engine_->inject_client_hints() || engine_->profile().is_family())) {
+    const BrowserHeaderSet &set = engine_->profile().headers();
     // The captured set is the Windows build's. When this engine presents Linux
     // the same release sends a different sec-ch-ua (two brands, not three) and
     // a different Accept-Language, both taken from that release's Linux
@@ -720,6 +721,9 @@ void Request::StartOnNetworkThread() {
         LinuxIdentityFor(*profile, engine_->platform() == MN_PLATFORM_LINUX);
     for (const BrowserHeader &entry : set.headers) {
       const std::string_view name(entry.name);
+      if (IsSuppressed(suppressed_headers_, base::ToLowerASCII(name))) {
+        continue;
+      }
       // Two fields describe the host, not the release, so they are rewritten
       // from the same mn_platform_t that decides the User-Agent group. Sending
       // the captured value would announce the Windows machine the capture ran

@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "family": "edge",
+  "major": 140,
+  "platform": "windows",
+  "product_version": "140.0.3485.94",
+  "input_sha256": {
+    "h1": "4cfc41c4b45af939290ea583c2375b09f3cc57d1690c6cc31c9351472485f162",
+    "h2": "aeb539cb72695b750dac67e4ff780f21123e396e4e8f295f5380c265de1313d2",
+    "h3": "31bdc25f0d41e39b1c8a2d9c62ea4525f759311241b49589addae77977443971"
+  },
+  "captures_sha256": {
+    "h1": "fad3a547fee3a31f1b449b805eae367295da4edf71de4e20fdef9e6d1e2b36e2",
+    "h2": "e55d487c51cd75c2c24984770d823e67917f30bdb1be4d3d7987fe92fbbee218",
+    "h3": "d24e974c80a814227504f362bf03f4a366517157d34062b98e1b419615647700"
+  },
+  "product_ua_token": "Edg/"
+}

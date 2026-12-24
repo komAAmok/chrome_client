@@ -1,5 +1,6 @@
 MINICRONET_2 {
   global:
+    mn_family_profiles;
     mn_abi_version;
     mn_engine_capabilities;
     mn_platform_user_agent_group;

@@ -33,6 +33,8 @@ import sys
 REPO = pathlib.Path(__file__).resolve().parents[1]
 PY_PKG = REPO / "bindings" / "python" / "chrome_client"
 IMPL = PY_PKG / "_python_impl"
+sys.path.insert(0, str(REPO / "tools"))
+from family_profiles import load_cells
 
 #: Modules whose facade stub is a pure alias of the ``_python_impl`` module.
 FACADE_MODULES = (
@@ -121,6 +123,8 @@ def expected_literals():
     return {
         "ChromeProfileName": ["chrome_%d" % n for n in range(oldest, latest + 1)],
         "ChromeProfileAlias": ["chrome%d" % n for n in range(oldest, latest + 1)],
+        "FamilyProfileName": sorted(row["id"] for row in load_cells()),
+        "FamilyProfileAlias": sorted(row["id"].replace("_", "") for row in load_cells()),
         "HttpVersion": http_versions,
         "HttpVersionNormalized": normalized,
     }
@@ -152,7 +156,8 @@ def regenerate_literals():
             index for index, line in enumerate(lines) if line.startswith("%s: TypeAlias = Literal[" % name)
         )
         closing = lines.index("]", header)
-        per_line = 4 if name in ("ChromeProfileName", "ChromeProfileAlias") else 1
+        per_line = 4 if name in ("ChromeProfileName", "ChromeProfileAlias",
+                                "FamilyProfileName", "FamilyProfileAlias") else 1
         lines[header + 1 : closing] = render_literal(values, per_line)
     return "\n".join(lines)
 

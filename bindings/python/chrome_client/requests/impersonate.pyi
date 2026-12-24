@@ -11,6 +11,8 @@ from .._python_impl.impersonate import (
     OLDEST_CHROME as OLDEST_CHROME,
     ChromeProfileName as ChromeProfileName,
     ChromeProfileAlias as ChromeProfileAlias,
+    FamilyProfileName as FamilyProfileName,
+    FamilyProfileAlias as FamilyProfileAlias,
     Impersonate as Impersonate,
     HttpVersion as HttpVersion,
     HttpVersionNormalized as HttpVersionNormalized,

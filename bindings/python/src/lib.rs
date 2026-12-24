@@ -323,16 +323,23 @@ fn response_parts(response: minicronet::Response) -> (PyResponse, ResponseStream
 
 /// ABI 16 batch wakeup state shared by one engine's requests.
 ///
-/// The Core reports the tokens of the requests whose callback output is ready;
-/// this table turns one report into one `call_soon_threadsafe` for the whole
-/// batch. Entries are added by `install_event_bridge` and removed by `finish`,
-/// so the table cannot outlive the requests it names.
+/// The Core reports the tokens of the requests whose callback output is ready.
+/// Entries are added by `install_event_bridge` and removed by `finish`; pending
+/// notifications are coalesced behind one loop callback, so a burst of Core
+/// reports pays at most one `call_soon_threadsafe` while the loop is draining.
 #[derive(Default)]
 struct BatchRegistry {
     next_token: AtomicUsize,
     entries: Mutex<HashMap<usize, BatchEntry>>,
-    event_loop: Mutex<Option<Py<PyAny>>>,
-    notify_batch: Mutex<Option<Py<PyAny>>>,
+    target: Mutex<BatchTarget>,
+    pending: Mutex<Vec<Py<PyAny>>>,
+    scheduled: AtomicBool,
+}
+
+#[derive(Default)]
+struct BatchTarget {
+    event_loop: Option<Py<PyAny>>,
+    wakeup: Option<Py<PyAny>>,
 }
 
 struct BatchEntry {
@@ -354,9 +361,10 @@ impl BatchEntry {
 
 impl BatchRegistry {
     fn is_active(&self) -> bool {
-        self.notify_batch
+        self.target
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .wakeup
             .is_some()
     }
 
@@ -381,6 +389,38 @@ impl BatchRegistry {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&token);
+    }
+}
+
+/// One loop callback shared by every batch delivered to an engine.
+///
+/// Core wakeups can arrive faster than the asyncio loop drains them. Keeping a
+/// single pending list and one scheduled flag lets later Core batches append to
+/// the callback that is already in the loop's self-pipe instead of paying a
+/// second ``call_soon_threadsafe`` for each batch.
+#[pyclass]
+struct BatchWakeup {
+    registry: std::sync::Weak<BatchRegistry>,
+}
+
+#[pymethods]
+impl BatchWakeup {
+    fn __call__(&self, py: Python<'_>) -> PyResult<()> {
+        let Some(registry) = self.registry.upgrade() else {
+            return Ok(());
+        };
+        let pending = {
+            let mut pending = registry
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut *pending)
+        };
+        registry.scheduled.store(false, Ordering::Release);
+        for notify in pending {
+            notify.call0(py)?;
+        }
+        Ok(())
     }
 }
 
@@ -1098,76 +1138,78 @@ struct PyEngine {
 impl PyEngine {
     /// ABI 16: registers the batch wakeup consumer for this engine.
     ///
-    /// `notify_batch` is called from the event loop with a list of the
-    /// per-request notify callables whose events are ready, so one Core report
-    /// costs one `call_soon_threadsafe` instead of one per request.
+    /// The compatibility `notify_batch` argument is accepted for the existing
+    /// binding ABI. The native bridge uses one private callable that drains a
+    /// shared pending queue, so consecutive Core reports can share one
+    /// `call_soon_threadsafe` while the event loop is busy.
     fn set_wakeup_batch(
         &self,
         py: Python<'_>,
         loop_: Py<PyAny>,
-        notify_batch: Py<PyAny>,
+        _notify_batch: Py<PyAny>,
     ) -> PyResult<()> {
-        *self
+        let wakeup = Py::new(
+            py,
+            BatchWakeup {
+                registry: Arc::downgrade(&self.batch),
+            },
+        )?
+        .into_any();
+        let mut target = self
             .batch
-            .event_loop
+            .target
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loop_.clone_ref(py));
-        *self
-            .batch
-            .notify_batch
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(notify_batch);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        target.event_loop = Some(loop_.clone_ref(py));
+        target.wakeup = Some(wakeup);
+        drop(target);
         let registry = Arc::clone(&self.batch);
         self.inner
             .set_wakeup_batch(
                 Arc::new(move |tokens: &[usize]| {
                     Python::attach(|py| {
-                        let loop_ref = registry
-                            .event_loop
+                        let target = registry
+                            .target
                             .lock()
-                            .ok()
-                            .and_then(|guard| guard.as_ref().map(|value| value.clone_ref(py)));
-                        let notify_ref = registry
-                            .notify_batch
-                            .lock()
-                            .ok()
-                            .and_then(|guard| guard.as_ref().map(|value| value.clone_ref(py)));
-                        let (Some(loop_ref), Some(notify_ref)) = (loop_ref, notify_ref) else {
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let loop_ref = target.event_loop.as_ref().map(|value| value.clone_ref(py));
+                        let wakeup_ref = target.wakeup.as_ref().map(|value| value.clone_ref(py));
+                        drop(target);
+                        let (Some(loop_ref), Some(wakeup_ref)) = (loop_ref, wakeup_ref) else {
                             return;
                         };
-                        let mut states: Vec<Py<PyAny>> = Vec::with_capacity(tokens.len());
-                        let mut scheduled_tokens: Vec<usize> = Vec::with_capacity(tokens.len());
-                        if let Ok(entries) = registry.entries.lock() {
+                        let mut queued = false;
+                        if let (Ok(entries), Ok(mut pending)) =
+                            (registry.entries.lock(), registry.pending.lock())
+                        {
                             for token in tokens {
                                 if let Some(entry) = entries.get(token) {
                                     if entry.claim_notification() {
-                                        states.push(entry.notify.clone_ref(py));
-                                        scheduled_tokens.push(*token);
+                                        pending.push(entry.notify.clone_ref(py));
+                                        queued = true;
                                     }
                                 }
                             }
                         }
-                        if states.is_empty() {
+                        if !queued {
                             return;
                         }
-                        let reset_scheduled = || {
-                            if let Ok(entries) = registry.entries.lock() {
-                                for token in &scheduled_tokens {
-                                    if let Some(entry) = entries.get(token) {
-                                        entry.scheduled.store(false, Ordering::Release);
-                                    }
-                                }
-                            }
-                        };
-                        let Ok(list) = pyo3::types::PyList::new(py, states) else {
-                            reset_scheduled();
+                        if registry.scheduled.swap(true, Ordering::AcqRel) {
                             return;
-                        };
+                        }
                         if loop_ref
-                            .call_method1(py, "call_soon_threadsafe", (notify_ref, list))
+                            .call_method1(py, "call_soon_threadsafe", (wakeup_ref,))
                             .is_err()
                         {
-                            reset_scheduled();
+                            registry.scheduled.store(false, Ordering::Release);
+                            if let Ok(mut pending) = registry.pending.lock() {
+                                pending.clear();
+                            }
+                            if let Ok(entries) = registry.entries.lock() {
+                                for entry in entries.values() {
+                                    entry.scheduled.store(false, Ordering::Release);
+                                }
+                            }
                         }
                     });
                 }),
@@ -1391,6 +1433,11 @@ impl PyEngine {
                 .clear_client_certificate(&host, port)
                 .map_err(native_error)
         })
+    }
+
+    #[staticmethod]
+    fn family_profiles() -> &'static str {
+        minicronet::family_profiles()
     }
 
     #[staticmethod]

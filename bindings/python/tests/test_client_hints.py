@@ -62,6 +62,26 @@ def captured_lines(major):
     return list(block.get("headers") if isinstance(block, dict) else block)
 
 
+def edge_captured_lines(major):
+    """Returns one Edge Windows H1 capture without retyping its header block."""
+    path = (PROFILES / "family_captures" / "edge" / str(major) / "windows" /
+            "h1" / "captures.json")
+    first = json.loads([line for line in path.read_text().splitlines()
+                        if line.strip()][0])
+    return list(first["http1"]["headers"])
+
+
+def expected_edge_pairs(major, port):
+    pairs = []
+    for line in edge_captured_lines(major):
+        name, _, value = line.partition(":")
+        name, value = name.strip(), value.strip()
+        if name.lower() == "host":
+            value = "127.0.0.1:%d" % port
+        pairs.append((name, value))
+    return pairs
+
+
 def expected_pairs(major, port):
     """Returns what this profile should send to a server on *port*.
 
@@ -291,6 +311,29 @@ class SyncWireTests(Base):
                  self.headers_of(impersonate="chrome_155", default_headers=False)]
         self.assertEqual(names, ["Host", "Connection", "User-Agent", "Accept-Encoding"])
 
+    def test_edge_159_sends_its_own_capture_block(self):
+        self.assertEqual(self.headers_of(impersonate="edge_159"),
+                         expected_edge_pairs(159, self.port))
+
+    def test_edge_profile_headers_can_be_disabled_and_deleted(self):
+        names = [name.lower() for name, _value in self.headers_of(
+            impersonate="edge_159", default_headers=False)]
+        self.assertEqual(names, ["host", "connection", "user-agent", "accept-encoding"])
+        Server.seen = []
+        with chrome_client.Session(impersonate="edge_159") as session:
+            session.get(self.url, headers={"Sec-Fetch-User": None})
+        names = [name.lower() for name, _value in Server.seen[0]]
+        self.assertNotIn("sec-fetch-user", names)
+        self.assertIn("sec-fetch-site", names)
+
+    def test_edge_profile_policy_uses_core_catalog_names(self):
+        Server.seen = []
+        with chrome_client.Session(impersonate="edge_159", header_policy="profile") as session:
+            session.get(self.url, headers={"X-Uncaptured": "drop-me"})
+            self.assertEqual(session.dropped_headers.get("x-uncaptured"), 1)
+        names = [name.lower() for name, _value in Server.seen[0]]
+        self.assertNotIn("x-uncaptured", names)
+
 
 class OverrideTests(Base):
     """A caller overrides one field without losing the other eleven."""
@@ -389,6 +432,10 @@ class AsyncWireTests(Base):
         names = [name for name, _value in
                  self.headers_async(impersonate="chrome_155", default_headers=False)]
         self.assertEqual(names, ["Host", "Connection", "User-Agent", "Accept-Encoding"])
+
+    def test_the_async_path_sends_edge_capture_headers(self):
+        self.assertEqual(self.headers_async(impersonate="edge_159"),
+                         expected_edge_pairs(159, self.port))
 
 
 if __name__ == "__main__":

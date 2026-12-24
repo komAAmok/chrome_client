@@ -1,15 +1,18 @@
 """Impersonation and protocol selection.
 
-The Core registers one profile per pinned Chromium major (``chrome_86`` through
-``chrome_159``).  Everything about the TLS ClientHello, the HTTP/2 SETTINGS and
+The Core registers one profile per pinned Chrome major (``chrome_86`` through
+``chrome_159``), plus capture-derived Chromium family cells such as the
+Windows Edge profiles. Everything about the TLS ClientHello, the HTTP/2 SETTINGS and
 priority frames, and the HTTP/3 transport parameters lives inside that profile;
 there is no knob to bend one profile into another.
 
-A profile owns the default request header set, and the facade applies it.  Each
-pinned major carries the exact ordered header list its own Chrome build sent,
+A Chrome profile owns the default request header set, and the facade applies it.
+Each pinned major carries the exact ordered header list its own Chrome build sent,
 captured in ``profiles/chrome_<major>/h1/captures.json``; :mod:`.browser_headers`
 turns that into the request's headers and :meth:`.sessions.BaseSession._browser_headers`
-merges it under the caller's own.  The Core cannot produce these itself --
+merges it under the caller's own. Capture-derived family profiles are different:
+the Core owns their complete captured header block and the facade does not copy it.
+The Core cannot produce Chrome's client-hints itself --
 Chrome generates ``sec-ch-ua*`` and ``Sec-Fetch-*`` in the ``services/network``
 URLLoader factory layer, which the ``net`` layer this Core builds on does not
 reach -- so the facade supplies them as extra headers.  ``Priority`` is the one
@@ -20,7 +23,50 @@ instead of being ignored.  Accepting a JA3 string and then sending Chromium's
 own ClientHello would report a fidelity this build does not have.
 """
 
+import re
+
 from .exceptions import ImpersonateError, UnsupportedFeature
+
+
+_FAMILY_CATALOG = None
+_FAMILY_BY_ID = None
+_AUTO_FAMILY_PLATFORM = None
+
+
+def _family_catalog():
+    """Returns the Core-owned capture-derived family catalog, loaded once."""
+    global _FAMILY_CATALOG, _FAMILY_BY_ID, _AUTO_FAMILY_PLATFORM
+    if _FAMILY_CATALOG is None:
+        import json
+        from ._native import native
+        _FAMILY_CATALOG = json.loads(native.PyEngine.family_profiles())
+        _FAMILY_BY_ID = {}
+        for row in _FAMILY_CATALOG:
+            _FAMILY_BY_ID.setdefault(row["id"], {})[row["platform"]] = row
+        group, _hint = native.PyEngine.platform_identity("auto")
+        if group.startswith("Windows NT"):
+            _AUTO_FAMILY_PLATFORM = "windows"
+        elif group.startswith("Macintosh;"):
+            _AUTO_FAMILY_PLATFORM = "macos"
+        elif group.startswith("X11; Linux"):
+            _AUTO_FAMILY_PLATFORM = "linux"
+        else:
+            raise ImpersonateError("Core returned an unknown platform identity for family profiles")
+    return _FAMILY_CATALOG
+
+
+def _family_profile(profile, platform=None):
+    _family_catalog()
+    rows = _FAMILY_BY_ID.get(profile)
+    if not rows:
+        return None
+    if platform is None:
+        # The public session default is Windows, matching the existing Chrome
+        # capture default. ``platform="auto"`` is the explicit host-platform
+        # request and is handled below.
+        platform = "windows"
+    platform = _AUTO_FAMILY_PLATFORM if platform == "auto" else platform
+    return rows.get(platform)
 
 #: Bounds of the pinned profile range.
 #:
@@ -68,7 +114,7 @@ def default_impersonate():
 #: encodes the same boundary as the send_priority_header span.
 PRIORITY_HEADER_MIN_CHROME = 124
 
-_UNSUPPORTED_FAMILIES = ("edge", "safari", "firefox", "tor", "chrome_android",
+_UNSUPPORTED_FAMILIES = ("safari", "firefox", "tor", "chrome_android",
                          "chrome-android", "safari_ios", "okhttp")
 
 
@@ -143,12 +189,19 @@ def normalize_impersonate(value):
             "this build happens to ship last, so the fingerprint would change "
             "whenever a profile is added. Name the exact major instead, for "
             "example %r." % (value, "chrome_%d" % LATEST_CHROME))
+    family_match = re.fullmatch(
+        r"([a-z][a-z0-9]*?)[_-]?(\d+)(?:\.\d+(?:\.\d+){0,2})?", lowered)
+    if family_match:
+        family, major = family_match.groups()
+        candidate = "%s_%d" % (family, int(major))
+        if _family_profile(candidate) is not None:
+            return candidate
     for family in _UNSUPPORTED_FAMILIES:
         if lowered.startswith(family):
             raise ImpersonateError(
-                "impersonate=%r is not available: this build ships Chromium "
-                "desktop profiles only (chrome_%d .. chrome_%d)"
-                % (value, OLDEST_CHROME, LATEST_CHROME))
+                "impersonate=%r is not available: this build ships pinned Chrome "
+                "profiles and only registered capture-derived Chromium families"
+                % value)
     digits = lowered[len("chrome"):] if lowered.startswith("chrome") else None
     if digits is not None:
         digits = digits.lstrip("_-")
@@ -162,7 +215,8 @@ def normalize_impersonate(value):
             return "chrome_%d" % number
     raise ImpersonateError(
         "impersonate=%r is not a profile this build ships: use chrome_%d .. "
-        "chrome_%d or the curl_cffi spelling chrome%d"
+        "chrome_%d, a registered family profile such as edge_159, or the "
+        "curl_cffi spelling chrome%d"
         % (value, OLDEST_CHROME, LATEST_CHROME, LATEST_CHROME))
 
 
@@ -221,7 +275,9 @@ def validate_extra_fp(extra_fp):
 
 
 def available_profiles():
-    return ["chrome_%d" % major for major in range(OLDEST_CHROME, LATEST_CHROME + 1)]
+    profiles = ["chrome_%d" % major for major in range(OLDEST_CHROME, LATEST_CHROME + 1)]
+    profiles.extend(sorted((row["id"] for row in _family_catalog()), key=lambda value: int(value.split("_", 1)[1])))
+    return profiles
 
 
 def default_priority(profile):

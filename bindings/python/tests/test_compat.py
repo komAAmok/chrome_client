@@ -1389,8 +1389,9 @@ class CurlCffiSurfaceTests(Base):
         # Derived from the constant, not spelled out: a literal here fails the
         # build for the right reason only once, and then silently has to be
         # edited again for every release after it.
-        self.assertEqual(chrome_client.available_profiles()[-1],
-                         "chrome_%d" % LATEST_CHROME)
+        self.assertIn("chrome_%d" % LATEST_CHROME,
+                      chrome_client.available_profiles())
+        self.assertIn("edge_159", chrome_client.available_profiles())
 
     def test_bare_family_names_are_rejected(self):
         # A family name would resolve to whatever profile ships last, so the
@@ -1405,18 +1406,41 @@ class CurlCffiSurfaceTests(Base):
         self.assertFalse(hasattr(chrome_client.impersonate, "ALIASES"),
                          "the family alias table is gone; nothing may resolve it")
 
-    def test_available_profiles_has_no_family_names(self):
+    def test_available_profiles_has_chrome_and_capture_derived_edge_cells(self):
         profiles = chrome_client.available_profiles()
-        self.assertEqual(profiles[0], "chrome_%d" % OLDEST_CHROME)
-        self.assertEqual(profiles[-1], "chrome_%d" % LATEST_CHROME)
-        self.assertEqual(len(profiles), LATEST_CHROME - OLDEST_CHROME + 1)
-        for name in profiles:
-            self.assertRegex(name, r"^chrome_\d+$")
+        chrome = [name for name in profiles if name.startswith("chrome_")]
+        edge = [name for name in profiles if name.startswith("edge_")]
+        self.assertEqual(chrome[0], "chrome_%d" % OLDEST_CHROME)
+        self.assertEqual(chrome[-1], "chrome_%d" % LATEST_CHROME)
+        self.assertEqual(len(chrome), LATEST_CHROME - OLDEST_CHROME + 1)
+        self.assertEqual(edge[0], "edge_95")
+        self.assertEqual(edge[-1], "edge_159")
+        self.assertEqual(len(edge), 65)
 
     def test_unavailable_profiles_fail_closed(self):
-        for target in ("safari17", "firefox133", "edge101", "tor145", "chrome_9"):
+        for target in ("safari17", "firefox133", "tor145", "chrome_9"):
             with self.assertRaises(chrome_client.ImpersonateError):
                 chrome_client.Session(impersonate=target)
+        self.assertEqual(chrome_client.normalize_impersonate("edge101"), "edge_101")
+
+    def test_edge_uncaptured_platform_and_unrepresentable_h3_fail_closed(self):
+        # There is no Edge Linux capture, and edge_105's QUIC fields cannot be
+        # represented by this Core. Engine creation must reject both before a
+        # socket attempt instead of borrowing Chrome/Windows data or falling
+        # back to HTTP/2.
+        for options in ({"impersonate": "edge_159", "platform": "linux"},
+                        {"impersonate": "edge_105", "http_version": "v3"}):
+            with chrome_client.Session(**options) as session:
+                with self.assertRaises(chrome_client.ImpersonateError) as caught:
+                    session.get("http://127.0.0.1:1/")
+                self.assertIn("ProfileUnsupported", str(caught.exception))
+
+    def test_family_auto_platform_matches_core_identity(self):
+        from chrome_client._python_impl.impersonate import _family_profile
+        self.assertEqual(_family_profile("edge_159")["platform"], "windows")
+        # This host is Linux and Edge has no Linux capture cell yet; explicit
+        # auto therefore fails closed instead of borrowing the Windows row.
+        self.assertIsNone(_family_profile("edge_159", "auto"))
 
     def test_unknown_profile_names_fail_at_construction(self):
         # These were stored verbatim and only rejected later, when the engine was

@@ -396,6 +396,8 @@ def get_environ_proxies(url, no_proxy=None):
 #: ``(stamp, map)``, replaced as one tuple: a reader that loaded the module
 #: global cannot observe a new stamp beside an old map.
 _proxy_map_cache = None
+_ENVIRONMENT_UNSET = object()
+_NO_PROXY_UNSET = object()
 
 
 def _proxy_stamp():
@@ -512,16 +514,36 @@ def _environ_proxy_map_uncached():
 
 
 def resolve_proxies(request, proxies, trust_env=True):
-    """Merges caller proxies with the environment, honouring ``NO_PROXY``."""
+    """Merges caller proxies with the environment, honouring ``NO_PROXY``.
+
+    The public helper keeps its historical dynamic environment lookup. Session
+    request paths use :func:`_resolve_proxies_with_environment` after taking a
+    session-lifetime snapshot, so they do not rescan the process environment.
+    """
+    return _resolve_proxies_with_environment(request, proxies, trust_env)
+
+
+def _resolve_proxies_with_environment(request, proxies, trust_env=True,
+                                      environment=_ENVIRONMENT_UNSET,
+                                      environment_no_proxy=_NO_PROXY_UNSET):
+    """Merges caller proxies with the environment, honouring ``NO_PROXY``.
+
+    ``environment`` and ``environment_no_proxy`` are private fast-path inputs
+    used by a Session that has already captured its process environment. When
+    omitted, this function keeps the historical dynamic lookup semantics.
+    """
     proxies = dict(proxies) if proxies is not None else {}
     if not trust_env:
         return proxies
-    environment = environ_proxy_map()
+    if environment is _ENVIRONMENT_UNSET:
+        environment = environ_proxy_map()
     if environment is None:
         return proxies
     url = getattr(request, "url", request)
     scheme = urlparse(url).scheme
     no_proxy = proxies.get("no_proxy")
+    if no_proxy is None and environment_no_proxy is not _NO_PROXY_UNSET:
+        no_proxy = environment_no_proxy
     if not should_bypass_proxies(url, no_proxy=no_proxy):
         # Not delegating to get_environ_proxies: that helper starts with the
         # identical should_bypass_proxies call this branch just answered, so
@@ -532,6 +554,19 @@ def resolve_proxies(request, proxies, trust_env=True):
         if proxy:
             proxies.setdefault(scheme, proxy)
     return proxies
+
+
+def _environment_proxy_for_url(url, environment, environment_no_proxy=None):
+    """Returns the selected environment proxy without allocating a mapping."""
+    if not environment or should_bypass_proxies(
+            url, no_proxy=environment_no_proxy):
+        return None
+    scheme = str(url).partition(":")[0].lower()
+    proxy = environment.get(scheme)
+    if proxy is None:
+        proxy_scheme = {"ws": "http", "wss": "https"}.get(scheme, scheme)
+        proxy = environment.get(proxy_scheme)
+    return proxy or environment.get("all")
 
 
 #: Sentinel for "nothing cached yet". ``None`` is a real value in the cache below,

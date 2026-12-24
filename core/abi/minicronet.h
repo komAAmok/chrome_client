@@ -20,7 +20,7 @@
 extern "C" {
 #endif
 
-#define MN_ABI_VERSION 19u
+#define MN_ABI_VERSION 20u
 
 /* tools/sync-core.sh installs core/exports/minicronet.lds, whose node name is
  * part of the link-time contract: every extension already built against this
@@ -290,6 +290,19 @@ typedef struct mn_engine_config {
    * something it did not get. */
   uint32_t max_sockets_per_group;
 } mn_engine_config_t;
+
+/* ABI 20: immutable UTF-8 JSON array describing capture-derived non-Chrome
+ * family/platform cells. Entries carry id, platform, ordered header names,
+ * priority, h3_supported and h3_unavailable_reasons. Header values and network
+ * profile data remain Core-owned and are not returned through this metadata
+ * interface. Chrome retains its existing gates
+ * and is intentionally not returned here. The pointer lives for the library's
+ * lifetime; do not free or mutate it. out_length is optional and excludes NUL.
+ * Engine creation rejects unregistered platforms and forced unsupported H3
+ * with MN_ERROR_PROFILE_UNSUPPORTED. This is capture-derived metadata, not a
+ * claim of official-source or real-browser L3 validation. No engine is needed.
+ */
+MN_EXPORT const char *MN_CALL mn_family_profiles(size_t *out_length);
 
 /* Returns MN_ABI_VERSION compiled into the library. */
 MN_EXPORT uint32_t MN_CALL mn_abi_version(void);

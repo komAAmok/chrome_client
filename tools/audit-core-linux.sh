@@ -24,13 +24,11 @@ CHROMIUM_SRC=$(resolve_chromium_src)
 # the chrome_86..chrome_98 profiles joined the table, and again for ABI v9. The
 # rule has not changed: the largest artifact plus 2%, rounded up to 10,000.
 #
-# ABI v19 adds the request context plan and suppressed-header fields. The four
-# committed artifacts are 8,295,736 (x86) / 8,703,536 (x86_64) / 8,347,232
-# (arm64) / 6,273,816 (armv7), so 8,703,536 x 1.02 = 8,877,606.72 rounds up
-# to the 8,880,000 below. Quote the artifacts, not an
-# earlier build: the number is derived from them, and a comment naming a
-# superseded size reads as if the ceiling had drifted from its own rule.
-MAX_BYTES=${MAX_BYTES:-8880000}
+# ABI v20 adds the Core family catalog. The four current artifacts are 8,363,904
+# (x86) / 8,814,128 (x86_64) / 8,456,928 (arm64) / 6,341,280 (armv7), so
+# 8,814,128 x 1.02 = 8,990,410.56 rounds up to the 9,000,000 below. This stays
+# derived from the largest committed artifact and the same 2% rule.
+MAX_BYTES=${MAX_BYTES:-9000000}
 LIB=$OUT_DIR/libminicronet.so
 READELF=$CHROMIUM_SRC/third_party/llvm-build/Release+Asserts/bin/llvm-readelf
 NM=$CHROMIUM_SRC/third_party/llvm-build/Release+Asserts/bin/llvm-nm

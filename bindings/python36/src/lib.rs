@@ -1124,6 +1124,11 @@ impl PyEngine {
         py.allow_threads(|| self.inner.clear_client_certificate(&host, port).map_err(error))
     }
     #[staticmethod]
+    fn family_profiles() -> &'static str {
+        minicronet::family_profiles()
+    }
+
+    #[staticmethod]
     fn abi_version() -> u32 {
         CoreEngine::core_abi_version()
     }

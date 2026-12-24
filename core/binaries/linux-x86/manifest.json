@@ -1,13 +1,13 @@
 {
   "project": "chrome_client",
   "core": "minicronet",
-  "abi_version": 19,
+  "abi_version": 20,
   "chromium_revision": "58bcc148f76b8975bbe59f1a6012d4ae409d62a9",
   "target": "linux-x86",
   "triple": "i686-unknown-linux-gnu",
   "library": "libminicronet.so",
-  "sha256": "7d185ddc0bcb9a8e7e3c50d7e27204d9b068b1537589dbd7946b77d0668f7603",
-  "size_bytes": 8297048,
+  "sha256": "a57bfc0667a057bdfc6b18981183d493dc3744ac2c661e8eb42026f3aa7516a0",
+  "size_bytes": 8363904,
   "runtime_dependencies": [
     "libc.so.6",
     "libdl.so.2",
@@ -19,5 +19,5 @@
     "libpthread.so.0",
     "ld-linux.so.2"
   ],
-  "core_sources_sha256": "c6d4e5c0d4a5070dc7e54d1f173e33808918b4146bc707bdd29ddbf908e7b11d"
+  "core_sources_sha256": "5ac6562947d01931be73e8797f7beeae1ee4b1ff5940b44a8d87ce6d3af388e4"
 }

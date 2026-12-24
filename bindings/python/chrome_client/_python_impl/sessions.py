@@ -55,8 +55,10 @@ from .models import (PreparedRequest, Request, Response, AsyncResponse,
                      reason_from_status_line)
 from .structures import CaseInsensitiveDict, Headers
 from .utils import (check_header_validity, default_headers as _default_headers,
-                    get_netrc_auth, resolve_proxies, should_bypass_proxies,
-                    to_key_val_list)
+                    _environment_proxy_for_url,
+                    _resolve_proxies_with_environment, environ_proxy_map,
+                    get_netrc_auth, resolve_proxies,
+                    should_bypass_proxies, to_key_val_list)
 
 #: Ceiling on the events drained from the Core per event-loop wakeup.
 #:
@@ -78,6 +80,7 @@ ASYNC_POLL_BATCH = 64
 #: per request, where every entry would miss anyway.
 _HEADER_CACHE_SIZE = 512
 _ADAPTER_MISSING = object()
+_ENVIRONMENT_UNSET = object()
 
 #: Endpoints the learned cache policy remembers.  Bounded so a crawl over
 #: generated paths cannot grow the table without limit; the entries that matter
@@ -490,8 +493,8 @@ def _check_header_policy(headers, policy):
         % (", ".join(offending),))
 
 
-def _profile_header_names(profile):
-    """Lower-cased names one profile's own capture carries, in capture order.
+def _profile_header_names(profile, platform=None):
+    """Lower-cased names one profile/platform capture carries, in order.
 
     The set is not written here: it is ``profiles/chrome_<major>/h1/
     captures.json``, six independent connections per release whose header order
@@ -501,13 +504,23 @@ def _profile_header_names(profile):
     policy must reproduce that rather than a modern superset.
 
     Args:
-        profile: A ``chrome_<major>`` name, or ``None``.
+        profile: A Chrome or capture-derived family profile name, or ``None``.
+        platform: The identity platform for a family profile, or ``None`` to use
+            the Core catalog's resolved default.
 
     Returns:
         Lower-cased names in capture order, or an empty tuple when the profile
         is not pinned.
     """
     order = browser_header_order(profile) or []
+    if not order and profile:
+        # Family header values stay in Core. The catalog is a Core-owned
+        # capability query; only its ordered names are needed here so the
+        # existing header_policy='profile' API can filter caller fields. Select
+        # the same platform variant that Core will use for the request.
+        from .impersonate import _family_profile
+        row = _family_profile(profile, platform) or {}
+        order = row.get('header_names', ())
     return tuple(name.lower() for name in order)
 
 
@@ -524,7 +537,7 @@ def _profile_header_names(profile):
 BODY_DESCRIPTORS = ("content-type", "content-encoding")
 
 
-def _apply_profile_policy(headers, profile, sink, allow=()):
+def _apply_profile_policy(headers, profile, sink, allow=(), platform=None):
     """Keeps only the headers that profile's capture carries and can be written.
 
     Two conditions, both required, so the surviving block is exactly what that
@@ -561,7 +574,7 @@ def _apply_profile_policy(headers, profile, sink, allow=()):
         UnsupportedFeature: No pinned profile is in play, so there is no set to
             keep and the policy cannot answer its own question.
     """
-    allowed = _profile_header_names(profile)
+    allowed = _profile_header_names(profile, platform)
     if not allowed:
         raise UnsupportedFeature(
             "header_policy='profile' keeps exactly the headers one profile's own "
@@ -2279,11 +2292,10 @@ _WAKEUP_BATCH_DISABLED = os.environ.get("CHROME_CLIENT_WAKEUP_BATCH", "1") == "0
 
 
 def _batch_drain(notifies):
-    """Drains one Core batch on the loop thread.
+    """Drains one Core batch on the loop thread for legacy native modules.
 
-    ABI 16 reports several ready requests in one callback so the loop is woken
-    once per batch instead of once per request. Each entry here is the
-    per-request notify the Core would otherwise have scheduled on its own.
+    Current native modules use a private coalescing callback in the extension;
+    this function remains the ABI-compatible callable passed by older modules.
 
     Args:
         notifies: The per-request notify callables for this batch.
@@ -3093,6 +3105,12 @@ class BaseSession(object):
         # default_headers=None dropped every captured browser header. None is
         # read here as "leave the default", the same rule verify= follows.
         self.trust_env = True if trust_env is None else trust_env
+        # Environment proxy resolution is stable for the lifetime of a Session
+        # in the common case. Capture it lazily so constructing an unused
+        # session remains free, then pass the snapshot through the request path
+        # instead of reading eight process variables on every request.
+        self._environment_proxy_cache = _ENVIRONMENT_UNSET
+        self._environment_proxy_lock = threading.Lock()
         self.allow_redirects = True if allow_redirects is None else allow_redirects
         #: Drop a caller-supplied ``Authorization`` when a redirect changes the
         #: origin. Off by default: this was silently broken before ABI 12 (the
@@ -3164,6 +3182,15 @@ class BaseSession(object):
         #: header construction stays outside it so a miss never serializes the
         #: expensive path for unrelated keys.
         self._header_cache_lock = threading.Lock()
+        # The overwhelmingly common request shape has no per-call headers,
+        # uses the session profile, and is a GET without a body.  Its complete
+        # cache key is stable until one of the session header/profile inputs
+        # changes, so retain that key instead of rebuilding the large tuple on
+        # every request.  This is only a key memo: the immutable header snapshot
+        # remains in the bounded cache above and all ownership rules stay the
+        # same.
+        self._static_header_cache_signature = None
+        self._static_header_cache_key = None
         #: Above this many bytes, an endpoint is fetched with ``no_store``.
         #:
         #: The Core decides caching before the response exists, so the ceiling
@@ -3339,7 +3366,7 @@ class BaseSession(object):
             The headers to send.
         """
         return _apply_profile_policy(headers, profile, self._dropped_headers,
-                                    self.header_allow)
+                                    self.header_allow, self.platform)
 
     @property
     def header_allow(self):
@@ -3427,7 +3454,10 @@ class BaseSession(object):
 
     def merge_environment_settings(self, url, proxies, stream, verify, cert):
         if self.trust_env:
-            environment_proxies = resolve_proxies(url, {}, trust_env=True)
+            environment_proxies, environment_no_proxy = self._environment_proxy_settings()
+            environment_proxies = _resolve_proxies_with_environment(
+                url, {}, trust_env=True, environment=environment_proxies,
+                environment_no_proxy=environment_no_proxy)
             if environment_proxies:
                 # ``proxies`` is optional here, and requests' own spelling of
                 # this merge is a bare ``proxies.setdefault(...)``, so a caller
@@ -3446,6 +3476,23 @@ class BaseSession(object):
                 "stream": merge_setting(stream, self.stream),
                 "verify": merge_setting(verify, self.verify),
                 "cert": merge_setting(cert, self.cert)}
+
+    def _environment_proxy_settings(self):
+        """Returns the process proxy environment captured for this session.
+
+        Only the first concurrent caller takes the lock. The steady-state
+        request path is a sentinel check plus a tuple read.
+        """
+        cached = self._environment_proxy_cache
+        if cached is _ENVIRONMENT_UNSET:
+            with self._environment_proxy_lock:
+                cached = self._environment_proxy_cache
+                if cached is _ENVIRONMENT_UNSET:
+                    cached = (environ_proxy_map(),
+                              os.environ.get("no_proxy")
+                              or os.environ.get("NO_PROXY") or "")
+                    self._environment_proxy_cache = cached
+        return cached
 
     def prepare_request(self, request):
         """Merges session defaults into a ``Request`` and returns a ``PreparedRequest``.
@@ -3709,13 +3756,47 @@ class BaseSession(object):
                               == "legacy")
             if profile == "chrome_158" and not legacy_context:
                 return self._browser_headers_uncached(request, prepared, data_body)
-        key = self._header_cache_key(request, prepared, data_body)
+        static_shape = (
+            request.headers is None
+            and getattr(request, "request_context", None) is None
+            and not getattr(request, "_profile_explicit", False)
+            and getattr(request, "impersonate", None) is None
+            and not prepared.header_order
+            and (request.method or "GET").upper() == "GET"
+            and request.json is None
+            and not data_body
+        )
+        if static_shape:
+            session_headers = self.headers
+            signature = (
+                self.impersonate, bool(self.default_headers),
+                self.accept_language, self.platform,
+                session_headers._cache_token, session_headers._version,
+                self.header_order,
+            )
+            if signature == self._static_header_cache_signature:
+                key = self._static_header_cache_key
+            else:
+                key = self._header_cache_key(request, prepared, data_body)
+                self._static_header_cache_signature = signature
+                self._static_header_cache_key = key
+        else:
+            key = self._header_cache_key(request, prepared, data_body)
         cache = self._header_cache
         if key is not None:
-            with self._header_cache_lock:
-                cached = cache.get(key)
-                if cached is not None:
-                    cache.move_to_end(key)
+            # A cache below its bounded capacity cannot evict anything, so a
+            # hit does not need the LRU lock at all.  The dict read is protected
+            # by the GIL and the cached snapshot is immutable; only a full
+            # cache needs the short locked recheck/move that preserves LRU
+            # behaviour for the eviction boundary.  This removes one lock
+            # acquisition from the normal single-profile path while retaining
+            # the concurrent eviction guarantee covered by the perf tests.
+            cached = cache.get(key)
+            if cached is not None and len(cache) >= _HEADER_CACHE_SIZE:
+                with self._header_cache_lock:
+                    cached = cache.get(key)
+                    if cached is not None:
+                        cache.move_to_end(key)
             if cached is not None:
                 (entries, store_items, deleted, order, core_context,
                  core_suppressed, policy_clean_for) = cached
@@ -3816,6 +3897,28 @@ class BaseSession(object):
                     # exact block passed validation.  Headers mutations clear
                     # the marker and make the next request check the new value.
                     caller._validated = True
+        family_profile = bool(profile and not profile.startswith("chrome_"))
+        if family_profile:
+            # The family header block is emitted by Core. Keep the binding as a
+            # thin adapter by passing only caller deletions and, when the
+            # session disabled default headers, the Core-owned field names to
+            # the existing suppression channel. Values never get duplicated in
+            # Python.
+            suppressed = set(dropped)
+            if caller is not None:
+                suppressed.update(caller.deleted_names)
+            if not self.default_headers:
+                # The Core catalog lookup is only needed for this opt-out path;
+                # normal family requests already get the immutable captured
+                # block from Core and avoid per-request metadata work.
+                from .impersonate import _family_profile
+                family_row = _family_profile(profile, self.platform) or {}
+                family_names = tuple(name.lower() for name in family_row.get(
+                    "header_names", ()))
+                suppressed.update(family_names)
+            prepared._core_suppressed_headers = tuple(sorted(suppressed))
+        else:
+            prepared._core_suppressed_headers = ()
         # Strip before merging so a caller's Accept-Encoding never becomes the
         # captured value's replacement -- and so the strip applies even when the
         # profile path below is skipped.
@@ -3861,7 +3964,8 @@ class BaseSession(object):
                 caller._validated = True
             return caller
         prepared._core_request_context = None
-        prepared._core_suppressed_headers = ()
+        if not family_profile:
+            prepared._core_suppressed_headers = ()
         # ``self.accept_language`` is passed as-is: when it is empty the Core
         # produces the header from the engine field and the captured value must
         # stay out of the way, which is exactly what a falsy override does in
@@ -4292,14 +4396,9 @@ class BaseSession(object):
             # what decides the answer. Its result contains only environment
             # scheme keys, so selecting from it directly avoids parsing the
             # already-normalized URL a second time in ``proxy_from_proxies``.
-            environment = resolve_proxies(url, {}, trust_env=True)
-            if environment:
-                scheme = str(url).partition(":")[0].lower()
-                proxy_scheme = {"ws": "http", "wss": "https"}.get(scheme,
-                                                                     scheme)
-                selected = (environment.get(scheme)
-                            or environment.get(proxy_scheme)
-                            or environment.get("all"))
+            environment, environment_no_proxy = self._environment_proxy_settings()
+            selected = _environment_proxy_for_url(
+                url, environment, environment_no_proxy)
         return selected
 
     def _slot(self, url, impersonate, proxy, proxies, verify, http_version):
@@ -6565,10 +6664,9 @@ class AsyncSession(BaseSession):
         timeout = _split_timeout(options.get("timeout"))
         follow = execution.follow
         native = execution.native_request()
-        # ABI 16: one wakeup per batch instead of one per request. Called per
-        # request on purpose -- it is idempotent (two locks and two references)
-        # and it keeps the engine's report pointing at the loop this request is
-        # actually waiting on.
+        # ABI 16: one coalesced wakeup for a batch instead of one per request.
+        # Registration is per engine and loop; the extension keeps the target
+        # callable and pending queue alive while requests add their tokens.
         batch_register = getattr(slot.engine, "set_wakeup_batch", None)
         if _WAKEUP_BATCH_DISABLED:
             batch_register = None

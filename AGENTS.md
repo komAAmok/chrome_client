@@ -100,7 +100,7 @@ requests/curl_cffi 的 API 形状（`session.cookies` 是可变的 jar、`stream
 
 ## 2. ABI 规则
 
-- `core/abi/minicronet.h` 是**唯一** ABI 来源。当前 ABI v19，**35** 个导出符号
+- `core/abi/minicronet.h` 是**唯一** ABI 来源。当前 ABI v20，**36** 个导出符号
   （v11 只追加了 `mn_engine_config_t.max_sockets_per_group`，没有增删符号；
   v12 追加了 `mn_request_negotiated_protocol` 与 `mn_request_ech_status` 两个 getter，28 → 29；
   v13 追加了 `mn_engine_capabilities` 与 `mn_capability_t`，29 → 30；
@@ -130,6 +130,10 @@ requests/curl_cffi 的 API 形状（`session.cookies` 是可变的 jar、`stream
   `suppressed_headers` 与 `suppressed_header_count`，把请求上下文推断和默认头抑制意图
   交给 Core 统一处理。结构布局由 `audit-abi-layout.py` 对 `minicronet.h` 与 Rust FFI
   逐字段核对。
+  v20 追加 `mn_family_profiles`，返回 Core 所有的 capture-derived 非 Chrome
+  family/platform JSON catalog；指针在库生命周期内有效，绑定不得修改或复制为第二份协议
+  表。Edge 及未来 family 的 Engine 创建按 catalog 选择精确 platform，缺失平台或 Core
+  无法表达的组合返回 `MN_ERROR_PROFILE_UNSUPPORTED`。
 - 结构体变更必须同时更新：头文件、`crates/minicronet-sys/src/lib.rs` 的 `#[repr(C)]`
   声明与布局测试、`core/exports/minicronet.{def,exports,lds}`。
 - 每个 config 结构体以 `size` + `version` 开头，两者都要校验。
@@ -314,6 +318,10 @@ python3 tools/audit-v9-profile-fields.py --evidence-dir $PROFILE_EVIDENCE_DIR
 # Level 3 needs the network and a built Core, so CI runs 1,2 and a
 # developer runs the whole chain before claiming support.
 python3 tools/audit-profile-addition.py --levels 1,2 --profile chrome_158
+# Non-Chrome Chromium families use the independent capture-only matrix in §9.1.
+# It must not change the Chrome profile set or make an unavailable platform pass.
+python3 tools/audit-family-profiles.py --json
+python3 tools/mutation-family-profile-gates.py
 # The four profile gates above read profiles/chrome_<major>/<proto>/captures.json,
 # so profiles/ must stay tracked. Without it they fail on a clean clone instead
 # of skipping: evidence that is absent must not read as evidence that agreed.
@@ -455,6 +463,29 @@ python3 -m unittest discover -s bindings/python/tests -p "test_*.py"
 这批 86–157 里有 7 个版本（86–92）的 h3 根本跑不通，而当时的表把它们标成「支持 H3」；
 强制 H3 会真的发出 QUIC 并拿到 HTTP 200，等于报告了一个那些版本从未有过的指纹。
 只做第 2 级（抓包）发现不了这件事，因为缺的那一级正是源码。
+
+## 9.1 新 Chromium family 的 capture-only 证据轨道
+
+Chrome 的 §9 三级证据链保持不变，不得用本节降低或绕过 Chrome 门禁。Edge 及未来的
+非 Chrome Chromium family 使用独立的 `family × major × identity platform` 矩阵；同号
+Chrome 不能作为别名或缺失平台的回退。
+
+每个矩阵单元只有在 H1、H2、H3 各有六条独立抓包、稳定字段逐条一致、随机字段互不重复、
+并通过 `python3 tools/audit-family-profiles.py` 后才能登记。该轨道不宣称官方源码/DEPS
+来源，也不宣称 Core 对真实浏览器的 L3 对照；支持声明必须写成 capture-derived，并列出
+未观察字段。未采集的 Windows/Linux/macOS 单元保持不可用，不能复制另一平台的数据。
+
+family registry 由 Core 生成并通过 ABI 提供给绑定；绑定只能做名称、类型和错误转换，不能
+维护第二份家族表或协议判断。profile 与 platform 在 Engine 创建时解析一次，request 热路径
+不得读取 JSON、计算哈希或线性扫描家族表。Core 无法表达的字段/组合必须返回
+`MN_ERROR_PROFILE_UNSUPPORTED`，不能静默使用同号 Chrome 参数。
+
+新增或修改 `tools/audit-family-profiles.py`、reader 或生成器时，必须按 §6 做变异测试：
+`python3 tools/mutation-family-profile-gates.py` 覆盖 family/major/platform 归属、协议缺失、
+少样本、重复样本、随机字段重复、稳定字段漂移、header 顺序漂移、伪造 H3 SCID 观察、
+产品 UA 标记错误及生成表陈旧；每个破坏必须让门禁非零。Family rows 的 `wire_verified`
+固定为 false，因为只有 capture-only 证据；Request/WebSocket 通过独立的 runtime admission
+判断允许这些行运行，不能把它们汇报成 Chrome §9 的 L3 wire-verified。
 
 ## 10. 只推 `origin`
 

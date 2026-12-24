@@ -11,7 +11,7 @@ use std::{
     ffi::CStr,
     fmt,
     ptr::NonNull,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard},
 };
 
 use core::ffi::c_void;
@@ -427,21 +427,21 @@ pub type WakeupConsumer = Arc<dyn Fn(&[usize]) + Send + Sync>;
 /// raw pointer to it would be freed while the Core was about to call it. The
 /// registry is process-wide and the trampoline clones the Arc under its lock, so
 /// a lookup either finds a live consumer or finds nothing and returns.
-fn wakeup_consumers() -> &'static Mutex<HashMap<usize, WakeupConsumer>> {
-    static CONSUMERS: std::sync::OnceLock<Mutex<HashMap<usize, WakeupConsumer>>> =
+fn wakeup_consumers() -> &'static RwLock<HashMap<usize, WakeupConsumer>> {
+    static CONSUMERS: std::sync::OnceLock<RwLock<HashMap<usize, WakeupConsumer>>> =
         std::sync::OnceLock::new();
-    CONSUMERS.get_or_init(|| Mutex::new(HashMap::new()))
+    CONSUMERS.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
 fn register_wakeup_consumer(consumer: WakeupConsumer) -> usize {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
     let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    lock(wakeup_consumers()).insert(id, consumer);
+    write_lock(wakeup_consumers()).insert(id, consumer);
     id
 }
 
 fn unregister_wakeup_consumer(id: usize) {
-    lock(wakeup_consumers()).remove(&id);
+    write_lock(wakeup_consumers()).remove(&id);
 }
 
 /// ABI 16 trampoline. `user_data` is the registration id, never a pointer: an id
@@ -455,7 +455,7 @@ unsafe extern "C" fn engine_wakeup_trampoline(
         return;
     }
     let id = user_data as usize;
-    let Some(consumer) = lock(wakeup_consumers()).get(&id).cloned() else {
+    let Some(consumer) = read_lock(wakeup_consumers()).get(&id).cloned() else {
         return;
     };
     let mut batch = Vec::with_capacity(count);
@@ -837,6 +837,16 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+pub(crate) fn read_lock<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    lock.read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+pub(crate) fn write_lock<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    lock.write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// How long one blocking park lasts before the loop re-checks the state.
 ///
 /// `Condvar::wait` parks the calling thread with no deadline and no escape
@@ -908,4 +918,15 @@ pub(crate) fn copy_bytes(data: *const u8, length: usize) -> Vec<u8> {
 
 pub(crate) fn copy_string(data: *const i8, length: usize) -> String {
     String::from_utf8_lossy(&copy_bytes(data.cast(), length)).into_owned()
+}
+
+/// Immutable capture-derived family catalog from the loaded Core (ABI 20).
+/// The Core owns the returned bytes for the library lifetime.
+pub fn family_profiles() -> &'static str {
+    let mut length = 0;
+    // SAFETY: ABI 20 returns an immutable static UTF-8 string and writes length.
+    let data = unsafe { sys::mn_family_profiles(&mut length) };
+    // SAFETY: the same ABI guarantees a non-null pointer valid for length bytes.
+    let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), length) };
+    std::str::from_utf8(bytes).expect("Core family catalog is UTF-8")
 }

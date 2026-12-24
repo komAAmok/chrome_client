@@ -206,7 +206,7 @@ WebSocket::WebSocket(
 WebSocket::~WebSocket() = default;
 
 mn_result_t WebSocket::Start() {
-  if (!engine_->profile().wire_verified()) {
+  if (!engine_->profile().runtime_supported()) {
     return MN_ERROR_PROFILE_UNSUPPORTED;
   }
   bool expected = false;

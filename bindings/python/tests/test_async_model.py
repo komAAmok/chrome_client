@@ -307,6 +307,41 @@ class ProxyResolutionTests(_Base):
                             {"ALL_PROXY": "socks5://1.2.3.4:9"}),
             "socks5://1.2.3.4:9")
 
+    def test_websocket_scheme_uses_http_proxy_fallback(self):
+        self.assertEqual(
+            self._effective("ws://example.test/x",
+                            {"HTTP_PROXY": "http://1.2.3.4:9"}),
+            "http://1.2.3.4:9")
+
+    def test_websocket_specific_proxy_keeps_precedence(self):
+        self.assertEqual(
+            self._effective("wss://example.test/x",
+                            {"WSS_PROXY": "http://1.2.3.4:9",
+                             "HTTPS_PROXY": "http://5.6.7.8:9"}),
+            "http://1.2.3.4:9")
+
+    def test_session_snapshot_does_not_reread_an_absent_no_proxy(self):
+        """A later NO_PROXY change belongs to a new Session snapshot."""
+        import os
+
+        import chrome_client
+
+        saved = dict(os.environ)
+        for name in list(os.environ):
+            if name.lower().endswith("_proxy"):
+                del os.environ[name]
+        os.environ["HTTP_PROXY"] = "http://1.2.3.4:9"
+        try:
+            session = chrome_client.AsyncSession()
+            first = session._effective_proxy("http://example.test/x", None, None)
+            os.environ["NO_PROXY"] = "*"
+            second = session._effective_proxy("http://example.test/y", None, None)
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+        self.assertEqual(first, "http://1.2.3.4:9")
+        self.assertEqual(second, first)
+
     def test_a_session_proxy_beats_the_environment(self):
         self.assertEqual(
             self._effective(self.server.base + "/x",
@@ -377,41 +412,84 @@ class ProxyResolutionTests(_Base):
             os.environ.clear()
             os.environ.update(saved)
 
-    def test_the_environment_is_scanned_once_per_request(self):
-        """One scan serves both the guard and the lookup.
+    def test_the_environment_is_scanned_once_per_session(self):
+        """One session snapshot serves every proxy lookup.
 
-        They used to be two functions that each walked ``os.environ``, so a
-        request with a proxy configured paid for two passes. Measured: the
-        merged scan is 0.87 us against 2.26 us for the guard alone.
+        The session captures the process proxy environment on first use, so a
+        burst of requests does not reread all eight proxy spellings. The
+        explicit ``resolve_proxies`` helper remains dynamic when called without
+        a snapshot.
         """
         import os
 
+        import chrome_client._python_impl.sessions as sessions_mod
         import chrome_client._python_impl.utils as utils
 
         scans = {"n": 0}
-        original = utils.environ_proxy_map
+        originals = {"utils": utils.environ_proxy_map,
+                     "sessions": sessions_mod.environ_proxy_map}
 
         def counted():
             scans["n"] += 1
-            return original()
+            return originals["utils"]()
 
         saved = dict(os.environ)
         os.environ["HTTP_PROXY"] = "http://1.2.3.4:9"
         utils.environ_proxy_map = counted
+        sessions_mod.environ_proxy_map = counted
         try:
-            # Through the session, not through resolve_proxies directly: the
-            # double scan lived in _effective_proxy -> resolve_proxies, and
-            # resolve_proxies on its own never called the guard twice.
             import chrome_client
             session = chrome_client.AsyncSession()
             session._effective_proxy(self.server.base + "/x", None, None)
+            session._effective_proxy(self.server.base + "/y", None, None)
         finally:
-            utils.environ_proxy_map = original
+            utils.environ_proxy_map = originals["utils"]
+            sessions_mod.environ_proxy_map = originals["sessions"]
             os.environ.clear()
             os.environ.update(saved)
         self.assertEqual(scans["n"], 1,
-                         "the environment was scanned %d times for one request"
+                         "the environment was scanned %d times for one session"
                          % scans["n"])
+
+    def test_concurrent_first_proxy_lookups_share_one_snapshot(self):
+        """Simultaneous first requests must not each scan the environment."""
+        import os
+        import threading
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        import chrome_client
+        import chrome_client._python_impl.sessions as sessions_mod
+        import chrome_client._python_impl.utils as utils
+
+        scans = {"n": 0}
+        original = utils.environ_proxy_map
+        scan_lock = threading.Lock()
+
+        def counted():
+            with scan_lock:
+                scans["n"] += 1
+            time.sleep(0.01)
+            return original()
+
+        saved = dict(os.environ)
+        os.environ["HTTP_PROXY"] = "http://1.2.3.4:9"
+        sessions_mod.environ_proxy_map = counted
+        try:
+            session = chrome_client.AsyncSession()
+            with ThreadPoolExecutor(max_workers=12) as executor:
+                results = list(executor.map(
+                    lambda _index: session._effective_proxy(
+                        self.server.base + "/x", None, None),
+                    range(24)))
+        finally:
+            sessions_mod.environ_proxy_map = original
+            os.environ.clear()
+            os.environ.update(saved)
+        self.assertEqual(scans["n"], 1,
+                         "concurrent first requests scanned the environment %d times"
+                         % scans["n"])
+        self.assertEqual(results, ["http://1.2.3.4:9"] * 24)
 
     def test_trust_env_false_ignores_the_environment(self):
         self.assertIsNone(

@@ -129,6 +129,30 @@ class HeaderCacheTests(unittest.TestCase):
         self.session.headers["X-Version"] = "one"
         self.assertGreater(self.session.headers._version, before)
 
+    def test_static_request_shape_reuses_key_until_session_headers_change(self):
+        calls = []
+        original = self.session._header_cache_key
+
+        def counting(request, prepared, data_body):
+            calls.append(1)
+            return original(request, prepared, data_body)
+
+        self.session._header_cache_key = counting
+        try:
+            first = self.session.prepare_request(
+                chrome_client.Request("GET", "https://example.com/page"))
+            second = self.session.prepare_request(
+                chrome_client.Request("GET", "https://example.com/other"))
+            self.assertEqual(first.headers.multi_items(), second.headers.multi_items())
+            self.assertEqual(len(calls), 1)
+
+            self.session.headers["X-Version"] = "changed"
+            self.session.prepare_request(
+                chrome_client.Request("GET", "https://example.com/again"))
+            self.assertEqual(len(calls), 2)
+        finally:
+            self.session._header_cache_key = original
+
     def test_replacing_session_headers_cannot_reuse_the_old_cache_identity(self):
         first = self.prepared().headers
         self.session.headers = Headers({"X-Replaced": "yes"})

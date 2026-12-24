@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "minicronet/profile_table_generated.h"
+#include "minicronet/family_profiles_generated.h"
 
 namespace minicronet {
 
@@ -15,7 +16,7 @@ class ProfileContext final {
  public:
   ProfileContext() = default;
   static bool Create(std::string profile_id, std::string profile_namespace,
-                     ProfileContext* out);
+                     ProfileContext* out, int platform = 1);
 #if defined(MINICRONET_PROFILE_VERIFICATION)
   // Verification-only constructor path used to reject a caller that tries to
   // combine a profile with a different network Feature snapshot.
@@ -34,6 +35,10 @@ class ProfileContext final {
   const std::string& name_space() const { return namespace_; }
   bool is_current() const { return data_ == nullptr; }
   const RuntimeProfileData* data() const { return data_; }
+  bool is_family() const { return family_ != nullptr; }
+  const BrowserHeaderSet& headers() const {
+    return family_ ? family_->headers : GetBrowserHeaderSet(data_->browser_header_set);
+  }
   NetworkFeatureFlags feature_flags() const { return feature_flags_; }
 #if defined(MINICRONET_PROFILE_VERIFICATION)
   bool has_feature(NetworkFeature feature) const {
@@ -44,8 +49,14 @@ class ProfileContext final {
 #if defined(MINICRONET_PROFILE_VERIFICATION)
     return true;
 #else
-    return is_current() || data_->wire_verified;
+    return is_current() || (data_ && data_->wire_verified);
 #endif
+  }
+  // Capture-derived family rows are allowed to run after the family capture
+  // gate, without claiming real-browser-to-Core L3 wire verification. Chrome
+  // rows keep their existing wire_verified requirement.
+  bool runtime_supported() const {
+    return is_current() || is_family() || wire_verified();
   }
 
  private:
@@ -60,6 +71,7 @@ class ProfileContext final {
   std::string id_;
   std::string namespace_;
   const RuntimeProfileData* data_ = nullptr;
+  const FamilyProfile* family_ = nullptr;
   NetworkFeatureFlags feature_flags_ = kCurrentNetworkFeatureFlags;
 };
 

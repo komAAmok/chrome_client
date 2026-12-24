@@ -4,9 +4,9 @@
 [![Python versions](https://img.shields.io/badge/python-3.6%20%7C%203.7%20%7C%203.8%20%7C%203.9%20%7C%203.10%20%7C%203.11%20%7C%203.12%20%7C%203.13%20%7C%203.14%20%7C%203.15-blue)](https://pypi.org/project/chrome-client/)
 [![License: MIT](https://img.shields.io/pypi/l/chrome-client)](https://pypi.org/project/chrome-client/)
 
-**An HTTP/HTTPS/WebSocket client built by compiling Chromium's network stack into a library.** The fingerprint is not imitated, it is that Chrome release itself: the TLS ClientHello, the HTTP/2 SETTINGS, the QUIC transport parameters and the request-header order are all emitted by Chromium.
+**An HTTP/HTTPS/WebSocket client built by compiling Chromium's network stack into a library.** Chrome profiles use network behavior emitted by the Chromium Core; Edge 95–159 Windows is also available through capture-derived profiles. Edge support is limited to registered platform cells. It does not borrow same-major Chrome data or claim validation against a real Edge binary.
 
-- **74 Chrome profiles (86–159)**: `impersonate="chrome_155"` gives you that release's behaviour.
+- **Chrome 86–159 and Edge 95–159 (Windows)**: `impersonate="chrome_155"` selects the matching Chrome profile; `impersonate="edge_159"` selects an Edge capture-derived profile.
 - **Two APIs, one engine**: the `requests` shape (`Session`/`Response`/the exception hierarchy) plus the `curl_cffi` shape (`impersonate`/`http_version`/`AsyncSession`/WebSocket).
 - **Sync and asyncio are both first-class**: blocking calls release the GIL and drop straight into a thread pool; the asyncio path allocates no request thread pool.
 - **Failures are visible**: an option Chromium cannot honour raises `UnsupportedFeature` or `TypeError` instead of degrading silently.
@@ -25,7 +25,7 @@ python -m pip install chrome-client
 
 ## Platforms
 
-The Core artifacts ship inside the wheel (nine targets, ABI is v19); the extension picks one for the running interpreter, so there is no separate system dependency.
+The Core artifacts ship inside the wheel (nine targets, ABI is v20); the extension picks one for the running interpreter, so there is no separate system dependency.
 
 | OS | Core target | Python 3.9–3.15 | Python 3.6–3.8 | Note |
 | --- | --- | --- | --- | --- |
@@ -41,7 +41,7 @@ The Core artifacts ship inside the wheel (nine targets, ABI is v19); the extensi
 | HTTP/1.1, HTTP/2, HTTP/3/QUIC | negotiated by Chromium; force one with `http_version="v1"/"v2"/"v3"` |
 | HTTPS/TLS, certificate checks | `verify=False` to skip, `verify="/path/ca.pem"` for a private CA |
 | mTLS client certificates | `cert=("c.pem", "k.pem")` or one combined PEM; presented only when the server asks |
-| Browser fingerprint | `impersonate="chrome_155"`, 74 profiles (86–159) |
+| Browser profiles | Chrome `chrome_86`–`chrome_159`; Edge `edge_95`–`edge_159` (Windows, capture-derived) |
 | Platform identity | `platform="windows"/"linux"`: Windows by default; `platform="linux"` uses that release's Linux capture identity (UA group, `sec-ch-ua`, `Accept-Language`, `SETTINGS_ENABLE_PUSH`) |
 | Session and cookies | `session.cookies` is a `RequestsCookieJar`; reads and writes both take effect |
 | Proxies | `proxies`, per-call `proxy`, `proxy_chain`, `trust_env`/`NO_PROXY` |
@@ -161,22 +161,25 @@ Session(impersonate="")               # no profile, bare transport
 Session()                             # the newest profile this build has (chrome_159 today)
 Session(impersonate="chrome_155", platform="linux")   # the same release's headful Linux capture identity
 Session(impersonate="chrome_155", platform="auto")    # follow the host (the old default)
+Session(impersonate="edge_159")            # Edge 159 Windows capture-derived cell
 ```
 
 `impersonate` must name an exact major: a bare `chrome`/`chromium` would resolve to
 "the last profile this build happens to include", so adding a profile would change the
 caller's fingerprint with nobody asking, and it raises `ImpersonateError`. Out-of-range
-releases and non-Chromium targets (Edge, Safari, Firefox) raise too.
-`available_profiles()` lists all 74 ids.
+releases and unregistered targets (Safari, Firefox) raise too.
+`available_profiles()` lists the 74 Chrome ids and the registered Edge capture-derived ids.
 
 `platform` is a second axis over the profile. When omitted it is Windows — all 74
-profiles were captured from a Windows desktop, so the default matches the capture byte
-for byte; `platform="linux"` switches to that release's headful Linux capture: UA group
+Chrome profiles and the registered Edge profiles were captured as Windows clients, so the
+default matches those captures; `platform="linux"` switches a Chrome profile to that release's headful Linux capture: UA group
 `X11; Linux x86_64`, two-brand `sec-ch-ua` (no `Google Chrome`), and
 `Accept-Language: en-US,en;q=0.9`. The one HTTP/2 frame-level platform difference is
 `chrome_106`: Windows sends `SETTINGS_ENABLE_PUSH`, Linux does not, and from 107 both
-do. `platform="auto"` follows the host. `platform="macos"` only rewrites the UA group
-and `sec-ch-ua-platform`; there is no macOS capture.
+do. `platform="auto"` follows the host and requires a registered capture for that exact
+family and platform. For Chrome only, `platform="macos"` rewrites the UA group and
+`sec-ch-ua-platform`; there is no macOS profile capture. Edge currently has Windows
+captures only, so Linux/macOS selection fails closed.
 
 The TLS ClientHello, ALPN, HTTP/2 settings and priorities, HTTP/3 transport parameters
 and default request headers all come from the chosen profile — which is why `ja3=`/
@@ -451,3 +454,8 @@ It does not affect the first response or cap body size; an explicit `cache_mode`
 - [Building](https://github.com/komAAmok/chrome_client/blob/main/docs/BUILD.md)
 - [Type hints](https://github.com/komAAmok/chrome_client/blob/main/docs/PYTHON_TYPING.md)
 - [Third-party notices](https://github.com/komAAmok/chrome_client/blob/main/THIRD_PARTY_NOTICES.md)
+
+### Chromium-based browser families
+
+Edge 95–159 on Windows is registered from six H1, six H2, and six H3 captures per major by an independent capture-only gate.
+This covers only `edge_<major>` with `platform="windows"`; Core rejects Linux/macOS when that cell has no captures and never falls back to Chrome or another platform. Edge profiles are capture-derived and do not claim official source, official binaries, or a real Edge-to-Core L3 comparison. Unobserved fields are left unclaimed.

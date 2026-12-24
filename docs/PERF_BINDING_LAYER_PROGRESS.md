@@ -602,3 +602,31 @@ not show a gain for a single Engine, because each Engine stays on one assigned
 runner, and it does not establish a general latency improvement. Keep the
 default at one shard; test `MINICRONET_CORE_SHARDS=4` against the deployment's
 Engine count and workload before adopting it.
+
+## 24. Session-scoped proxy environment snapshot, 2026-12-24
+
+With `trust_env=True`, the request hot path previously reached the proxy
+environment resolver for every request. That resolver reads the eight supported
+spellings (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` and their lower
+case forms) before deciding whether to parse and match `NO_PROXY`. The session
+now captures the proxy map and `NO_PROXY` value lazily on the first proxy
+resolution and reuses the immutable pair for the rest of its lifetime. The
+steady-state path is a sentinel check, tuple read and the existing one
+`NO_PROXY` match; it performs no environment lookups. `trust_env=False` still
+skips the path entirely, and the public `resolve_proxies()` helper keeps its
+dynamic lookup semantics for direct callers.
+
+The first-use snapshot is intentional: callers that change process proxy
+variables should create a new Session before sending through the new routing.
+Concurrent first requests are serialized by a one-time initialization lock;
+subsequent requests do not acquire it. The regression test patches both module
+references and verifies sequential and concurrent requests cause one
+environment scan.
+
+The same request path no longer builds an empty proxy dict and then calls
+`setdefault` just to recover one environment proxy string. It selects the
+scheme (including the existing `ws`/`wss` fallbacks) directly and runs the
+`NO_PROXY` match once. A 100,000-call local microbenchmark for the old merged
+mapping path versus direct selection measured 2.474 us and 1.404 us per call
+(43% lower); proxy-selection equivalence is asserted by the routing tests. This
+is a local hot-path result, not an end-to-end throughput claim.

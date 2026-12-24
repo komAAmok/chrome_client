@@ -7,7 +7,7 @@ SYS="$ROOT/crates/minicronet-sys/src/lib.rs"
 CORE="$ROOT/core/source/minicronet.cc"
 
 symbols=(
-  mn_abi_version mn_version_string
+  mn_abi_version mn_version_string mn_family_profiles
   mn_engine_create mn_engine_retain mn_engine_release
   mn_request_create mn_request_retain mn_request_release
   mn_request_start mn_request_cancel mn_request_upload_write

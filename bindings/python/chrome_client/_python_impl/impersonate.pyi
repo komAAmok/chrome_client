@@ -1,11 +1,11 @@
 """Type surface of :mod:`chrome_client.impersonate`.
 
-The Core pins one Chromium major per profile (``chrome_86`` .. ``chrome_159``).
+The Core pins Chrome profiles (``chrome_86`` .. ``chrome_159``) and exposes capture-derived Windows Edge cells (``edge_95`` .. ``edge_159``).
 Everything about the TLS ClientHello, the HTTP/2 SETTINGS and priority frames,
 and the HTTP/3 transport parameters comes from that profile; there is no knob
 that bends one profile into another.
 
-A profile owns the default request header set: each pinned major carries the
+Chrome profiles own the default request header set: each pinned major carries the
 exact ordered list its own Chrome build sent, captured in
 ``profiles/chrome_<major>/h1/captures.json``.  ``Sec-Fetch-*`` and
 ``sec-ch-ua*`` are part of that set because the ``services/network`` URLLoader
@@ -31,7 +31,8 @@ from typing_extensions import Final, Literal, TypeAlias
 LATEST_CHROME: Final[int]
 #: Lowest pinned profile.
 OLDEST_CHROME: Final[int]
-#: curl_cffi accepts bare family names; only the Chrome family exists here.
+#: Bare family names are rejected. Exact Edge majors are accepted only when
+#: their Windows capture-derived cell is present in the Core catalog.
 
 #: Canonical profile identifiers, ``chrome_86`` .. ``chrome_159``.
 #:
@@ -96,7 +97,47 @@ ChromeProfileAlias: TypeAlias = Literal[
 #: Anything else -- ``edge99``, ``safari17_0``, ``firefox133``, ``chrome_200``,
 #: ``tor_145`` -- raises :class:`~chrome_client.exceptions.ImpersonateError`
 #: rather than being silently downgraded to Chrome.
-Impersonate: TypeAlias = Union[ChromeProfileName, ChromeProfileAlias]
+FamilyProfileName: TypeAlias = Literal[
+    "edge_100", "edge_101", "edge_102", "edge_103",
+    "edge_104", "edge_105", "edge_106", "edge_107",
+    "edge_108", "edge_109", "edge_110", "edge_111",
+    "edge_112", "edge_113", "edge_114", "edge_115",
+    "edge_116", "edge_117", "edge_118", "edge_119",
+    "edge_120", "edge_121", "edge_122", "edge_123",
+    "edge_124", "edge_125", "edge_126", "edge_127",
+    "edge_128", "edge_129", "edge_130", "edge_131",
+    "edge_132", "edge_133", "edge_134", "edge_135",
+    "edge_136", "edge_137", "edge_138", "edge_139",
+    "edge_140", "edge_141", "edge_142", "edge_143",
+    "edge_144", "edge_145", "edge_146", "edge_147",
+    "edge_148", "edge_149", "edge_150", "edge_151",
+    "edge_152", "edge_153", "edge_154", "edge_155",
+    "edge_156", "edge_157", "edge_158", "edge_159",
+    "edge_95", "edge_96", "edge_97", "edge_98",
+    "edge_99",
+]
+
+FamilyProfileAlias: TypeAlias = Literal[
+    "edge100", "edge101", "edge102", "edge103",
+    "edge104", "edge105", "edge106", "edge107",
+    "edge108", "edge109", "edge110", "edge111",
+    "edge112", "edge113", "edge114", "edge115",
+    "edge116", "edge117", "edge118", "edge119",
+    "edge120", "edge121", "edge122", "edge123",
+    "edge124", "edge125", "edge126", "edge127",
+    "edge128", "edge129", "edge130", "edge131",
+    "edge132", "edge133", "edge134", "edge135",
+    "edge136", "edge137", "edge138", "edge139",
+    "edge140", "edge141", "edge142", "edge143",
+    "edge144", "edge145", "edge146", "edge147",
+    "edge148", "edge149", "edge150", "edge151",
+    "edge152", "edge153", "edge154", "edge155",
+    "edge156", "edge157", "edge158", "edge159",
+    "edge95", "edge96", "edge97", "edge98",
+    "edge99",
+]
+
+Impersonate: TypeAlias = Union[ChromeProfileName, ChromeProfileAlias, FamilyProfileName, FamilyProfileAlias]
 
 #: ``http_version=`` pins the protocol instead of letting Chromium negotiate
 #: through Alt-Svc and ALPN. ``None``/``""``/``"native"``/``"auto"`` all mean
@@ -202,9 +243,9 @@ def normalize_impersonate(value: Optional[Any]) -> Optional[str]:
         requested.
 
     Raises:
-        ImpersonateError: The value names a non-Chromium family (Edge, Safari,
-            Firefox, Tor, Chrome Android, Safari iOS, OkHttp), or a Chrome major
-            outside the pinned range. Nothing is silently downgraded.
+        ImpersonateError: The value names an unregistered family (Safari,
+            Firefox, Tor, Chrome Android, Safari iOS, OkHttp), or an unsupported
+            Chrome or Edge major. Nothing is silently downgraded.
         ValueError: The value is neither a string nor an object carrying a
             profile name.
 
@@ -268,7 +309,7 @@ def available_profiles() -> List[str]:
 
     Example:
         >>> available_profiles()[0], available_profiles()[-1]
-        ('chrome_86', 'chrome_159')
+        ('chrome_86', 'edge_159')
     """
     ...
 

@@ -1,14 +1,15 @@
 # chrome_client 项目状态
 
-记录时间：2026-12-20。本文覆盖已完成、进行中、已知缺陷和后续计划。数字都来自本机
+记录时间：2026-12-22。本文覆盖已完成、进行中、已知缺陷和后续计划。数字都来自本机
 实测，可用 `tools/` 下的脚本复现。
 
 ## 项目定位
 
-用真实 Chromium 网络栈实现的 HTTP/WebSocket 客户端，提供 requests / curl-cffi 风格
-的 Python API，同时让 TLS 指纹、HTTP/2 SETTINGS、QUIC 参数与真实 Chrome 一致。
+用 Chromium 网络栈实现的 HTTP/WebSocket 客户端，提供 requests / curl-cffi 风格的
+Python API。Chrome profile 与既有证据对应；Edge 95–159 Windows 通过独立 capture-only
+轨道提供 capture-derived profile，不声称真实 Edge 二进制对照。
 
-分层：`libminicronet`（Chromium C++，唯一协议实现）→ C ABI v19（35 个导出符号）→
+分层：`libminicronet`（Chromium C++，唯一协议实现）→ C ABI v20（36 个导出符号）→
 `minicronet-sys`（手写 FFI 声明）→ `minicronet`（Rust 安全层）→ 各语言薄绑定。
 
 - Chromium revision：`58bcc148f76b8975bbe59f1a6012d4ae409d62a9`（Chrome 156.0.8078.31 stable）
@@ -1909,3 +1910,19 @@ docs/perf/async-response-hotpath-20261222.json。现代/cp36 release、clippy、
 913 项 Python 测试（1 跳过）在同步等待器调整后完整通过，Rust workspace tests、clippy 与
 cp36 artifact audit 也通过。测试 fixture 现于 shutdown 后关闭监听 socket；第二轮完整套件退出时
 未再报告这些 fixture 的 socket 泄漏。
+
+### Session 级代理环境快照（2026-12-24）
+
+`trust_env=True` 的请求路径现在只在 Session 第一次解析代理时读取一次八个代理环境变量，
+并缓存代理映射与 `NO_PROXY` 快照；后续请求不再重复读取环境。`trust_env=False` 仍完全跳过
+该路径，公开的 `resolve_proxies()` 保留动态读取语义。Session 首次使用后若进程环境代理发生
+变化，应创建新的 Session 使新路由生效。顺带删除每请求临时代理字典和一次多余 URL 解析；
+100,000 次直接选择微基准由 2.474 us 降至 1.404 us。顺序与并发回归都验证同一 Session
+只触发一次环境扫描，且 WS/WSS 的代理优先级保持一致。该局部结果不代表端到端吞吐提升。
+
+
+### Chromium 系多家族、多平台 profile：Edge Windows 已实现（2026-12-22）
+
+Edge Windows 95–159 已接入独立 capture-only 轨道：65 个 family/platform cell，每个 cell 的 H1/H2/H3 各六条，共 1,170 条记录。tools/audit-family-profiles.py --json 通过，生成的 Core family 表由 ABI v20 的 mn_family_profiles 提供只读元数据；请求头和协议参数仍由 Core 统一注入，Python 绑定不复制 Edge 头表。
+
+当前只登记 edge_<major> + platform=windows。其中 H1/H2 具备 capture-derived 支持；H3 的可用性按每个 cell 的实际捕获和 Core 能力记录，无法表达的历史 QUIC 字段会 fail-closed。Linux/macOS Edge 与其它 Chromium family 没有抓包，因此没有登记，也不会回退到 Chrome 或另一平台。该轨道不声称官方源码、官方 Edge 二进制或真实 Edge 到 Core 的 L3 对照。Chrome §9 三级证据链和 Chrome 相关门禁保持不变。

@@ -21,6 +21,7 @@ shared_library("minicronet") {
     "profile_ssl_config_service.cc",
     "profile_ssl_config_service.h",
     "profile_table_generated.h",
+    "family_profiles_generated.h",
     "minicronet.cc",
     "minicronet_chromium_version_generated.h",
     "minicronet_version_generated.h",

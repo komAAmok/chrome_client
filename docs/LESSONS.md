@@ -3460,3 +3460,24 @@ reader，导致 `close()` 清空认领 reader 后，未启动的生成器看见�
 **门禁**：`test_facade_defects.ClosedResponseTests` 覆盖关闭前创建但尚未启动的迭代器，以及
 关闭已启动迭代器；`AssignedContentTests.test_sync_content_does_not_cache_empty_for_an_async_stream`
 确认同步 `.content` 报错后异步流仍能读出完整 body。
+
+
+## 106. 有六条抓包，不等于做过 L3 wire verification
+
+**现象**：新 family 轨道只要求 H1/H2/H3 各六条用户提供的抓包，但 family 表生成器
+把 RuntimeProfileData.wire_verified 写成 true。Request 与 WebSocket 共用该字段做
+运行期 admission，因此 capture-only Edge 会被误读成已经完成真实浏览器到 Core 的 L3 对照。
+
+**根因**：wire_verified 原本同时承担“证据等级”和“能否运行”两个含义。Chrome §9 的
+字段代表 L3 证据；新 family 只满足独立 capture gate。让一个布尔值跨证据轨道复用，
+会把 gate 的通过结果升级成没有发生过的测试结论。
+
+**规则**：证据状态与运行 admission 分开表示。Capture-only family 的记录必须保留
+wire_verified=false；Core 可通过 family registry 的独立 runtime admission 放行其请求，
+但报告和文档仍只能称 capture-derived。Chrome 的 wire gate 语义不变。
+
+**门禁**：tools/audit-family-profiles.py 检查抓包归属、稳定/随机字段、schema 1 的
+H3 未观察边界及生成表；生成 family rows 时固定 wire_verified=false。tools/mutation-family-profile-gates.py
+会给 H3 样本伪造 SCID 并要求 gate 失败，也会破坏生成表、family/major/platform、样本数、
+随机值、稳定字段与 header 顺序并确认非零退出。Core Request/WebSocket 只看独立
+runtime_supported() admission。

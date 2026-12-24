@@ -160,6 +160,14 @@ bool IsValidHstsBypassEntry(std::string_view entry) {
 
 std::string HistoricalUserAgent(const minicronet::ProfileContext& profile,
                                 mn_platform_t platform) {
+  if (profile.is_family()) {
+    for (const auto& header : profile.headers().headers) {
+      if (base::EqualsCaseInsensitiveASCII(header.name, "user-agent")) {
+        return header.value;
+      }
+    }
+    return {};
+  }
   // Chrome 86-104 and Chrome >=105 send structurally different User-Agent
   // strings, and the difference is the browser's own behaviour, not a capture
   // artefact:
@@ -378,6 +386,13 @@ template <typename T> void Retain(T *object) {
 } // namespace
 
 uint32_t MN_CALL mn_abi_version(void) { return MN_ABI_VERSION; }
+
+const char* MN_CALL mn_family_profiles(size_t* out_length) {
+  if (out_length) {
+    *out_length = sizeof(minicronet::kFamilyProfileCatalog) - 1;
+  }
+  return minicronet::kFamilyProfileCatalog;
+}
 
 mn_result_t MN_CALL mn_header_disposition(const char *name, size_t name_length,
                                           mn_header_scope_t scope,
@@ -639,7 +654,7 @@ mn_result_t MN_CALL mn_engine_create(const mn_engine_config_t *config,
   minicronet::ProfileContext profile;
   if (!minicronet::ProfileContext::Create(std::move(profile_id),
                                           std::move(profile_namespace),
-                                          &profile)) {
+                                          &profile, minicronet::EffectivePlatform(config->platform))) {
     return MN_ERROR_PROFILE_UNSUPPORTED;
   }
   // A profile records what its release could actually do. chrome_86..chrome_92
@@ -659,6 +674,9 @@ mn_result_t MN_CALL mn_engine_create(const mn_engine_config_t *config,
     // conflict check compares the version and not the whole string. Without
     // this, platform=windows on a chrome_124 engine would be rejected as a
     // profile conflict even though it is exactly what was asked for.
+    if (config->user_agent && profile.is_family() && user_agent != profile_user_agent) {
+      return MN_ERROR_PROFILE_CONFLICT;
+    }
     if (config->user_agent && user_agent != profile_user_agent &&
         UserAgentVersion(user_agent) !=
             UserAgentVersion(profile_user_agent)) {
