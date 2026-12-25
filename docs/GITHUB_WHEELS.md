@@ -12,7 +12,11 @@ Linux 使用 `manylinux2014` 容器。该容器以 glibc 2.17 为基线，因此
 
 Windows 构建前由 `tools/stage-windows-wheel.ps1` 把匹配架构的 `minicronet.dll` 放到 `chrome_client` 包目录中。ABI v8 起 ICU 数据已编入库中，不再携带 `icudtl.dat`（每个 Windows wheel 因此少 10.8 MB），Windows 系统 DLL 同样不随 wheel 携带。
 
-macOS 构建后使用 `delocate-wheel` 收集并修复匹配架构的 `libminicronet.dylib`，随后由
+macOS 的 ARM64 和 x86_64 wheel 都在 `macos-15-intel` runner 上构建。ARM64 使用 macOS SDK 交叉编译，
+避开 ARM64 托管 runner 多次未能分配的问题。每次工作流最多并行两个 macOS job，两种架构都保留
+`cp39-abi3` 和 `cp36-abi3` wheel。该流程执行静态打包检查，未在 runner 上运行 ARM64 wheel。
+
+macOS 构建后使用 `delocate-wheel` 收集并修复 `libminicronet.dylib`，校验原生库包含目标架构，随后由
 `tools/macos-wheel-floor.py` 把 wheel 的平台标签抬到 wheel 内每个 Mach-O 声明的最低系统
 版本。这一步不是可选的装饰：
 
@@ -29,10 +33,11 @@ macOS 10.12–12 上装成功，然后在 `import` 时 dlopen 失败——用户
 `--check` 只断言不改写，供测试与「宁可直接失败」的场合使用；默认模式会重写文件名与
 `WHEEL` 里的 `Tag:`，并重算 `RECORD`——pip 按文件名分派，其他工具相信元数据，两者必须
 一起动。
+上传之前，`tools/verify-release-wheel.py` 会检查 wheel 文件名中的版本和随包 Core 的版本。
 
 主绑定使用 `cp39-abi3`，Python 3.6–3.8 使用独立的 `bindings/python36`、PyO3 0.15.1 和 `cp36-abi3`。
 
-现代 wheel 的构建解释器必须 **>= 3.9**，这是 pyo3 0.30.1 的硬约束：`abi3-py39` 配上 3.7 解释器会直接报 "cannot set a minimum Python version 3.9 higher than the interpreter version 3.7"（`pyo3-build-config-0.30.1/src/impl_.rs:82-89`）。manylinux2014 镜像现在也只提供 CPython 3.9 及以上的 `/opt/python/cp3XX-cp3XX` 目录，原来的 `cp37-cp37m` 已经不存在，所以 Linux 全部改用 `/opt/python/cp39-cp39/bin/python3.9`。Python 3.6 的 ABI3 wheel 同样用 CPython 3.9 作为构建解释器（maturin 0.14.17 要求 >= 3.7），最低兼容版本仍由 `abi3-py36` feature 和 wheel 标签决定；实际导入和运行需在独立 Python 3.6 环境中验证。Linux ARM64 在原生 `ubuntu-24.04-arm` runner 上构建，macOS 使用 `macos-15`（ARM64）和 `macos-15-intel`（x86_64）。
+现代 wheel 的构建解释器必须 **>= 3.9**，这是 pyo3 0.30.1 的硬约束：`abi3-py39` 配上 3.7 解释器会直接报 "cannot set a minimum Python version 3.9 higher than the interpreter version 3.7"（`pyo3-build-config-0.30.1/src/impl_.rs:82-89`）。manylinux2014 镜像现在也只提供 CPython 3.9 及以上的 `/opt/python/cp3XX-cp3XX` 目录，原来的 `cp37-cp37m` 已经不存在，所以 Linux 全部改用 `/opt/python/cp39-cp39/bin/python3.9`。Linux 的两种 ABI3 wheel 都使用 Maturin 的 `latest` 版本和 CPython 3.9 构建，最低兼容版本仍由 `abi3-py36` feature 和 wheel 标签决定；实际导入和运行需在独立 Python 3.6 环境中验证。Linux ARM64 在原生 `ubuntu-24.04-arm` runner 上构建。
 
 ## Windows ARM64 的 Python 3.6 wheel
 
