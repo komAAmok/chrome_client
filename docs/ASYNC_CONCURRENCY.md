@@ -1,8 +1,8 @@
 # 异步（事件循环）客户端的并发模型：瓶颈假设、压测、诊断与优化
 
 本文只针对 `AsyncSession`/`AsyncClient`。同步侧见 `docs/SYNC_CONCURRENCY.md`。
-两者共用同一条 Chromium 网络线程（`MiniCronetNet`），但等待方式完全不同：同步是
-调用线程阻塞在 Rust `Condvar` 上，异步是把回调排进 asyncio 的事件循环。
+默认配置共用一个 Chromium 网络线程。多个 Engine 可以通过 `MINICRONET_CORE_SHARDS`
+分配给不同的网络线程。同步请求在 Rust 条件变量上等待，异步请求由 asyncio 事件循环接收通知。
 
 2026-12-04 起，两者在租约选定之后共用私有 `_RequestExecution`：Cookie 解析、
 租约 rebind、per-request 证书、Core 请求构造、错误映射、`_finalize()` 和
@@ -20,15 +20,21 @@ one-shot retire 走同一段代码；等待、取消、`_AsyncState`、body read
 
 ## 0. 唤醒路径
 
-```
-Core 网络线程 MiniCronetNet
-  └─ 回调 → Rust set_event_callback 的闭包
-       └─ notify_scheduled.swap(true) 去重
-            └─ loop.call_soon_threadsafe(state.notify)      ← 跨线程投递
-                 └─ 事件循环线程执行 notify()
-                      └─ request.poll_events(ASYNC_POLL_BATCH=64)
-                           └─ 逐事件分发；批次打满则 loop.call_soon(self.notify)
-```
+普通 HTTP 请求优先使用 Engine 的批量唤醒。Core 将就绪 token 交给绑定，绑定通过
+`loop.call_soon_threadsafe` 投递到调用方事件循环。流式上传和流式响应保留逐请求通知，
+保证消费暂停后还能恢复。`_AsyncState.notify()` 每次最多取 64 个事件，遇到终态停止轮询。
+只有非流式请求创建完整响应的 Future。`stream=True` 使用流读取器，读到 EOF 时才发布
+`cache_max_bytes` 所需的响应大小。
+
+### WebSocket 的单接收者与取消
+
+每条异步连接同时只允许一个等待接收的任务，第二个会收到 `WebSocketError`。已有事件
+直接出队，队列空时才创建 Future。握手协商的子协议不计入默认的 1,024 个事件和 4 MiB
+数据预算。取消等待时，已取出的分片按原顺序放回后来事件之前。恢复会超限时，当前任务
+仍收到取消，连接取消并为下次接收保留错误。请使用 `async with` 或显式 `await close()`，
+以便及时解除回调。遗弃连接的清理路径通过弱引用解除循环并取消原生操作。
+
+[并发实验](PERF_TEST_AND_LEAK.md)记录了异步 POST、GET、WS 及慢消费者隔离结果。
 
 三个关键常量与事实（`sessions.py`）：
 

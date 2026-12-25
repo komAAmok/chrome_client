@@ -29,17 +29,18 @@ behavior fails closed instead of silently using current Chromium defaults.
 ## Redirect, cookie, and cache semantics
 
 - Chromium `URLRequest` owns redirect limits, URL validation, method rewriting,
-  upload replay and referrer updates. It does **not** remove sensitive headers
-  on a cross-origin redirect, and the Core inherits that: `Authorization` set by
-  the caller is re-sent to the new host. Upstream, the removal lives one layer
-  above `//net`, in `services/network/url_loader.cc:1025`, which reaches it by
-  passing `removed_headers` to `FollowDeferredRedirect()`. The Core calls
-  `FollowDeferredRedirect(std::nullopt, std::nullopt)`
-  (`core/source/request.cc:350`), so nothing strips them. Measured: a 302 from
-  127.0.0.1:PORT to a second port kept `Authorization: Bearer x`, while requests
-  drops it. Fixing this needs the Core to compare hop origins in
-  `RedirectInfo` and pass the header name in that call; until then use
-  `allow_redirects=False` and replay the hop yourself when the target differs.
+  upload replay and referrer updates. By default, a caller-supplied
+  `Authorization` header can follow a redirect across origins. Use
+  `Session(strip_authorization=True)` or `AsyncSession(strip_authorization=True)`
+  to have Core remove it when the redirect target differs from the original
+  origin. See `OnReceivedRedirect` in [request.cc](../core/source/request.cc).
+  With `allow_redirects=False`, a direct final response keeps the header fields,
+  reason phrase, HTTP version and ECH status supplied by Core.
+- `cache_max_bytes` selects `no_store` for subsequent requests when the most
+  recent complete, nonempty 2xx body for the final hostname and path exceeded
+  that threshold. An explicit `cache_mode` wins. A streamed body updates the
+  hint at EOF. Early close and read errors leave it unchanged. Use
+  `max_response_bytes` to limit the current response.
 - Chromium `CookieMonster` owns cookie parsing, selection, storage, and
   attachment. The store is memory-only and does not reproduce Chrome Profile
   persistence or page-frame policy.
@@ -61,7 +62,7 @@ behavior fails closed instead of silently using current Chromium defaults.
 
 ## ABI consequences
 
-- ABI v8 accepts only the current complete configuration and callback
+- ABI v20 accepts only the current complete configuration and callback
   structures; older prefixes are rejected.
 - Engine creation freezes profile, User-Agent, cache mode, protocol mode, and
   TLS verification policy.
@@ -130,36 +131,39 @@ header gate, released when a streamed response's headers arrive; `max_engines`
 remains the per-session Engine-cache ceiling. They are not the same limit and
 are not interchangeable.
 
+### WebSocket receive and cancellation
+
+The sync timeout applies to each wait. A timed-out socket stays usable.
+Async sockets support one pending receive at a time. If cancellation interrupts
+a fragmented message, the next receive starts with the original fragments.
+Restoring them must fit within both async queue budgets (1,024 events and 4 MiB
+by default). Overflow cancels the socket and queues a `WebSocketError`. The
+handshake's selected subprotocol is stored separately. If Core rejects a close
+request, the live connection can still receive events.
+
 ### Engine-level settings become an Engine choice
 
 `impersonate`, `proxy`, `verify`, `http_version`, `user_agent`,
 `accept_language` and `cache` are frozen at Engine creation, so a per-request
-override selects a *different* Engine. Sessions keep those Engines in a bounded
-per-session cache (`max_engines`, default 20): an override costs one Engine the
-first time and nothing afterwards. Engines are never shared between sessions --
-two sessions with identical configuration must not see each other's cookies.
+override can select a different Engine. The session keeps a bounded LRU cache
+(`max_engines`, default 20). A lease keeps an evicted Engine available to its
+in-flight request. Statistics refer to evicted slots weakly. Separate sessions
+have separate Engine caches and cookie stores.
 
-### Cookies: two stores, one of which wins
+### Session cookies and the Core store
 
-Chromium's `CookieMonster` parses `Set-Cookie`, applies domain, path, `SameSite`
-and `Secure` policy, and attaches the `Cookie` header itself. ABI v8 exposed no
-handle to it; **ABI v9 does** (`mn_engine_cookies_get` / `_set` / `_delete` /
-`_clear`), and since then `session.cookies` is a view over the Core store rather
-than a second copy. What is left is the header-ownership consequence:
+Chromium's `CookieMonster` handles cookie selection and attachment for each
+Engine. ABI v9 exposed the store through `mn_engine_cookies_get`, `_set`,
+`_delete` and `_clear`. The facade exposes a mutable `RequestsCookieJar` as
+`session.cookies` and mirrors cookies from the final response and redirect hops.
+`response.cookies` is specific to one response. Empty response jars are created
+on demand and are never shared between responses.
 
-- The Core's store *overrides* a caller-supplied `Cookie` header for any URL it
-  already holds a cookie for, so sending that header is only meaningful when the
-  store would send nothing.
-- A caller edit that conflicts with the store can only take effect by discarding
-  the store, which means using a structurally identical Engine with an empty one.
-  `Session` does that automatically when `session.cookies` diverges from what it
-  last mirrored.
-
-`session.cookies` is a real `RequestsCookieJar`: the facade mirrors every
-`Set-Cookie` from the final response and from each redirect hop, so the jar
-carries domain, path, secure and expiry metadata and `get_dict(domain=...)`
-answers from it. Cookie state survives a proxy or profile change because the jar
-is re-sent to the new Engine.
+When a request selects a new Engine, the session seeds its store from the jar.
+The slot becomes ready only after the last write completes. This lets concurrent
+requests reuse the store without observing a partial initial write. See
+`_seed_store_from_jar` and `_absorb_cookies` in
+[sessions.py](../bindings/python/chrome_client/_python_impl/sessions.py).
 
 ### Cookies: ``cookies=`` is scoped to one request
 

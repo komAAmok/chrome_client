@@ -192,13 +192,10 @@ def session(
             default, which set_default_header_policy() or
             CHROME_CLIENT_HEADER_POLICY moves for the whole process.
         header_allow:
-        cache_max_bytes: Ceiling in bytes above which an endpoint is asked for
-            ``no_store``. The Core decides caching before the response
-            exists, so the size can only be learned from a previous
-            response: the first oversized body still pays the cache
-            transaction. Applied per endpoint (host and path, query
-            collapsed) and only when the per-request ``cache_mode`` is not
-            set. ``None`` (the default) leaves the cache policy untouched.
+        cache_max_bytes: Request ``no_store`` when the last complete, nonempty 2xx body
+            for the final hostname and path exceeded this size. Streamed
+            responses update the hint only at EOF. Explicit ``cache_mode``
+            takes priority. ``None`` disables hints.
 
     Returns:
         The new session. Close it, or use it as a context manager.
@@ -334,13 +331,10 @@ def async_session(
             default, which set_default_header_policy() or
             CHROME_CLIENT_HEADER_POLICY moves for the whole process.
         header_allow:
-        cache_max_bytes: Ceiling in bytes above which an endpoint is asked for
-            ``no_store``. The Core decides caching before the response
-            exists, so the size can only be learned from a previous
-            response: the first oversized body still pays the cache
-            transaction. Applied per endpoint (host and path, query
-            collapsed) and only when the per-request ``cache_mode`` is not
-            set. ``None`` (the default) leaves the cache policy untouched.
+        cache_max_bytes: Request ``no_store`` when the last complete, nonempty 2xx body
+            for the final hostname and path exceeded this size. Streamed
+            responses update the hint only at EOF. Explicit ``cache_mode``
+            takes priority. ``None`` disables hints.
         max_clients: Maximum concurrently in-flight requests, or None for unbounded.
             Only AsyncSession accepts it; Session has no such limit.
         max_active_streams: Maximum streaming bodies held from admission through

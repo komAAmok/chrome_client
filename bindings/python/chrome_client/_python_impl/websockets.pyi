@@ -323,6 +323,9 @@ class WebSocket:
     def recv(self, timeout: Optional[float] = None) -> Optional[Message]:
         """Receives one message, decoded when it is text.
 
+        Each wait has its own timeout. If a wait expires mid-message, the
+        next receive starts at the first fragment of the unfinished message.
+
         Args:
             timeout: Seconds to wait for one event; ``None`` blocks forever.
                 A timeout does not consume the event or close the socket.
@@ -468,21 +471,29 @@ class WebSocket:
 
     @property
     def close_code(self) -> Optional[int]:
-        """The close code reported by the peer, or the one this side sent.
+        """Reports the WebSocket close code.
 
-        ``None`` while the socket is open or when the transport ended without a
-        close frame.
+        Returns:
+            The peer or local close code, or ``None`` if unavailable.
         """
         ...
 
     @property
     def close_reason(self) -> Optional[str]:
-        """The close reason, decoded as UTF-8; ``None`` when none was sent."""
+        """Reports the WebSocket close reason.
+
+        Returns:
+            The decoded reason, or ``None`` if no reason was supplied.
+        """
         ...
 
     @property
     def subprotocol(self) -> Optional[str]:
-        """The subprotocol selected by the server during the handshake."""
+        """Reports the negotiated WebSocket subprotocol.
+
+        Returns:
+            The protocol selected by the server, or ``None`` if absent.
+        """
         ...
 
     def __iter__(self) -> Iterator[Message]:
@@ -675,6 +686,10 @@ class AsyncWebSocket:
     async def recv(self) -> Optional[Message]:
         """Receives one message, decoded when it is text.
 
+        Cancelling this await preserves partial fragments for the next receive.
+        If restoring them would exceed either queue limit, the socket is
+        cancelled and the next receive raises ``WebSocketError``.
+
         Returns:
             ``str`` for text, ``bytes`` for binary, ``None`` when the socket
             ended cleanly.
@@ -821,17 +836,29 @@ class AsyncWebSocket:
 
     @property
     def close_code(self) -> Optional[int]:
-        """The close code reported by the peer, or the one this side sent."""
+        """Reports the WebSocket close code.
+
+        Returns:
+            The peer or local close code, or ``None`` if unavailable.
+        """
         ...
 
     @property
     def close_reason(self) -> Optional[str]:
-        """The close reason, decoded as UTF-8; ``None`` when none was sent."""
+        """Reports the WebSocket close reason.
+
+        Returns:
+            The decoded reason, or ``None`` if no reason was supplied.
+        """
         ...
 
     @property
     def subprotocol(self) -> Optional[str]:
-        """The subprotocol selected by the server during the handshake."""
+        """Reports the negotiated WebSocket subprotocol.
+
+        Returns:
+            The protocol selected by the server, or ``None`` if absent.
+        """
         ...
 
     def __aiter__(self) -> "AsyncWebSocket":

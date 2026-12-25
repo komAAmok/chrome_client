@@ -35,6 +35,7 @@ import os
 import threading
 import warnings
 import weakref
+from collections import OrderedDict
 from operator import attrgetter
 
 from .exceptions import SessionClosed, SSLError, map_native_error
@@ -612,7 +613,7 @@ class EngineSlot(object):
     """
 
     __slots__ = ("engine", "config", "_lock", "_inflight", "_applied_certs",
-                   "_pending_certs", "_cert_cond", "_single_use", "_batch_loop")
+                   "_pending_certs", "_cert_cond", "_single_use", "_batch_loop", "__weakref__")
 
     def __init__(self, engine, config, single_use=False):
         """Pairs an engine with its configuration.
@@ -1029,15 +1030,9 @@ class EngineCache(object):
         Raises:
             ValueError: ``max_engines`` is not a positive integer.
         """
-        self._slots = {}
-        #: Insertion-ordered set of keys, oldest first, implemented as a dict whose
-        #: values are always ``None``. A dict rather than a list so "move this key
-        #: to the back" is pop + reinsert instead of a linear scan on every cache
-        #: hit, which is the path every request takes.
-        #:
-        #: The values are never read: only key order and membership are. Nothing
-        #: may store data here.
-        self._order = {}
+        # One ordered index for lookup and eviction. A one-engine session
+        # never needs to change recency on a hit.
+        self._slots = OrderedDict()
         self._max = _engine_budget(max_engines)
         # Cache operations never recursively acquire this lock. A plain Lock
         # keeps the LRU/eviction critical section smaller than RLock's owner
@@ -1046,12 +1041,9 @@ class EngineCache(object):
         self._pid = os.getpid()
         self._closed = False
         self._stats = {"hits": 0, "builds": 0, "evictions": 0, "deferred": 0}
-        #: Slots evicted while a request was still running on them.  They are
-        #: gone from ``_slots`` but the work is not, so ``inflight`` has to see
-        #: them: without this, a streamed body reported ``inflight=0`` while
-        #: ``deferred`` counted the same request as an eviction that was not
-        #: free.  Pruned as soon as a slot reaches 0.
-        self._deferred_slots = set()
+        # A lease owns each evicted slot until its body finishes. The stats
+        # index must never keep the engine alive until someone reads stats.
+        self._deferred_slots = weakref.WeakSet()
         #: ``key -> _EngineBuild``: the constructions in progress. A claim is how
         #: the cache answers "someone is already building exactly this engine", so
         #: one key is built once and the threads that wanted it wait outside the
@@ -1079,10 +1071,9 @@ class EngineCache(object):
         # engine would hang on the first request. Drop them and rebuild lazily.
         if os.getpid() != self._pid:
             self._slots.clear()
-            self._order.clear()
             self._pid = os.getpid()
             self._stats = {"hits": 0, "builds": 0, "evictions": 0, "deferred": 0}
-            self._deferred_slots = set()
+            self._deferred_slots = weakref.WeakSet()
             # A claim inherited from the parent was owned by a parent thread, so
             # its event will never be set in the child; dropping it lets the child
             # claim the key itself instead of waiting for ever.
@@ -1093,7 +1084,6 @@ class EngineCache(object):
         """Reset inherited state without taking a lock held by a vanished thread."""
         self._lock = threading.Lock()
         self._slots.clear()
-        self._order.clear()
         self._deferred_slots.clear()
         self._builds.clear()
         self._generation += 1
@@ -1128,6 +1118,11 @@ class EngineCache(object):
         Example:
             >>> slot = cache.get(EngineConfig(proxy="http://127.0.0.1:8080"))  # doctest: +SKIP
         """
+        return self._get(config, retain=False)
+
+    def _get(self, config, retain):
+        # Pin under the cache lock. An intervening eviction would otherwise
+        # miss the in-flight lease and omit it from graceful shutdown.
         # The private key memoises the tuple hash as well as the field tuple.
         # ``config.key`` remains available to callers, while this path avoids
         # hashing twenty transport fields on every warm lookup.
@@ -1148,9 +1143,11 @@ class EngineCache(object):
                     self._reset_after_fork_locked()
                 slot = self._slots.get(key)
                 if slot is not None:
-                    self._order.pop(key, None)
-                    self._order[key] = None
+                    if len(self._slots) > 1:
+                        self._slots.move_to_end(key)
                     self._stats["hits"] += 1
+                    if retain:
+                        slot._retain()
                     return slot
                 # Miss. Claim the construction under the lock -- one claim per
                 # key, so two threads cannot build the same engine twice -- and
@@ -1223,20 +1220,17 @@ class EngineCache(object):
                     # situation as an evicted slot, whose reference dies with the
                     # work running on it.
                     build.done()
+                    if retain:
+                        slot._retain()
                     return slot
                 self._slots[key] = slot
-                self._order[key] = None
                 # Woken before the eviction accounting below: a RuntimeWarning
                 # raised there must not leave the waiters on an event nobody sets.
                 build.done()
-                while len(self._order) > self._max:
-                    # dict iteration is insertion-ordered, so the first key is the
-                    # oldest -- the same slot the list version evicted.
-                    evicted = next(iter(self._order))
-                    del self._order[evicted]
-                    victim = self._slots.pop(evicted, None)
+                while len(self._slots) > self._max:
+                    _, victim = self._slots.popitem(last=False)
                     self._stats["evictions"] += 1
-                    if victim is not None and victim.inflight:
+                    if victim.inflight:
                         # Dropping a slot with work running would tear down the
                         # context underneath it. The slot object stays alive through
                         # the response holding it; only the cache entry is gone, and
@@ -1265,6 +1259,8 @@ class EngineCache(object):
                         "max_engines to the pool size."
                         % (self._max, self._stats["evictions"]),
                         RuntimeWarning, stacklevel=3)
+                if retain:
+                    slot._retain()
                 return slot
 
     def acquire(self, config):
@@ -1308,8 +1304,7 @@ class EngineCache(object):
         """
         key = config._cache_key
         with self._lock:
-            if self._slots.pop(key, None) is not None:
-                self._order.pop(key, None)
+            self._slots.pop(key, None)
 
     def clear(self):
         """Empties the cache, releasing the engines it held.
@@ -1321,7 +1316,6 @@ class EngineCache(object):
         with self._lock:
             self._generation += 1
             self._slots.clear()
-            self._order.clear()
             self._deferred_slots.clear()
 
     def close(self):
@@ -1329,7 +1323,6 @@ class EngineCache(object):
         with self._lock:
             self._closed = True
             self._slots.clear()
-            self._order.clear()
             self._deferred_slots.clear()
 
     @property
@@ -1375,12 +1368,8 @@ class EngineCache(object):
             The sum of every live slot's in-flight count.
         """
         with self._lock:
-            # Pruned here as well as on get(): an entry that reached 0 would
-            # otherwise keep an engine alive until the next request.
-            self._deferred_slots = {
-                slot for slot in self._deferred_slots if slot.inflight}
-            slots = list(self._slots.values()) + list(self._deferred_slots)
-            return sum(slot.inflight for slot in slots)
+            return (sum(slot.inflight for slot in self._slots.values())
+                    + sum(slot.inflight for slot in self._deferred_slots))
 
     def __len__(self):
         """Returns how many engines are cached.
@@ -1480,8 +1469,7 @@ class _SlotLease(object):
         return slot
 
     def __enter__(self):
-        slot = self._cache.get(self._config)
-        slot._retain()
+        slot = self._cache._get(self._config, retain=True)
         self._slot = slot
         return slot
 

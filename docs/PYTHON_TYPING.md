@@ -7,9 +7,11 @@
 
 - **最大化编辑器效果**：参数提示、方法补全、悬停文档。为此每个公开入口的每个参数都有
   明确类型，`impersonate` 用 `Literal` 列出全部可用值，`**kwargs` 用 `TypedDict` 描述。
-- **不改变现有 API 行为**：`bindings/python/chrome_client/**/*.py` 一个字节都没动，
-  运行时导入路径、异常类型、返回值与之前完全一致。回归成绩：`test_stability` +
-  `test_compat` 共 103 个用例（2 个因缺少本地 WS/WSS 端点跳过）全部通过。
+- **保持运行时兼容**。类型存根与运行时代码分开维护，由存根、类型和 doctest 审计核对。
+  两个 wheel 使用相同的 facade 和存根。`WebSocket.recv` 的超时按等待计算，
+  `AsyncWebSocket.recv` 的取消及队列超限行为见
+  [WebSocket 存根](../bindings/python/chrome_client/_python_impl/websockets.pyi)。
+  元数据属性 `close_code`、`close_reason`、`subprotocol` 均可返回 `None`。
 
 ## 为什么用 `.pyi`，而不是把标注写进 `.py`
 

@@ -707,7 +707,22 @@ impl Request {
         }
     }
 
-    pub(crate) fn new(engine: &Engine, config: RequestConfig) -> Result<Self, Error> {
+    pub(crate) fn new(
+        engine: &Engine,
+        config: RequestConfig,
+        fixed_body: Option<&[u8]>,
+    ) -> Result<Self, Error> {
+        // mn_request_create copies the payload (core/source/minicronet.cc:1100-1106).
+        // Reject conflicting sources before allocating the callback reference.
+        let (upload_mode, body) = match (&config.upload, fixed_body) {
+            (Upload::None, None) => (sys::mn_upload_mode_t::MN_UPLOAD_NONE, &[][..]),
+            (Upload::Fixed(body), None) => {
+                (sys::mn_upload_mode_t::MN_UPLOAD_FIXED, body.as_slice())
+            }
+            (Upload::Chunked, None) => (sys::mn_upload_mode_t::MN_UPLOAD_CHUNKED, &[][..]),
+            (Upload::None, Some(body)) => (sys::mn_upload_mode_t::MN_UPLOAD_FIXED, body),
+            (_, Some(_)) => return Err(Error::InvalidArgument),
+        };
         let shared = Arc::new(RequestShared::new());
         {
             // Seeded before the request exists so on_body never sees a
@@ -735,11 +750,6 @@ impl Request {
                 length: name.len(),
             })
             .collect();
-        let (upload_mode, body) = match &config.upload {
-            Upload::None => (sys::mn_upload_mode_t::MN_UPLOAD_NONE, &[][..]),
-            Upload::Fixed(body) => (sys::mn_upload_mode_t::MN_UPLOAD_FIXED, body.as_slice()),
-            Upload::Chunked => (sys::mn_upload_mode_t::MN_UPLOAD_CHUNKED, &[][..]),
-        };
         let callbacks = sys::mn_request_callbacks_t {
             size: std::mem::size_of::<sys::mn_request_callbacks_t>() as u32,
             version: sys::MN_ABI_VERSION,
@@ -893,6 +903,14 @@ impl Request {
         let mut state = lock(&self.0.shared.state);
         if let Some(redirect) = state.redirects.pop_front() {
             return Ok(Some(redirect));
+        }
+        // The response can win the race between the caller's try_take()
+        // and this lock. Its notification has already been delivered.
+        if state.response.is_some() || state.terminal.is_some() {
+            return match state.terminal {
+                Some(Err(error)) if state.response.is_none() => Err(error),
+                _ => Ok(None),
+            };
         }
         let (state_after_wait, wait_result) = self
             .0
@@ -1689,6 +1707,19 @@ mod abi_regressions {
         // The mapping is monotonic: Some(_) is always a real deadline.
         for nanos in [0u64, 1, 999_999, 1_000_000, 1_000_000_000] {
             assert!(timeout_ms(Some(Duration::from_nanos(nanos))) >= 1);
+        }
+    }
+
+    #[test]
+    fn borrowed_upload_rejects_conflicting_sources() {
+        let engine = Engine::new(crate::EngineConfig::default()).expect("engine");
+        for upload in [Upload::Chunked, Upload::Fixed(Vec::new())] {
+            let mut config = RequestConfig::get("http://127.0.0.1/");
+            config.upload = upload;
+            assert!(matches!(
+                engine.request_with_body(config, b"payload"),
+                Err(Error::InvalidArgument)
+            ));
         }
     }
 

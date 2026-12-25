@@ -630,3 +630,25 @@ scheme (including the existing `ws`/`wss` fallbacks) directly and runs the
 mapping path versus direct selection measured 2.474 us and 1.404 us per call
 (43% lower); proxy-selection equivalence is asserted by the routing tests. This
 is a local hot-path result, not an end-to-end throughput claim.
+
+## 25. Concurrent HTTP and WebSocket I/O, 2026-12-25
+
+Against `4afbcf9`, both PyO3 extensions now borrow immutable upload and binary
+send buffers during native calls. Core still copies the bytes it owns. Timed
+synchronous receives wait on the Rust queue with the GIL released. The async
+path installs one waiter only when the socket needs an event. Empty cookie
+jars are created on demand, and evicted Engine statistics use weak references.
+
+Six alternating loopback pairs on Linux x86_64 with CPython 3.12.3 and the
+modern release extension measured 3.8% more sync and 5.1% more async 256 KiB
+POSTs per second at 64 workers. For 64 timed sync WS connections the number
+of extra Python readers fell from 64 to zero, and CPU per echo fell 29.3%.
+Async WS CPU per echo rose 0.5%. GET and WS throughput changes ranged from
++0.1% to +1.1%, with overlapping sample ranges. The comparison covers the
+combined changes and cannot isolate individual contributions.
+
+Across three additional pairs, keeping 512 completed 1 KiB responses alive
+reduced median traced Python allocations by 14.9% sync and 14.7% async.
+Native memory and process RSS require separate measurements. See the
+[raw samples](perf/concurrent-io-20261225.json) and [commands, workload sizes
+and limits](PERF_TEST_AND_LEAK.md).

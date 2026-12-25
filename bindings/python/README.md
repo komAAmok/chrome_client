@@ -15,9 +15,17 @@ requests are driven by Core callbacks and `asyncio`'s
 threads only copy native events and schedule the loop, so user Python code is
 never run while holding the callback thread.
 
-The Rust request queue has a 1 MiB per-request body ceiling. Once full, Core
-body delivery waits until the asyncio consumer drains chunks, preventing an
-unbounded native queue during large responses.
+The Rust request queue pauses delivery at a 1 MiB watermark. An in-flight
+chunk can cross that threshold. Use `max_response_bytes` for a body limit and
+`max_active_streams` to bound concurrent async streams beyond the header phase.
+`cache_max_bytes` records a streamed size only after successful completion.
+
+Both Python extensions lend immutable `bytes` to Rust during upload and binary
+WebSocket send calls. Core copies data it needs after return. For a timed sync
+receive, the binding releases the GIL while Rust waits for one event. Async
+sockets use one pending receiver. A timeout or cancelled receive preserves
+partial fragments within the receive queue limits. Close streams and sockets
+explicitly or use their context managers.
 
 The native API is intentionally small: `PyEngine.request()` creates a request and
 `Request.send()` waits for the Core response and returns `Response`. The Core

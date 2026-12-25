@@ -57,7 +57,7 @@ fn value_error(value: impl std::fmt::Display) -> PyErr {
 // boundary is what makes both extensions hand the same Python types to the
 // same facade.
 type PyEvent = (
-    String,
+    &'static str,
     i32,
     Py<PyBytes>,
     Py<PyBytes>,
@@ -70,11 +70,10 @@ type PyEvent = (
 // of any WebSocket on the cp36 wheel, and the ABI 18 options below were
 // rejected as unexpected keywords. audit-binding-surface.py now compares both,
 // because comparing only the names a facade reads could not see either.
-type PyWebSocketEvent = (String, Py<PyBytes>, Option<u16>, Option<String>, bool);
+type PyWebSocketEvent = (&'static str, Py<PyBytes>, Option<u16>, Option<String>, bool);
 type PyRedirect = (i32, Py<PyBytes>, String, String, Vec<(String, String)>);
-type PyHead = (i32, Py<PyBytes>);
 /// `(redirect, head)` with exactly one side set, or both `None` on timeout.
-type PyManualWait = (Option<PyRedirect>, Option<PyHead>);
+type PyManualWait = (Option<PyRedirect>, Option<PyResponse>);
 
 fn redirect_tuple(py: Python, redirect: Redirect) -> PyRedirect {
     (
@@ -270,6 +269,24 @@ struct PyResponse {
     ech_status: Option<&'static str>,
 }
 
+fn response_parts(response: minicronet::Response) -> (PyResponse, ResponseStream) {
+    (
+        PyResponse {
+            status_code: response.status_code,
+            headers: response.headers,
+            reason_phrase: response.reason_phrase,
+            header_fields: response
+                .header_fields
+                .into_iter()
+                .map(|field| (field.name, field.value))
+                .collect(),
+            http_version: http_version_name(response.http_version),
+            ech_status: ech_status_name(response.ech_status),
+        },
+        response.body,
+    )
+}
+
 #[pymethods]
 impl PyResponse {
     #[getter]
@@ -330,7 +347,7 @@ struct PyWebSocket {
 fn websocket_event(py: Python, event: WebSocketEvent) -> PyWebSocketEvent {
     match event {
         WebSocketEvent::Open { protocol, .. } => (
-            "open".into(),
+            "open",
             PyBytes::new(py, protocol.as_bytes()).into(),
             None,
             None,
@@ -352,7 +369,7 @@ fn websocket_event(py: Python, event: WebSocketEvent) -> PyWebSocketEvent {
                 MessageType::Text | MessageType::Continuation => "text",
             };
             (
-                kind.into(),
+                kind,
                 PyBytes::new(py, &data).into(),
                 None,
                 None,
@@ -360,21 +377,21 @@ fn websocket_event(py: Python, event: WebSocketEvent) -> PyWebSocketEvent {
             )
         }
         WebSocketEvent::Closing => (
-            "closing".into(),
+            "closing",
             PyBytes::new(py, &[]).into(),
             None,
             None,
             true,
         ),
         WebSocketEvent::Closed(CloseInfo { code, reason, .. }) => (
-            "closed".into(),
+            "closed",
             PyBytes::new(py, &[]).into(),
             Some(code),
             Some(reason),
             true,
         ),
         WebSocketEvent::Failure(failure) => (
-            "error".into(),
+            "error",
             PyBytes::new(py, &[]).into(),
             None,
             Some(failure.to_string()),
@@ -392,19 +409,29 @@ impl PyWebSocket {
     fn send_text(&self, text: &str) -> PyResult<()> {
         self.inner.send_text(text).map_err(error)
     }
-    fn send_bytes(&self, data: Vec<u8>) -> PyResult<()> {
-        self.inner.send_binary(&data).map_err(error)
+    fn send_bytes(&self, data: &[u8]) -> PyResult<()> {
+        self.inner.send_binary(data).map_err(error)
     }
     fn recv(&self, py: Python) -> PyResult<Option<PyWebSocketEvent>> {
+        self.recv_timeout(py, None)
+    }
+
+    fn recv_timeout(&self, py: Python, timeout: Option<f64>) -> PyResult<Option<PyWebSocketEvent>> {
+        let timeout = duration(timeout)?;
         let event = py.allow_threads(|| {
-            let mut events = self.events.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let events = events
-                .as_mut()
-                .ok_or_else(|| error("WebSocket is not connected"))?;
-            Ok::<Option<WebSocketEvent>, PyErr>(events.blocking_next())
+            let mut guard = self.events.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let events = guard.as_mut().ok_or_else(|| error("WebSocket is not connected"))?;
+            match timeout {
+                None => Ok(events.blocking_next()),
+                Some(limit) => events.blocking_next_timeout(limit).map_err(|err| match err {
+                    minicronet::Error::Timeout => pyo3::exceptions::PyTimeoutError::new_err("WebSocket receive timed out"),
+                    other => error(other),
+                }),
+            }
         })?;
         Ok(event.map(|event| websocket_event(py, event)))
     }
+
     fn close(&self, code: u16, reason: &str) -> PyResult<()> {
         self.inner.close(code, reason).map_err(error)?;
         self.inner.clear_event_callback();
@@ -487,11 +514,11 @@ impl PyRequest {
         if let Some(hop) = self.inner.take_redirect() {
             let fields = hop
                 .fields
-                .iter()
-                .map(|field| (field.name.clone(), field.value.clone()))
+                .into_iter()
+                .map(|field| (field.name, field.value))
                 .collect();
             return Ok(Some((
-                "redirect".into(),
+                "redirect",
                 hop.status_code,
                 PyBytes::new(py, &hop.headers).into(),
                 PyBytes::new(py, hop.new_url.as_bytes()).into(),
@@ -499,7 +526,11 @@ impl PyRequest {
                 fields,
             )));
         }
-        let response = {
+        // A published response has consumed its future. All subsequent body
+        // chunks and EOF can skip the response_future mutex.
+        let response = if self.response_metadata.get().is_some() {
+            None
+        } else {
             let mut future = self
                 .response_future
                 .lock()
@@ -531,7 +562,7 @@ impl PyRequest {
                         .map(|header| (header.name, header.value))
                         .collect();
                     (
-                        "response".into(),
+                        "response",
                         response.status_code,
                         PyBytes::new(py, &response.headers).into(),
                         PyBytes::new(py, &[]).into(),
@@ -545,7 +576,7 @@ impl PyRequest {
                     }
                     self.finish();
                     (
-                        "error".into(),
+                        "error",
                         0,
                         PyBytes::new(py, &[]).into(),
                         PyBytes::new(py, &[]).into(),
@@ -564,7 +595,7 @@ impl PyRequest {
         if let Some(body) = body {
             return Ok(Some(match body {
                 Some(Ok(chunk)) => (
-                    "body".into(),
+                    "body",
                     0,
                     PyBytes::new(py, &[]).into(),
                     chunk,
@@ -577,7 +608,7 @@ impl PyRequest {
                     }
                     self.finish();
                     (
-                        "error".into(),
+                        "error",
                         0,
                         PyBytes::new(py, &[]).into(),
                         PyBytes::new(py, &[]).into(),
@@ -591,7 +622,7 @@ impl PyRequest {
                     }
                     self.finish();
                     (
-                        "done".into(),
+                        "done",
                         0,
                         PyBytes::new(py, &[]).into(),
                         PyBytes::new(py, &[]).into(),
@@ -626,8 +657,8 @@ impl PyRequest {
         self.inner.is_finished()
     }
 
-    fn upload_write(&self, py: Python, data: Vec<u8>, final_chunk: bool) -> PyResult<()> {
-        py.allow_threads(|| self.inner.upload_write(&data, final_chunk).map_err(error))
+    fn upload_write(&self, py: Python, data: &[u8], final_chunk: bool) -> PyResult<()> {
+        py.allow_threads(|| self.inner.upload_write(data, final_chunk).map_err(error))
     }
 
     fn upload_finish(&self, py: Python) -> PyResult<()> {
@@ -695,7 +726,7 @@ impl PyRequest {
         // PyBytes now, which cannot be constructed on a detached thread.
         enum Waited {
             Hop(Redirect),
-            Head(i32, Vec<u8>),
+            Head(PyResponse),
             Nothing,
         }
         let waited = py.allow_threads(|| {
@@ -722,12 +753,12 @@ impl PyRequest {
                             return Err(error(err));
                         }
                     };
-                    let head = (response.status_code, response.headers);
+                    let (head, body) = response_parts(response);
                     *self
                         .body_stream
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(response.body);
-                    return Ok(Waited::Head(head.0, head.1));
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(body);
+                    return Ok(Waited::Head(head));
                 }
                 let now = Instant::now();
                 if now >= deadline {
@@ -741,10 +772,7 @@ impl PyRequest {
         })?;
         Ok(match waited {
             Waited::Hop(hop) => (Some(redirect_tuple(py, hop)), None),
-            Waited::Head(status_code, headers) => (
-                None,
-                Some((status_code, PyBytes::new(py, &headers).into())),
-            ),
+            Waited::Head(head) => (None, Some(head)),
             Waited::Nothing => (None, None),
         })
     }
@@ -752,19 +780,9 @@ impl PyRequest {
     fn start_stream(&self, py: Python) -> PyResult<PyResponse> {
         py.allow_threads(|| {
             let response = self.inner.start().map_err(error)?.wait().map_err(error)?;
-            *self.body_stream.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(response.body);
-            Ok(PyResponse {
-                status_code: response.status_code,
-                headers: response.headers,
-                reason_phrase: response.reason_phrase,
-                header_fields: response
-                    .header_fields
-                    .into_iter()
-                    .map(|field| (field.name, field.value))
-                    .collect(),
-                http_version: http_version_name(response.http_version),
-                ech_status: ech_status_name(response.ech_status),
-            })
+            let (head, body) = response_parts(response);
+            *self.body_stream.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(body);
+            Ok(head)
         })
     }
 
@@ -776,30 +794,9 @@ impl PyRequest {
     fn start_and_read(&self, py: Python) -> PyResult<(PyResponse, Py<PyBytes>)> {
         let (response, body) = py.allow_threads(|| {
             let response = self.inner.start().map_err(error)?.wait().map_err(error)?;
-            let minicronet::Response {
-                status_code,
-                headers,
-                reason_phrase,
-                header_fields,
-                http_version,
-                ech_status,
-                mut body,
-            } = response;
+            let (head, mut body) = response_parts(response);
             let bytes = body.blocking_read_to_end().map_err(error)?;
-            Ok::<_, PyErr>((
-                PyResponse {
-                    status_code,
-                    headers,
-                    reason_phrase,
-                    header_fields: header_fields
-                        .into_iter()
-                        .map(|field| (field.name, field.value))
-                        .collect(),
-                    http_version: http_version_name(http_version),
-                    ech_status: ech_status_name(ech_status),
-                },
-                bytes,
-            ))
+            Ok::<_, PyErr>((head, bytes))
         })?;
         Ok((response, PyBytes::new(py, &body).into()))
     }
@@ -819,19 +816,9 @@ impl PyRequest {
             .ok_or_else(|| error("request is not started"))?;
         py.allow_threads(|| {
             let response = future.wait().map_err(error)?;
-            *self.body_stream.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(response.body);
-            Ok(PyResponse {
-                status_code: response.status_code,
-                headers: response.headers,
-                reason_phrase: response.reason_phrase,
-                header_fields: response
-                    .header_fields
-                    .into_iter()
-                    .map(|field| (field.name, field.value))
-                    .collect(),
-                http_version: http_version_name(response.http_version),
-                ech_status: ech_status_name(response.ech_status),
-            })
+            let (head, body) = response_parts(response);
+            *self.body_stream.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(body);
+            Ok(head)
         })
     }
 
@@ -1183,10 +1170,11 @@ impl PyEngine {
     #[allow(clippy::too_many_arguments)]
     fn request(
         &self,
+        py: Python<'_>,
         method: &str,
         url: &str,
         headers: Option<Vec<(String, String)>>,
-        body: Option<Vec<u8>>,
+        body: Option<Py<PyBytes>>,
         timeout: Option<f64>,
         allow_redirects: bool,
         redirect: Option<String>,
@@ -1231,16 +1219,16 @@ impl PyEngine {
             .into_iter()
             .map(|(name, value)| Header::new(name, value))
             .collect();
-        config.upload = if chunked {
-            Upload::Chunked
+        let inner = if chunked {
+            config.upload = Upload::Chunked;
+            self.inner.request(config)
+        } else if let Some(body) = body {
+            self.inner.request_with_body(config, body.as_ref(py).as_bytes())
         } else {
-            match body {
-                Some(body) => Upload::Fixed(body),
-                None => Upload::None,
-            }
-        };
+            self.inner.request(config)
+        }.map_err(error)?;
         Ok(PyRequest {
-            inner: self.inner.request(config).map_err(error)?,
+            inner,
             response_future: Mutex::new(None),
             body_stream: Mutex::new(None),
             response_metadata: std::sync::OnceLock::new(),

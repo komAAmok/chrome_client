@@ -1,5 +1,15 @@
 # chrome_client 运行时并发 / 稳定性 / 指纹 / 速度 / 泄漏 审查
 
+## 当前复核范围（2026-12-25）
+
+本轮检查同步与异步 HTTP、WebSocket 的请求生命周期、回调、缓冲和取消。
+[项目状态](PROJECT_STATUS.md)记录修复及测试覆盖，[性能手册](PERF_TEST_AND_LEAK.md)
+给出了 CPU、吞吐、线程、分配和 fd 指标。等待路径以[同步](SYNC_CONCURRENCY.md)与
+[异步](ASYNC_CONCURRENCY.md)说明为准。下文保留早期 fork 与资源风险审查的现场记录，
+其中平台数、默认配置和待办描述对应当时的构建。
+
+## 历史审查范围
+
 > 范围：Python facade（`sessions.py`/`engine.py`）→ Rust 绑定（`bindings/python/src/lib.rs`、
 > `crates/minicronet`）→ C++ Core（`core/source/engine.cc` 等）。
 > 结论基于代码阅读 + **fork 压测（`tools/fork-regression.py`，2026-09-18 已跑）**。

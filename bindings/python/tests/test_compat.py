@@ -124,6 +124,8 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 raw += self.rfile.read(length)
                 self.rfile.readline()
+        if self.path == "/binary-echo":
+            return self._send(raw)
         payload = json.dumps({
             "content_type": self.headers.get("Content-Type"),
             "authorization": self.headers.get("Authorization"),
@@ -1858,6 +1860,28 @@ class LifecycleTests(Base):
 
 
 class ConcurrencyTests(Base):
+    def test_fixed_and_chunked_binary_uploads_stay_isolated(self):
+        url = self.url + 'binary-echo'
+        payloads = [bytes([i]) + bytes(range(256)) * 257 for i in range(12)]
+
+        def body(data):
+            return data if data[0] % 2 else iter((data[:13], data[13:]))
+
+        with chrome_client.Session(trust_env=False) as session:
+            def post(data):
+                return session.post(url, data=body(data)).content
+
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                self.assertEqual(list(pool.map(post, payloads)), payloads)
+
+        async def run():
+            async with chrome_client.AsyncSession(trust_env=False) as session:
+                responses = await asyncio.gather(*(
+                    session.post(url, data=body(data)) for data in payloads))
+                self.assertEqual([r.content for r in responses], payloads)
+
+        self.run_async(run())
+
     def test_thread_pool(self):
         with chrome_client.Session() as session:
             with ThreadPoolExecutor(max_workers=32) as pool:

@@ -21,3 +21,14 @@ for Python 3.6 and must not mix the two extensions in one interpreter.
 
 The shared requests facade supports both a single `proxy` URL and a Requests-style
 `proxies` mapping keyed by scheme (`http`, `https`, or `all`).
+
+## Concurrent I/O parity
+
+Both extensions expose timed native WebSocket receives, borrow immutable upload
+and binary send buffers during the Core call, and preserve final response metadata
+when redirects are disabled. The cp36 adapter releases the GIL with `allow_threads`
+where the modern adapter uses `detach`.
+
+The 2026-12-25 check loaded the cp36-abi3 release build on CPython 3.12.3 and
+passed 144 focused tests. The artifact audit also exercises a live request.
+Running the wheel on each supported legacy interpreter remains a separate check.

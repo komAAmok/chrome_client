@@ -7,11 +7,11 @@
   document deliberately does not restate it. Crate and Python versions have
   been the same number since 0.2.2 (the earlier four-component 0.2.1.1 mapping
   no longer exists).
-- The native boundary consumed by `minicronet-sys` is ABI v19.
+- The native boundary consumed by `minicronet-sys` is ABI v20.
 - No compatibility aliases or deprecated entry points are provided.
 
 `minicronet-sys` contains only the ABI constants, opaque handles, C enums,
-`#[repr(C)]` structures, callback types, and the 35 exported C functions. It
+`#[repr(C)]` structures, callback types, and the 36 exported C functions. It
 contains no networking implementation or async runtime.
 
 `minicronet` owns `Engine`, `Request`, response streams, WebSocket streams,
@@ -38,6 +38,19 @@ behavior.
 - Callback panics are caught and never unwind through C.
 - `Send`/`Sync` are implemented only for handles whose ABI contract is
   thread-safe; mutable callback state is protected by synchronization.
+
+## Fixed uploads and timed WebSocket reads
+
+`Engine::request_with_body(config, bytes)` borrows a byte slice until request
+creation returns. Core copies the payload during that call. Even an empty slice
+selects a fixed upload. Leave `config.upload` at `Upload::None` to avoid
+`Error::InvalidArgument`. Use `Engine::request` for an owned or chunked upload.
+
+`WebSocketEvents::blocking_next_timeout(duration)` delivers queued events first,
+even with `Duration::ZERO`. With an empty queue it returns `Err(Error::Timeout)`
+when the wait expires on a live socket and `Ok(None)` once the terminal queue
+has drained. A timeout leaves the socket usable. Blocking reads, `try_next` and
+`Stream` polling all release the queued byte count when they take an event.
 
 ## Body consumption
 

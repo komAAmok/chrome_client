@@ -660,6 +660,177 @@ class StabilityTests(unittest.TestCase):
                 self.assertEqual(sum(b'Edg/159.' in agent for agent in agents), 8)
                 self.assertEqual(sum(b'Chrome/121.' in agent for agent in agents), 8)
 
+    def test_sync_timed_receive_survives_rejected_close(self):
+        for server in filter(None, (self.ws_server, self.wss_server)):
+            with self.subTest(url=server.url), chrome_client.Session(
+                    verify=server.verify_path or True, trust_env=False) as session:
+                socket_ = session.websocket(server.url)
+                try:
+                    with self.assertRaises(chrome_client.WebSocketTimeout):
+                        socket_.recv(timeout=0.01)
+                    with self.assertRaises(chrome_client.RequestException):
+                        socket_.close(code=1006)
+                    self.assertFalse(socket_.closed)
+                    socket_.send(b'after-invalid-close')
+                    self.assertEqual(socket_.recv(timeout=2), b'after-invalid-close')
+                finally:
+                    socket_.terminate()
+
+    def test_sync_timed_receive_needs_no_reader_thread(self):
+        with chrome_client.Session(trust_env=False) as session:
+            with session.websocket(self.ws_server.url) as socket_:
+                with self.assertRaises(chrome_client.WebSocketTimeout):
+                    socket_.recv(timeout=0)
+                socket_.send('still open')
+                self.assertEqual(socket_.recv(timeout=2), 'still open')
+                self.assertIsNone(getattr(socket_, '_reader', None))
+
+    def test_websocket_handshake_uses_normalized_timeout(self):
+        with chrome_client.Session(trust_env=False) as session:
+            with session.websocket(self.ws_server.url, timeout=(2, 2)) as ws:
+                ws.send(b'\x00\xff')
+                self.assertEqual(ws.recv(timeout=2), b'\x00\xff')
+
+    def test_async_websocket_handshake_uses_normalized_timeout(self):
+        async def run():
+            async with chrome_client.AsyncSession(timeout=(2, 2), trust_env=False) as session:
+                async with session.websocket(self.ws_server.url) as ws:
+                    await ws.send(b'\x00\xff')
+                    self.assertEqual(await asyncio.wait_for(ws.recv(), 2), b'\x00\xff')
+        self.run_async(run())
+
+    def test_async_handshake_does_not_consume_receive_budget(self):
+        # Deliver both events in a single poll to force the race with open().
+        class Socket:
+            def start_async(self, loop, notify):
+                loop.call_soon(notify)
+
+            def poll_events(self, limit):
+                return [('open', b'chat', None, None, True),
+                        ('binary', b'data', None, None, True)]
+
+            def cancel(self):
+                pass
+
+        async def run():
+            ws = await chrome_client.AsyncWebSocket.open(
+                Socket(), timeout=1, max_queue_events=1, max_queue_bytes=4)
+            self.assertEqual(ws.subprotocol, 'chat')
+            self.assertEqual(await asyncio.wait_for(ws.recv(), 1), b'data')
+        self.run_async(run())
+
+    def test_streaming_cache_hint_waits_for_body_eof(self):
+        with chrome_client.Session(cache_max_bytes=8, trust_env=False) as session:
+            with session.get(self.url, stream=True) as response:
+                self.assertEqual(session.stats['inflight'], 1)
+                self.assertFalse(session._body_size_hint)
+                self.assertEqual(b''.join(response.iter_content(7)), b'x' * 32)
+            self.assertEqual(session._effective_cache_mode(self.url, None), 'no_store')
+            with session.get(self.url + 'abandoned', stream=True):
+                pass
+            self.assertIsNone(session._effective_cache_mode(self.url + 'abandoned', None))
+
+    def test_async_streaming_cache_hint_waits_for_body_eof(self):
+        async def run():
+            async with chrome_client.AsyncSession(
+                    cache_max_bytes=8, max_active_streams=1, trust_env=False) as session:
+                response = await session.get(self.url, stream=True)
+                self.assertFalse(session._body_size_hint)
+                self.assertEqual(session.stats['inflight'], 1)
+                self.assertEqual(await response.acontent(), b'x' * 32)
+                self.assertEqual(session._effective_cache_mode(self.url, None), 'no_store')
+                response = await session.get(self.url + 'abandoned', stream=True)
+                await response.aclose()
+                self.assertIsNone(session._effective_cache_mode(self.url + 'abandoned', None))
+                self.assertEqual(session.stats['inflight'], 0)
+        self.run_async(run())
+
+    def test_per_request_encoding_does_not_get_reset_on_completion(self):
+        with chrome_client.Session(default_encoding='utf-8') as session:
+            response = session.get(self.url, default_encoding='latin-1')
+            self.assertEqual(response.default_encoding, 'latin-1')
+            self.assertEqual(session.get(self.url).default_encoding, 'utf-8')
+
+    def test_async_per_request_encoding_is_isolated(self):
+        async def run():
+            async with chrome_client.AsyncSession(default_encoding='utf-8') as session:
+                a, b = await asyncio.gather(
+                    session.get(self.url, default_encoding='latin-1'),
+                    session.get(self.url + 'other'))
+                self.assertEqual((a.default_encoding, b.default_encoding),
+                                 ('latin-1', 'utf-8'))
+        self.run_async(run())
+
+    def test_abandoned_async_websocket_releases_native_callback(self):
+        import gc
+        import weakref
+
+        async def run():
+            async with chrome_client.AsyncSession(trust_env=False) as session:
+                ws = await session.websocket(self.ws_server.url)
+                ref = weakref.ref(ws)
+                native = ws._socket
+                try:
+                    del ws
+                    await asyncio.sleep(0)
+                    gc.collect()
+                    self.assertIsNone(ref())
+                    for _ in range(100):
+                        if native.is_finished():
+                            break
+                        await asyncio.sleep(0.01)
+                    self.assertTrue(native.is_finished())
+                finally:
+                    if ref() is not None:
+                        await ref().terminate()
+        self.run_async(run())
+
+    def test_async_cancelled_receive_does_not_consume_next_event(self):
+        async def run():
+            async with chrome_client.AsyncSession(trust_env=False) as session:
+                async with session.websocket(self.ws_server.url) as ws:
+                    pending = asyncio.ensure_future(ws.recv())
+                    await asyncio.sleep(0)
+                    with self.assertRaises(chrome_client.WebSocketError):
+                        await ws.recv()
+                    pending.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await pending
+                    await ws.send(b'after cancellation')
+                    self.assertEqual(await asyncio.wait_for(ws.recv(), 2), b'after cancellation')
+        self.run_async(run())
+
+    def test_sync_timeout_keeps_fragments_for_the_next_receive(self):
+        class Native:
+            events = iter([('text', b'he', None, None, False), None,
+                           ('text', b'llo', None, None, True)])
+
+            def recv_timeout(self, timeout):
+                event = next(self.events)
+                if event is None:
+                    raise TimeoutError('timed out')
+                return event
+
+        ws = chrome_client.WebSocket(socket=Native())
+        with self.assertRaises(chrome_client.WebSocketTimeout):
+            ws.recv(timeout=1)
+        self.assertEqual(ws.recv(timeout=1), 'hello')
+
+    def test_async_cancelled_receive_preserves_fragment_boundaries(self):
+        async def run():
+            ws = chrome_client.AsyncWebSocket(object(), asyncio.get_event_loop())
+            ws._enqueue(('binary', b'one', None, None, False))
+            ws._enqueue(('binary', b'two', None, None, False))
+            pending = asyncio.ensure_future(ws.recv())
+            await asyncio.sleep(0)
+            pending.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await pending
+            ws._enqueue(('binary', b'three', None, None, True))
+            self.assertEqual(await ws.recv_fragment(), (b'one', 'binary'))
+            self.assertEqual(await asyncio.wait_for(ws.recv(), 1), b'twothree')
+        self.run_async(run())
+
     def test_failed_async_websocket_close_keeps_notifications(self):
         async def run(url, verify):
             async with chrome_client.AsyncSession(verify=verify, trust_env=False) as session:

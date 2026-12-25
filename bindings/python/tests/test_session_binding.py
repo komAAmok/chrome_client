@@ -23,6 +23,7 @@ import threading
 import warnings
 import time
 import unittest
+import weakref
 
 try:
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -199,6 +200,38 @@ class BindingTests(unittest.TestCase):
 
 class LeaseTests(unittest.TestCase):
     """A slot knows whether it is in use."""
+
+    def test_retired_engines_are_released_without_reading_stats(self):
+        class Engine:
+            pass
+
+        cache = EngineCache(max_engines=1)
+        retired = []
+        with mock.patch.object(EngineConfig, 'build', side_effect=Engine):
+            for i in range(32):
+                with cache.acquire(EngineConfig(user_agent=str(i))) as active:
+                    retired.append(weakref.ref(active.engine))
+                    cache.get(EngineConfig(user_agent=str(i + 1)))
+                    self.assertEqual(active.inflight, 1)
+                del active
+        gc.collect()
+        # Reading inflight() used to be the only way to release these engines.
+        self.assertEqual(sum(ref() is not None for ref in retired), 0)
+        self.assertEqual(cache.stats['deferred'], len(retired))
+
+    def test_seeding_publishes_only_after_last_cookie_write(self):
+        with chrome_client.Session(cookies={'a': '1', 'b': '2'}) as session:
+            slot = EngineSlot(object(), EngineConfig())
+            during_write = []
+
+            def write(cookie, source):
+                during_write.append(slot in session._seeded_slots)
+
+            with mock.patch.object(EngineSlot, 'write_cookie', side_effect=write):
+                session._seed_store_from_jar(slot, 'https://example.test/')
+                session._seed_store_from_jar(slot, 'https://example.test/')
+            self.assertEqual(during_write, [False, False])
+            self.assertIn(slot, session._seeded_slots)
 
     def test_a_lease_pins_and_releases(self):
         cache = EngineCache(max_engines=1)

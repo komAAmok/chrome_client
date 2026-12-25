@@ -33,7 +33,7 @@ fn native_error(error: impl std::fmt::Display) -> PyErr {
 }
 
 type PyEvent = (
-    String,
+    &'static str,
     i32,
     Vec<u8>,
     Py<PyBytes>,
@@ -52,13 +52,12 @@ type PyEvent = (
 // Appended rather than inserted: every unpack in the facade reads positionally,
 // so `kind, data, code, error = event` stays valid where fragmentation does
 // not matter.
-type PyWebSocketEvent = (String, Vec<u8>, Option<u16>, Option<String>, bool);
+type PyWebSocketEvent = (&'static str, Vec<u8>, Option<u16>, Option<String>, bool);
 // ABI 12 appends the parsed fields so a hop no longer needs the raw block
 // split again in Python.
 type PyRedirect = (i32, Vec<u8>, String, String, Vec<(String, String)>);
-type PyHead = (i32, Vec<u8>);
 /// `(redirect, head)` with exactly one side set, or both `None` on timeout.
-type PyManualWait = (Option<PyRedirect>, Option<PyHead>);
+type PyManualWait = (Option<PyRedirect>, Option<PyResponse>);
 
 fn redirect_tuple(redirect: Redirect) -> PyRedirect {
     (
@@ -68,8 +67,8 @@ fn redirect_tuple(redirect: Redirect) -> PyRedirect {
         redirect.new_method,
         redirect
             .fields
-            .iter()
-            .map(|header| (header.name.clone(), header.value.clone()))
+            .into_iter()
+            .map(|header| (header.name, header.value))
             .collect(),
     )
 }
@@ -292,8 +291,8 @@ struct PyResponse {
 #[pymethods]
 impl PyResponse {
     #[getter]
-    fn headers(&self) -> Vec<u8> {
-        self.headers.clone()
+    fn headers<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &self.headers)
     }
 }
 
@@ -491,9 +490,7 @@ struct PyWebSocket {
 
 fn websocket_event(event: WebSocketEvent) -> PyWebSocketEvent {
     match event {
-        WebSocketEvent::Open { protocol, .. } => {
-            ("open".into(), protocol.into_bytes(), None, None, true)
-        }
+        WebSocketEvent::Open { protocol, .. } => ("open", protocol.into_bytes(), None, None, true),
         WebSocketEvent::Message {
             message_type,
             final_fragment,
@@ -513,19 +510,15 @@ fn websocket_event(event: WebSocketEvent) -> PyWebSocketEvent {
                 MessageType::Binary => "binary",
                 MessageType::Text | MessageType::Continuation => "text",
             };
-            (kind.into(), data, None, None, final_fragment)
+            (kind, data, None, None, final_fragment)
         }
-        WebSocketEvent::Closing => ("closing".into(), Vec::new(), None, None, true),
+        WebSocketEvent::Closing => ("closing", Vec::new(), None, None, true),
         WebSocketEvent::Closed(CloseInfo { code, reason, .. }) => {
-            ("closed".into(), Vec::new(), Some(code), Some(reason), true)
+            ("closed", Vec::new(), Some(code), Some(reason), true)
         }
-        WebSocketEvent::Failure(failure) => (
-            "error".into(),
-            Vec::new(),
-            None,
-            Some(failure.to_string()),
-            true,
-        ),
+        WebSocketEvent::Failure(failure) => {
+            ("error", Vec::new(), None, Some(failure.to_string()), true)
+        }
     }
 }
 
@@ -544,21 +537,41 @@ impl PyWebSocket {
         self.inner.send_text(text).map_err(native_error)
     }
 
-    fn send_bytes(&self, data: Vec<u8>) -> PyResult<()> {
-        self.inner.send_binary(&data).map_err(native_error)
+    fn send_bytes(&self, data: &[u8]) -> PyResult<()> {
+        self.inner.send_binary(data).map_err(native_error)
     }
 
     fn recv(&self, py: Python<'_>) -> PyResult<Option<PyWebSocketEvent>> {
-        py.detach(|| {
-            let mut events = self
+        self.recv_timeout(py, None)
+    }
+
+    fn recv_timeout(
+        &self,
+        py: Python<'_>,
+        timeout: Option<f64>,
+    ) -> PyResult<Option<PyWebSocketEvent>> {
+        let timeout = duration(timeout)?;
+        let event = py.detach(|| {
+            let mut guard = self
                 .events
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let events = events
+            let events = guard
                 .as_mut()
                 .ok_or_else(|| native_error("WebSocket is not connected"))?;
-            Ok(events.blocking_next().map(websocket_event))
-        })
+            match timeout {
+                None => Ok(events.blocking_next()),
+                Some(limit) => events
+                    .blocking_next_timeout(limit)
+                    .map_err(|err| match err {
+                        minicronet::Error::Timeout => {
+                            pyo3::exceptions::PyTimeoutError::new_err("WebSocket receive timed out")
+                        }
+                        other => native_error(other),
+                    }),
+            }
+        })?;
+        Ok(event.map(websocket_event))
     }
 
     fn close(&self, code: u16, reason: &str) -> PyResult<()> {
@@ -619,7 +632,7 @@ impl PyWebSocket {
             match events.try_next() {
                 Some(event) => {
                     let event = websocket_event(event);
-                    terminal = matches!(event.0.as_str(), "closed" | "error");
+                    terminal = matches!(event.0, "closed" | "error");
                     drained.push(event);
                     if terminal {
                         break;
@@ -659,10 +672,10 @@ impl PyRequest {
 
     /// Feeds one chunk of a chunked upload.  Only valid when the request was
     /// created with `upload="chunked"`.
-    fn upload_write(&self, py: Python<'_>, data: Vec<u8>, final_chunk: bool) -> PyResult<()> {
+    fn upload_write(&self, py: Python<'_>, data: &[u8], final_chunk: bool) -> PyResult<()> {
         py.detach(|| {
             self.inner
-                .upload_write(&data, final_chunk)
+                .upload_write(data, final_chunk)
                 .map_err(native_error)
         })
     }
@@ -759,11 +772,11 @@ impl PyRequest {
                         self.finish();
                         native_error(error)
                     })?;
-                    let head = (response.status_code, response.headers);
+                    let (head, body) = response_parts(response);
                     *self
                         .body_stream
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(response.body);
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(body);
                     return Ok((None, Some(head)));
                 }
                 let now = Instant::now();
@@ -917,7 +930,7 @@ impl PyRequest {
         while drained.len() < limit.max(1) {
             match self.poll_one(py)? {
                 Some(event) => {
-                    let terminal = matches!(event.0.as_str(), "done" | "error");
+                    let terminal = matches!(event.0, "done" | "error");
                     drained.push(event);
                     if terminal {
                         break;
@@ -997,11 +1010,11 @@ impl PyRequest {
         if let Some(hop) = self.inner.take_redirect() {
             let fields = hop
                 .fields
-                .iter()
-                .map(|header| (header.name.clone(), header.value.clone()))
+                .into_iter()
+                .map(|header| (header.name, header.value))
                 .collect();
             return Ok(Some((
-                "redirect".into(),
+                "redirect",
                 hop.status_code,
                 hop.headers,
                 PyBytes::new(py, hop.new_url.as_bytes()).unbind(),
@@ -1010,7 +1023,11 @@ impl PyRequest {
             )));
         }
 
-        let response = {
+        // A published response has consumed its future. All subsequent body
+        // chunks and EOF can skip the response_future mutex.
+        let response = if self.response_metadata.get().is_some() {
+            None
+        } else {
             let mut future = self
                 .response_future
                 .lock()
@@ -1049,7 +1066,7 @@ impl PyRequest {
                         .map(|header| (header.name, header.value))
                         .collect();
                     (
-                        "response".into(),
+                        "response",
                         response.status_code,
                         response.headers,
                         PyBytes::new(py, &[]).unbind(),
@@ -1063,7 +1080,7 @@ impl PyRequest {
                     }
                     self.finish();
                     (
-                        "error".into(),
+                        "error",
                         0,
                         Vec::new(),
                         PyBytes::new(py, &[]).unbind(),
@@ -1085,14 +1102,14 @@ impl PyRequest {
         };
         if let Some(body_event) = body_event {
             return Ok(Some(match body_event {
-                Some(Ok(body)) => ("body".into(), 0, Vec::new(), body, None, Vec::new()),
+                Some(Ok(body)) => ("body", 0, Vec::new(), body, None, Vec::new()),
                 Some(Err(error)) => {
                     if self.done.swap(true, Ordering::AcqRel) {
                         return Ok(None);
                     }
                     self.finish();
                     (
-                        "error".into(),
+                        "error",
                         0,
                         Vec::new(),
                         PyBytes::new(py, &[]).unbind(),
@@ -1106,7 +1123,7 @@ impl PyRequest {
                     }
                     self.finish();
                     (
-                        "done".into(),
+                        "done",
                         0,
                         Vec::new(),
                         PyBytes::new(py, &[]).unbind(),
@@ -1500,7 +1517,7 @@ impl PyEngine {
         method: &str,
         url: &str,
         headers: Option<Vec<(String, String)>>,
-        body: Option<Vec<u8>>,
+        body: Option<&[u8]>,
         timeout: Option<f64>,
         allow_redirects: bool,
         redirect: Option<&str>,
@@ -1537,18 +1554,19 @@ impl PyEngine {
             .into_iter()
             .map(|(name, value)| Header::new(name, value))
             .collect();
-        config.upload = if chunked {
-            Upload::Chunked
+        let inner = if chunked {
+            config.upload = Upload::Chunked;
+            self.inner.request(config)
+        } else if let Some(body) = body {
+            self.inner.request_with_body(config, body)
         } else {
-            match body {
-                Some(body) => Upload::Fixed(body),
-                None => Upload::None,
-            }
-        };
+            self.inner.request(config)
+        }
+        .map_err(native_error)?;
         Ok(PyRequest {
             batch: Arc::clone(&self.batch),
             batch_token: AtomicUsize::new(0),
-            inner: self.inner.request(config).map_err(native_error)?,
+            inner,
             response_future: Mutex::new(None),
             body_stream: Mutex::new(None),
             response_metadata: std::sync::OnceLock::new(),

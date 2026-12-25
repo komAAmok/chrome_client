@@ -5,9 +5,20 @@ headers are exposed. Opaque `mn_engine_t`, `mn_request_t`, and
 `mn_websocket_t` handles are reference counted by the Core; Rust is the only
 high-level owner exposed to language adapters.
 
-## v19（当前 ABI）
+## v20（当前 ABI）
 
-`MN_ABI_VERSION` 是 19，导出符号仍是 **35** 个。v19 在 `mn_request_config_t` 末尾追加
+`MN_ABI_VERSION` 为 20，共 **36** 个导出符号。v20 新增 `mn_family_profiles(size_t *out_length)`，
+返回 Core 持有的非 Chrome 浏览器系列与平台目录，结构体布局沿用 v19。调用方无需创建 Engine，
+返回的 JSON 在库生命周期内只读有效。可选的长度参数不含末尾 NUL。目录记录抓包得到的元数据，
+不提供协议字段值。缺失平台或强制选择不可用的 H3 会在创建 Engine 时返回
+`MN_ERROR_PROFILE_UNSUPPORTED`。详见 [C 头文件](../core/abi/minicronet.h)。
+
+Rust 的 `Engine::request_with_body` 和 `WebSocketEvents::blocking_next_timeout` 复用现有
+请求创建和事件回调接口。两者均未新增 C 符号或修改结构体。见 [Rust API](RUST_API_FREEZE.md)。
+
+### v19（历史）
+
+v19 有 35 个导出符号，在 `mn_request_config_t` 末尾追加
 `request_context`、`suppressed_headers` 和 `suppressed_header_count`，让 Core 统一完成
 Chrome 158 的请求上下文推断、默认值和字段顺序。`LEGACY` 是零值，保留 v18 的请求路径；
 `suppressed_headers` 只携带调用方显式删除的名字，Core 不会把这些默认字段重新生成。

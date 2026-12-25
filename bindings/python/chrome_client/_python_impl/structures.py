@@ -26,7 +26,7 @@ def _text(value, encoding="utf-8"):
 
 
 def _key(value):
-    return _text(value).lower()
+    return value.lower() if isinstance(value, str) else _text(value).lower()
 
 
 class CaseInsensitiveDict(MutableMapping):
@@ -42,6 +42,9 @@ class CaseInsensitiveDict(MutableMapping):
 
     def __getitem__(self, key):
         return self._store[_key(key)][1]
+
+    def __contains__(self, key):
+        return _key(key) in self._store
 
     def __delitem__(self, key):
         del self._store[_key(key)]

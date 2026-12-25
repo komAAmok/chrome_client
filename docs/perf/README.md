@@ -2,6 +2,8 @@
 
 | 文件 | 内容 | 生成方式 |
 | --- | --- | --- |
+| [concurrent-io-20261225.json](concurrent-io-20261225.json) | HTTP、WS 六轮换序，三轮响应存活分配、慢消费者与泄漏检查 | [命令和指标口径](../PERF_TEST_AND_LEAK.md) |
+| [core-shards-20261222.json](core-shards-20261222.json) | 四个独立 Engine 在一个和四个网络分片上的对照 | `tools/bench-core-baseline.py` |
 | `matrix.json` | 并发梯度 × 请求形态 × 故障注入矩阵 | `tools/load-matrix.py` |
 | `thread-ladder.json` | 同步线程阶梯与两个拐点 | `tools/thread-ladder.py` |
 | `leak-before-fix.json` / `leak-after-fix.json` | 泄漏缺陷修复前后（含 `churn-nogc`） | `tools/leak-hunt.py` |

@@ -359,12 +359,33 @@ class Request(object):
         return prepared
 
 
+class _LazyDefault(object):
+    """Materialize a mutable default on its first read, once per instance.
+
+    A non-data descriptor lets assignment (including response finalization)
+    bypass the factory. Later reads use the ordinary instance attribute.
+    """
+
+    def __init__(self, factory):
+        self.factory = factory
+
+    def __set_name__(self, owner, name):
+        self.name = name
+
+    def __get__(self, instance, owner=None):
+        if instance is None:
+            return self
+        return instance.__dict__.setdefault(self.name, self.factory())
+
+
 class PreparedRequest(object):
     """The wire-ready request the Core is handed.
 
     ``body`` is either ``bytes`` (fixed upload) or a chunk iterator/file object,
     in which case ``stream_body`` is set and the Core uploads chunked.
     """
+
+    _cookies = _LazyDefault(RequestsCookieJar)
 
     def __init__(self):
         self.method = None
@@ -627,7 +648,11 @@ class PreparedRequest(object):
         self.prepare_content_length(self.body)
 
     def prepare_cookies(self, cookies):
-        if isinstance(cookies, RequestsCookieJar):
+        if cookies is None:
+            # Reset even an already prepared request. Only inspection or a
+            # redirect needs an empty jar when the caller supplied no cookies.
+            self.__dict__.pop("_cookies", None)
+        elif isinstance(cookies, RequestsCookieJar):
             self._cookies = cookies
         else:
             self._cookies = cookiejar_from_dict(cookies)
@@ -765,6 +790,9 @@ class Response(object):
     __attrs__ = ["_content", "status_code", "headers", "url", "history",
                  "encoding", "reason", "cookies", "elapsed", "request"]
 
+    headers = _LazyDefault(Headers)
+    cookies = _LazyDefault(RequestsCookieJar)
+
     def __init__(self):
         self._content = False
         self._content_consumed = False
@@ -777,12 +805,10 @@ class Response(object):
         self._raw = None
         self._next = None
         self.status_code = None
-        self.headers = Headers()
         self.url = None
         self.encoding = None
         self.history = []
         self.reason = None
-        self.cookies = RequestsCookieJar()
         self.elapsed = datetime.timedelta(0)
         self.request = None
         self.default_encoding = "utf-8"

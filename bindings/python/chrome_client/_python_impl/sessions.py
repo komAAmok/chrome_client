@@ -2039,6 +2039,13 @@ def _is_retriable_proxy_failure(error):
     return any(name in text for name in RETRIABLE_PROXY_ERRORS)
 
 
+def _record_stream_size(hint, total):
+    session_ref, url = hint
+    session = session_ref()
+    if session is not None:
+        session._note_body_size(url, total)
+
+
 class _SyncBodyReader(object):
     """Pull-based body reader with a limit check.
 
@@ -2051,6 +2058,7 @@ class _SyncBodyReader(object):
         self._request = request
         self._limit = limit
         self._total = 0
+        self._size_hint = None
         self._closed = False
         self._cancelled = False
         #: The engine pin, transferred here when the caller asked for the body
@@ -2076,6 +2084,8 @@ class _SyncBodyReader(object):
             if chunk is None:
                 self._exhausted = True
                 self.close()
+                if self._size_hint is not None:
+                    _record_stream_size(self._size_hint, self._total)
                 return
             self._total += len(chunk)
             if self._limit is not None and self._total > self._limit:
@@ -2202,6 +2212,7 @@ class _AsyncBodyReader(object):
         self._state = state
         self._limit = limit
         self._total = 0
+        self._size_hint = None
         self._closed = False
         #: Same pin as the synchronous reader: held until the body ends.
         self._lease = lease
@@ -2242,8 +2253,12 @@ class _AsyncBodyReader(object):
                 error = state.error
                 await self.aclose()
                 raise error
-            if state.done or self._closed:
+            if self._closed:
+                raise StopAsyncIteration
+            if state.done:
                 await self.aclose()
+                if self._size_hint is not None:
+                    _record_stream_size(self._size_hint, self._total)
                 raise StopAsyncIteration
             try:
                 await state.wait()
@@ -2325,7 +2340,7 @@ class _AsyncState(object):
     def __init__(self, request, loop, stream, limit, timeout, follow=True):
         self.request = request
         self.loop = loop
-        self.future = loop.create_future()
+        self.future = None if stream else loop.create_future()
         self.stream = stream
         self.limit = limit
         self.chunks = deque() if stream else None
@@ -2376,7 +2391,7 @@ class _AsyncState(object):
     # clears it, and it re-arms with call_soon.
 
     def notify(self):
-        if self.closed:
+        if self.closed or self.done:
             return
         self.notify_calls += 1
         if self.stream and self.buffered >= STREAM_BUFFER_LIMIT:
@@ -2421,17 +2436,17 @@ class _AsyncState(object):
                 # the fallback below is reached only for a hop or a Core answer of
                 # UNKNOWN, not for one binding's gap.
                 self.reason_phrase = message
-                self.header_fields = fields or None
+                self.header_fields = fields
                 self.http_version, self.ech_status = self.request.response_metadata()
                 if self.stream:
                     self._signal()
             elif kind == "redirect":
-                self._on_redirect(code, raw_headers, chunk, fields)
+                self._on_redirect(code, raw_headers, chunk, fields, message)
             elif kind == "done":
                 self._on_done()
             elif kind == "error":
                 self._fail(map_native_error(message or "request failed"))
-            if self.closed:
+            if self.closed or self.done:
                 return
         if len(events) == batch:
             # The requested ceiling, not an empty queue, ended the drain, so
@@ -2520,10 +2535,10 @@ class _AsyncState(object):
             "events_seen": self.events_seen,
         }
 
-    def _on_redirect(self, status_code, raw_headers, new_url, fields=None):
+    def _on_redirect(self, status_code, raw_headers, new_url, fields=None, method=None):
         if self.follow:
             self.hops.append((status_code, raw_headers, bytes(new_url).decode(
-                "utf-8", "replace"), "", fields))
+                "utf-8", "replace"), method or "", fields))
             return
         # Chromium defers the hop waiting for `follow_redirect`; the caller asked
         # not to follow, so the 3xx is the response.
@@ -2535,7 +2550,7 @@ class _AsyncState(object):
             self.request.cancel()
         except RuntimeError:
             pass
-        if not self.future.done():
+        if self.future is not None and not self.future.done():
             self.future.set_result(True)
         self._signal()
 
@@ -2588,7 +2603,7 @@ class _AsyncState(object):
 
     # -- consumer side ------------------------------------------------------
     def resume(self):
-        if self.throttled and self.buffered < STREAM_BUFFER_LIMIT:
+        if self.throttled and not self.done and self.buffered < STREAM_BUFFER_LIMIT:
             self.throttled = False
             self.loop.call_soon(self.notify)
 
@@ -2614,7 +2629,7 @@ class _AsyncState(object):
             self.chunks.clear()
         self.buffered = 0
         self._signal()
-        if not self.future.done():
+        if self.future is not None and not self.future.done():
             self.future.cancel()
 
 
@@ -2665,8 +2680,8 @@ class _RequestExecution(object):
         self.options = options
         self.discard = discard
         self.slot = lease.slot
-        self.written = []
-        self.previous = []
+        self.written = ()
+        self.previous = ()
         self.throwaway = False
         self.stream = bool(options.get("stream"))
         self.limit = options.get("max_response_bytes")
@@ -2679,8 +2694,7 @@ class _RequestExecution(object):
         """Resolves cookies on the current slot and adopts the result."""
         resolved = self.session._resolve_cookies(
             self.slot, self.prepared, self.discard)
-        self.slot, self.prepared, self.written, self.previous = resolved
-        return self.adopt(self.slot, self.prepared, self.written, self.previous)
+        return self.adopt(*resolved)
 
     def adopt(self, slot, prepared, written=None, previous=None):
         """Moves this execution onto the engine that will actually send it.
@@ -2693,8 +2707,8 @@ class _RequestExecution(object):
         """
         self.slot = slot
         self.prepared = prepared
-        self.written = list(written or ())
-        self.previous = list(previous or ())
+        self.written = written or ()
+        self.previous = previous or ()
         self.lease.rebind(slot)
         self.throwaway = bool(getattr(slot, "single_use", False))
         cert = self.session._effective_client_cert(prepared.url, self.options)
@@ -2734,7 +2748,8 @@ class _RequestExecution(object):
             response, self.prepared, status_code, raw_headers, hops,
             self.started, self.slot, self.discard, body=body,
             http_version=http_version, header_fields=header_fields,
-            reason_phrase=reason_phrase, ech_status=ech_status)
+            reason_phrase=reason_phrase, ech_status=ech_status,
+            default_encoding=self.options.get("default_encoding"))
 
     def retire(self):
         """Retires request-scoped cookies and a one-request engine, once."""
@@ -2742,8 +2757,9 @@ class _RequestExecution(object):
             return
         self._retired = True
         try:
-            self.session._retire_request_cookies(
-                self.slot, self.written, self.previous, self.prepared.url)
+            if self.written or self.previous:
+                self.session._retire_request_cookies(
+                    self.slot, self.written, self.previous, self.prepared.url)
         finally:
             if self.throwaway:
                 retire_engine_slot(self.slot)
@@ -3245,7 +3261,7 @@ class BaseSession(object):
 
         from .adapters import HTTPAdapter
         self.adapters = {}
-        self._adapter_order = ()
+        self._adapter_order = None
         self.mount("https://", HTTPAdapter())
         self.mount("http://", HTTPAdapter())
 
@@ -3422,33 +3438,26 @@ class BaseSession(object):
         for key in sorted((key for key in self.adapters if len(key) < len(prefix)),
                           key=len, reverse=True):
             self.adapters[key] = self.adapters.pop(key)
-        self._adapter_order = tuple(
-            (prefix.lower(), prefix)
-            for prefix in self.adapters
-        )
+        self._adapter_order = None
 
     def get_adapter(self, url):
+        # The public dict can be edited without mount(). Compare its keys in
+        # insertion order, even when a more specific prefix sorts ahead of them.
+        # Publish the snapshot and its search order together. Values stay live.
+        keys = tuple(self.adapters)
+        memo = self._adapter_order
+        if memo is None or memo[0] != keys:
+            order = tuple((prefix.lower(), prefix)
+                          for prefix in sorted(keys, key=len, reverse=True))
+            self._adapter_order = (keys, order)
+        else:
+            order = memo[1]
         lowered_url = url.lower()
-        # ``adapters`` is public and callers can mutate it directly. A mount
-        # keeps the cached order current; this check catches direct additions,
-        # removals and reordering before a stale prefix can win the match.
-        order_is_current = len(self._adapter_order) == len(self.adapters)
-        if order_is_current:
-            order_is_current = all(
-                prefix == current
-                for (_lowered_prefix, prefix), current
-                in zip(self._adapter_order, self.adapters))
-        if not order_is_current:
-            self._adapter_order = tuple(
-                (prefix.lower(), prefix)
-                for prefix, _adapter in sorted(
-                    self.adapters.items(), key=lambda item: -len(item[0]))
-            )
-        for lowered_prefix, prefix in self._adapter_order:
-            adapter = self.adapters.get(prefix, _ADAPTER_MISSING)
-            if (adapter is not _ADAPTER_MISSING
-                    and lowered_url.startswith(lowered_prefix)):
-                return adapter
+        for lowered_prefix, prefix in order:
+            if lowered_url.startswith(lowered_prefix):
+                adapter = self.adapters.get(prefix, _ADAPTER_MISSING)
+                if adapter is not _ADAPTER_MISSING:
+                    return adapter
         from .exceptions import InvalidSchema
         raise InvalidSchema("No connection adapters were found for %r" % (url,))
 
@@ -3516,8 +3525,7 @@ class BaseSession(object):
         else:
             # Empty mappings and jars have no additions to prepare. Avoid
             # converting the common ``cookies=None`` case into a temporary
-            # jar, since ``merged_cookies`` below already provides the empty
-            # requests-compatible view.
+            # jar. PreparedRequest supplies one on first inspection.
             cookies = ()
         # merged_cookies exists only for requests-compatibility: it is what a
         # caller inspecting prepared._cookies expects to see. It is NOT what goes
@@ -3528,13 +3536,12 @@ class BaseSession(object):
         # redundant lock acquisitions per request, p50 468 ms against 12 ms with an
         # empty jar, 17 req/s against 614, and 17 req/s under 8 threads. So the
         # copy is built only when the caller actually asked for per-request
-        # cookies; otherwise a fresh empty jar preserves the public prepared
-        # request view without copying the session jar.
+        # cookies. Otherwise the empty jar is created on first access.
         if cookies:
             merged_cookies = merge_cookies(
                 merge_cookies(RequestsCookieJar(), self.cookies), cookies)
         else:
-            merged_cookies = RequestsCookieJar()
+            merged_cookies = None
         auth = request.auth
         if auth is None and self.trust_env:
             auth = get_netrc_auth(request.url)
@@ -3579,7 +3586,7 @@ class BaseSession(object):
         # session jar is already in the store (the jar is a view of it since ABI
         # v9), so writing it again was a no-op that still took the lock and made a
         # store call per cookie per request.
-        prepared._cookie_additions = list(cookies) if cookies else []
+        prepared._cookie_additions = list(cookies) if cookies else ()
         # The jar mirrors the store; remembering the resolved URL lets a caller
         # assignment that names no domain inherit a source for the store to
         # check it against.
@@ -4774,7 +4781,8 @@ class BaseSession(object):
         if discard:
             config, effective = self._discard_config(slot, prepared)
             return self._throwaway_slot(config), effective, [], []
-        if getattr(prepared, "_cookie_additions", None):
+        additions = getattr(prepared, "_cookie_additions", None)
+        if additions:
             # A ``cookies=`` mapping gets its own store, for the same reason
             # ``discard_cookies`` does: a store is not request-scoped, and
             # writing the caller's value into the session's store made two
@@ -4798,6 +4806,11 @@ class BaseSession(object):
         # it -- once, so the seeding does not overwrite that engine's own
         # cookies on every later request.
         self._seed_store_from_jar(slot, prepared.url)
+        # Session preparation records all additions. The nonempty case has
+        # already taken the single-use path. Only a manually prepared request
+        # may still need the compatibility write and restore bookkeeping.
+        if additions is not None:
+            return slot, prepared, (), ()
         # ``(domain, path, name)`` for every cookie this call writes into the
         # store on the caller's behalf. They are removed again when the request
         # finishes: a store is not request-scoped, and without this the value
@@ -4811,24 +4824,10 @@ class BaseSession(object):
         previous = []
         per_request = getattr(prepared, "_cookies", None)
         if per_request:
-            # Only the cookies the CALLER added for this one request, not the
-            # session's own jar that prepare_request merged in.
-            #
-            # This loop used to iterate the merged jar, which contains every
-            # session cookie, and write each of them into the store again -- on
-            # every request. The store already holds them (the jar is a view of
-            # it since ABI v9), so the writes were no-ops that cost a lock
-            # acquisition and a store call each. Measured with 200 session
-            # cookies: 400 redundant store writes per request, p50 468 ms against
-            # 12 ms for the same workload with an empty jar, and 17 req/s against
-            # 614. Under 8 threads it collapsed to 17 req/s.
+            # A hand-built request has no record of which cookies came
+            # from the session jar. Restore all rows it may have shadowed.
             source = prepared.url or self.cookies.default_source
-            additions = getattr(prepared, "_cookie_additions", None)
-            if additions is None:
-                # A PreparedRequest built by hand (send() with a caller-supplied
-                # object) has no record of which cookies were additions, so fall
-                # back to writing them all. Correct, just not free.
-                additions = list(per_request)
+            additions = list(per_request)
             if additions:
                 # Read the rows this request is about to shadow BEFORE it
                 # shadows them, so the session can be restored afterwards.
@@ -5091,7 +5090,6 @@ class BaseSession(object):
             if slot in self._seeded_slots:
                 return
             self._prune_seeded_slots()
-            self._seeded_slots.add(slot)
             for cookie in list(self.cookies):
                 try:
                     slot.write_cookie(cookie, source_url)
@@ -5102,6 +5100,8 @@ class BaseSession(object):
                     # configuration raise, so the override path was unusable
                     # until the bad entry was removed by hand.
                     continue
+            # Unlocked readers may start sending as soon as this is visible.
+            self._seeded_slots.add(slot)
 
     def _prune_seeded_slots(self):
         """Forgets slots the engine cache no longer holds.
@@ -5140,6 +5140,8 @@ class BaseSession(object):
             # cookies were never sent again, silently.
             return
         with self._cookie_lock:
+            if not self._pending_store_cookies:
+                return
             for cookie in list(self.cookies):
                 try:
                     self.cookies._write_through(cookie, source)
@@ -5180,16 +5182,15 @@ class BaseSession(object):
         Returns:
             ``None``.
         """
-        # Scan before locking. Most responses carry no Set-Cookie at all, and
-        # taking the session cookie lock for a response that cannot change the
-        # jar serialises every concurrent request behind it for nothing:
-        # measured 7.4 us per request against 0.4 us for the scan alone, on a
-        # 0.7 ms synchronous prefix. The lock is still taken for the responses
-        # that do carry cookies, which is what keeps "the jar and the store
-        # never disagree" true.
-        pending = [(url, headers.get_list("set-cookie"))
-                   for url, headers in response.history_headers]
-        pending = [(url, lines) for url, lines in pending if lines]
+        # The joined header index can rule out cookies without scanning the
+        # duplicate-preserving list or allocating temporary lists per response.
+        if not response.history_headers and "set-cookie" not in response.headers:
+            return
+        pending = []
+        for url, headers in response.history_headers:
+            lines = headers.get_list("set-cookie")
+            if lines:
+                pending.append((url, lines))
         final_lines = response.headers.get_list("set-cookie")
         if not pending and not final_lines:
             return
@@ -5280,7 +5281,8 @@ class BaseSession(object):
 
     def _finalize(self, response, prepared, status_code, raw_headers, hops, started,
                   slot, discard_cookies=False, body=None, http_version=None,
-                  header_fields=None, reason_phrase=None, ech_status=None):
+                  header_fields=None, reason_phrase=None, ech_status=None,
+                  default_encoding=None):
         if header_fields is not None:
             # The Core already split the block; building Headers from it is a
             # copy, not a parse. That is the point of the ABI change: Chromium
@@ -5317,7 +5319,8 @@ class BaseSession(object):
             response.http_version = _negotiated_http_version(status_line)
         response.request = prepared
         response.elapsed = _elapsed(started)
-        response.default_encoding = self.default_encoding
+        response.default_encoding = (self.default_encoding if default_encoding is None
+                                     else default_encoding)
         response.redirect_count = len(hops)
         response.history_headers = []
         url = prepared.url
@@ -5372,9 +5375,16 @@ class BaseSession(object):
         # assembled from the redirect callback carries an empty body and is not
         # recorded at all, which is right: "empty" is not "small".
         if self.cache_max_bytes is not None and 200 <= status_code < 300:
-            content = getattr(response, "content", None)
-            if isinstance(content, (bytes, bytearray)) and content:
-                self._note_body_size(url, len(content))
+            reader = (getattr(response, "_body_reader", None)
+                      or getattr(response, "_async_body_reader", None))
+            if reader is not None:
+                # A content property read would drain a sync stream or raise
+                # on an async one. Only successful EOF teaches a size hint.
+                reader._size_hint = (weakref.ref(self), url)
+            else:
+                content = getattr(response, "content", None)
+                if isinstance(content, (bytes, bytearray)) and content:
+                    self._note_body_size(url, len(content))
         response.url = url
         response.redirect_url = url if history else None
         self._absorb_cookies(slot, response, discard_cookies)
@@ -5600,6 +5610,9 @@ class BaseSession(object):
     def _native_request(self, slot, prepared, timeout, allow_redirects, cache_mode,
                         priority):
         body = prepared.body if not prepared.stream_body else None
+        if body is not None and isinstance(body, (bytearray, memoryview, list, tuple)):
+            # A caller can replace a prepared payload with mutable bytes.
+            body = bytes(body)
         # The learned ceiling applies only when the caller named no mode: an
         # explicit cache_mode is a decision this session must not overrule.
         cache_mode = self._effective_cache_mode(prepared.url, cache_mode)
@@ -5770,13 +5783,13 @@ class BaseSession(object):
                 "Origin and the Sec-WebSocket-* headers come from the URL and "
                 "the handshake."
                 % (", ".join(forbidden),))
-        return slot.engine.websocket(url, origin or _default_websocket_origin(url),
-                                     merged.multi_items(),
-                                     _split_timeout(timeout if timeout is not None
-                                                    else self.timeout),
-                                     list(protocols or ()),
-                                     max_send_queue_bytes=max_send_queue_bytes,
-                                     close_timeout=close_timeout)
+        deadline = _split_timeout(timeout if timeout is not None else self.timeout)
+        socket = slot.engine.websocket(
+            url, origin or _default_websocket_origin(url), merged.multi_items(),
+            deadline, list(protocols or ()), max_send_queue_bytes=max_send_queue_bytes,
+            close_timeout=close_timeout)
+        return socket, deadline
+
     def _apply_session_defaults(self, resolved):
         """Fills session defaults into an options mapping in place."""
         limit = resolved.get("max_response_bytes")
@@ -5819,9 +5832,8 @@ class BaseSession(object):
     @staticmethod
     def _validate_send_options(options):
         """Rejects send keywords that the Core does not consume."""
-        unknown = set(options).difference(_SEND_OPTION_KEYS)
-        if unknown:
-            name = sorted(unknown)[0]
+        if not options.keys() <= _SEND_OPTION_KEYS:
+            name = min(options.keys() - _SEND_OPTION_KEYS)
             raise TypeError("send() got an unexpected keyword argument %r" % name)
 
 
@@ -6115,7 +6127,8 @@ class Session(BaseSession):
                     _cancel_quietly(native)
                     return execution.finalize(
                         execution.new_response(), hop[0], hop[1], [], body=b"")
-                status_code, raw_headers = head
+                status_code, raw_headers = (head if isinstance(head, tuple)
+                                            else (head.status_code, head.headers))
         except BaseException as error:
             # A failure here leaves a live Core request behind. Only
             # ``RuntimeError`` was caught, so an ``OSError`` from the caller's
@@ -6157,8 +6170,6 @@ class Session(BaseSession):
         except RuntimeError as error:
             native.detach_callback()
             raise map_native_error(error, request=prepared)
-        if options.get("default_encoding") is not None:
-            response.default_encoding = options["default_encoding"]
         callback = options.get("content_callback")
         if callback is not None and not stream:
             callback(response.content)
@@ -6275,7 +6286,8 @@ class Session(BaseSession):
                         # PreparedRequest per hop and stops before the final
                         # response, which the caller already holds.
                         return
-                    status_code, raw_headers = head
+                    status_code, raw_headers = (head if isinstance(head, tuple)
+                                                else (head.status_code, head.headers))
                     body = b"" if stream else native.read_body()
                     # `head` is the Core's own response object, so it carries the
                     # parsed fields and the reason just like the non-streaming
@@ -6326,17 +6338,16 @@ class Session(BaseSession):
         """
         from .websockets import WebSocket
         try:
-            socket = self._open_websocket(url, origin, headers, timeout, proxy,
-                                          proxies, impersonate, protocols, verify,
-                                          max_send_queue_bytes=max_send_queue_bytes,
-                                          close_timeout=close_timeout)
+            socket, deadline = self._open_websocket(
+                url, origin, headers, timeout, proxy, proxies, impersonate,
+                protocols, verify, max_send_queue_bytes=max_send_queue_bytes,
+                close_timeout=close_timeout)
             socket.connect()
         except RequestException:
             raise
         except RuntimeError as error:
             raise map_native_error(error)
-        return WebSocket(socket, await_open=True,
-                         timeout=timeout if timeout is not None else self.timeout)
+        return WebSocket(socket, await_open=True, timeout=deadline)
 
     ws_connect = websocket
 
@@ -6744,8 +6755,6 @@ class AsyncSession(BaseSession):
             state.finish(cancel=True)
             raise
         response = execution.new_response(async_mode=True)
-        if options.get("default_encoding") is not None:
-            response.default_encoding = options["default_encoding"]
         if stream:
             # Always hand a streaming response its reader, exactly as the
             # synchronous path does. The condition used to be `stream and

@@ -14,9 +14,7 @@ use std::{
 use futures_core::Stream;
 use minicronet_sys as sys;
 
-use crate::{
-    copy_bytes, copy_string, ffi_bytes, lock, result, timeout_ms, Engine, Error, Header, WAIT_SLICE,
-};
+use crate::{copy_bytes, copy_string, ffi_bytes, lock, result, timeout_ms, Engine, Error, Header};
 
 const WS_EVENT_BUFFER_LIMIT: usize = 4 * 1024 * 1024;
 const WS_EVENT_COUNT_LIMIT: usize = 1024;
@@ -425,14 +423,21 @@ pub struct WebSocketEvents {
     shared: Arc<WebSocketShared>,
 }
 
+impl WebSocketState {
+    fn waiting(&self) -> bool {
+        self.events.is_empty() && !self.terminal
+    }
+
+    fn pop(&mut self) -> Option<WebSocketEvent> {
+        let event = self.events.pop_front()?;
+        self.event_bytes = self.event_bytes.saturating_sub(event_size(&event));
+        Some(event)
+    }
+}
+
 impl WebSocketEvents {
     pub fn try_next(&mut self) -> Option<WebSocketEvent> {
-        let mut state = lock(&self.shared.state);
-        let event = state.events.pop_front();
-        if let Some(ref event) = event {
-            state.event_bytes = state.event_bytes.saturating_sub(event_size(event));
-        }
-        event
+        lock(&self.shared.state).pop()
     }
 
     pub fn is_finished(&self) -> bool {
@@ -440,22 +445,28 @@ impl WebSocketEvents {
     }
 
     pub fn blocking_next(&mut self) -> Option<WebSocketEvent> {
-        let mut state = lock(&self.shared.state);
-        loop {
-            if let Some(event) = state.events.pop_front() {
-                state.event_bytes = state.event_bytes.saturating_sub(event_size(&event));
-                return Some(event);
-            }
-            if state.terminal {
-                return None;
-            }
-            let (next, _) = self
-                .shared
-                .changed
-                .wait_timeout(state, WAIT_SLICE)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state = next;
+        self.shared
+            .changed
+            .wait_while(lock(&self.shared.state), |state| state.waiting())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pop()
+    }
+
+    /// A timeout leaves the socket open. A zero duration still drains queued
+    /// events. Only a drained terminal stream returns Ok(None).
+    pub fn blocking_next_timeout(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<Option<WebSocketEvent>, Error> {
+        let (mut state, _) = self
+            .shared
+            .changed
+            .wait_timeout_while(lock(&self.shared.state), timeout, |state| state.waiting())
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.waiting() {
+            return Err(Error::Timeout);
         }
+        Ok(state.pop())
     }
 }
 
@@ -464,8 +475,7 @@ impl Stream for WebSocketEvents {
 
     fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let mut state = lock(&self.shared.state);
-        if let Some(event) = state.events.pop_front() {
-            state.event_bytes = state.event_bytes.saturating_sub(event_size(&event));
+        if let Some(event) = state.pop() {
             return Poll::Ready(Some(event));
         }
         if state.terminal {
@@ -625,6 +635,40 @@ unsafe extern "C" fn on_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timeout_preserves_the_next_event_and_distinguishes_eof() {
+        let shared = Arc::new(WebSocketShared::new());
+        let mut events = WebSocketEvents {
+            shared: Arc::clone(&shared),
+        };
+        assert_eq!(
+            events.blocking_next_timeout(Duration::ZERO),
+            Err(Error::Timeout)
+        );
+        let message = WebSocketEvent::Message {
+            message_type: MessageType::Binary,
+            data: vec![42],
+            final_fragment: true,
+        };
+        shared.push(message.clone(), false);
+        assert_eq!(
+            events.blocking_next_timeout(Duration::ZERO),
+            Ok(Some(message))
+        );
+        assert_eq!(lock(&shared.state).event_bytes, 0);
+        let closed = WebSocketEvent::Closed(CloseInfo {
+            was_clean: true,
+            code: 1000,
+            reason: String::new(),
+        });
+        shared.push(closed.clone(), true);
+        assert_eq!(
+            events.blocking_next_timeout(Duration::ZERO),
+            Ok(Some(closed))
+        );
+        assert_eq!(events.blocking_next_timeout(Duration::ZERO), Ok(None));
+    }
 
     #[test]
     fn terminal_event_is_delivered_once() {

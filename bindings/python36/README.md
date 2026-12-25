@@ -219,6 +219,7 @@ print(response.status_code, response.headers["Location"], response.next.url)
 跳数上限由 Chromium 决定（一个 `URLRequest` 内 20 跳），这个数在
 `chrome_client.sessions.CHROMIUM_MAX_REDIRECTS`；`max_redirects=` 不是参数，要单跳就用
 `allow_redirects=False`。
+遇到普通最终响应时，关闭自动跳转仍保留 Core 返回的响应头字段、原因短语、HTTP 版本和 ECH 状态。
 
 异常层次与 `requests.exceptions` 一致（`RequestException` 继承 `IOError`），并补上
 curl_cffi 的叶子类型。Chromium 的 net error 映射成具体类型和可读名字：
@@ -265,6 +266,11 @@ with open("big.bin", "rb") as handle:
 `max_response_bytes` 超限取消请求并抛 `ResponseTooLarge`。`close()` /
 `await aclose()` 会取消底层请求并立刻断开连接；被丢弃（未 close）的流同样取消，
 并抛 `ResourceWarning` 指向丢弃点。
+
+`cache_max_bytes` 根据最终 URL 的主机名和路径记录最近一次完整、非空的 2xx 响应体大小。
+流式请求读到 EOF 才更新记录，提前关闭或读取失败会保留原记录。超过阈值后，后续匹配请求
+默认使用 `cache_mode="no_store"`。显式指定的 `cache_mode` 优先。要限制本次响应大小，
+请用 `max_response_bytes`。
 
 `files=` 是 multipart 的唯一写法，body 走 `Content-Length`：
 
@@ -356,6 +362,12 @@ async def main():
 构造或 `connect()`/`await` 返回时握手已完成。`recv()` 把分帧消息（RFC 6455 5.4）
 拼成一条完整消息，`recv_fragment()` 逐帧返回。
 
+同步 `recv(timeout=...)` 的超时按每次等待计算。随包原生扩展在等待时释放 GIL，
+无需为每条连接增加 Python 读取线程。超时后可继续接收。异步连接同一时刻只允许一个
+接收任务，可用 `asyncio.wait_for(socket.recv(), timeout)` 限制整次接收时间。
+同步超时或异步取消发生在消息中途时，下次接收会从已读的首个分片继续。若恢复分片使
+异步队列超限，连接会取消，后续接收报告 `WebSocketError`。
+
 - **元数据**：`close_code`、`close_reason`、`subprotocol`；被对端关闭时 `recv()`
   抛 `WebSocketClosed`，异常上也带 `.code`/`.reason`。
 - **发送队列上限**：`max_send_queue_bytes=...` 限制"已接受但还没写进 socket"的字节数，
@@ -363,7 +375,8 @@ async def main():
 - **关闭握手期限**：`close_timeout=...` 是 `close()` 后等待对端 close 帧的秒数，
   默认用 Chromium 自己的 60 s。
 - **接收队列上限**（异步）：`max_queue_events`、`max_queue_bytes`，在
-  `AsyncSession.websocket(...)`、`AsyncWebSocket.connect(...)` 上设，超出后以错误关闭。
+  `AsyncSession.websocket(...)`、`AsyncWebSocket.connect(...)` 上设。默认 1,024 个事件、
+  4 MiB 数据。握手的子协议不占用这两个额度，超限时以错误关闭。
 - **握手的 UA 不能按次传**：Core 拒绝把 `User-Agent`、`Host`、`Origin`、
   `Connection`、`Upgrade`、`Sec-WebSocket-*` 作为额外头（抛 `UnsupportedFeature`）；
   要改 UA 用 `Session(user_agent=...)` 或换 profile。
@@ -412,12 +425,11 @@ with Session(impersonate="chrome_155") as session:
 
 ## 文档
 
-`cache_max_bytes` 是 facade 的缓存策略提示：根据 endpoint 已有的响应体大小，
-后续超过阈值的请求使用 `cache_mode="no_store"`。它不影响首次响应，也不限制响应体大小；
-显式传入的 `cache_mode` 优先。
-
 - [English README](https://github.com/komAAmok/chrome_client/blob/main/README.en.md)
 - [兼容边界](https://github.com/komAAmok/chrome_client/blob/main/docs/COMPATIBILITY_BOUNDARY.md)
+- [同步并发](https://github.com/komAAmok/chrome_client/blob/main/docs/SYNC_CONCURRENCY.md)
+- [异步并发](https://github.com/komAAmok/chrome_client/blob/main/docs/ASYNC_CONCURRENCY.md)
+- [并发实测与复现方法](https://github.com/komAAmok/chrome_client/blob/main/docs/PERF_TEST_AND_LEAK.md)
 - [构建说明](https://github.com/komAAmok/chrome_client/blob/main/docs/BUILD.md)
 - [类型提示说明](https://github.com/komAAmok/chrome_client/blob/main/docs/PYTHON_TYPING.md)
 - [第三方许可](https://github.com/komAAmok/chrome_client/blob/main/THIRD_PARTY_NOTICES.md)

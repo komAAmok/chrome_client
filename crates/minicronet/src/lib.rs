@@ -607,7 +607,13 @@ impl Engine {
     }
 
     pub fn request(&self, config: RequestConfig) -> Result<Request, Error> {
-        Request::new(self, config)
+        Request::new(self, config, None)
+    }
+
+    /// Core copies this fixed payload during creation. An empty slice is still
+    /// a fixed upload. Configuring a second upload returns Error::InvalidArgument.
+    pub fn request_with_body(&self, config: RequestConfig, body: &[u8]) -> Result<Request, Error> {
+        Request::new(self, config, Some(body))
     }
 
     pub fn websocket(&self, config: WebSocketConfig) -> Result<WebSocket, Error> {

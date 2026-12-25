@@ -1,10 +1,60 @@
 # 并发压测、性能归因与内存泄漏排查
 
-本文是这个仓库的**性能工程手册**，不是一次性的报告。每个数字都能用本文给出的命令
-重跑；每个结论都附「如何验证」。实测环境：linux-x86_64、8 核、8 GiB、
-Core 产物 `core/binaries/linux-x86_64/libminicronet.so`（0.2.11，ABI v11）。
+## HTTP 与 WebSocket 并发复测（2026-12-25）
 
-工具全部在 `tools/` 下，共享一个 fixture 与一套计数器：
+本轮比较 `4afbcf9` 与本次改动。Linux x86_64、CPython 3.12.3、现代 release 扩展、
+同一份 ABI v20 Core。每条路径使用一个 Engine、一个网络分片、默认连接池上限，
+服务端在独立本机进程运行。完整样本及中位数见
+[concurrent-io-20261225.json](perf/concurrent-io-20261225.json)。
+
+| 负载 | 并发 | 基线每秒操作数 | 本轮每秒操作数 | 吞吐变化 | 客户端每次操作 CPU 变化 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 同步 POST 256 KiB | 64 | 966.30 | 1,003.35 | +3.8% | −6.4% |
+| 异步 POST 256 KiB | 64 | 970.30 | 1,019.65 | +5.1% | −5.4% |
+| 同步 WS 256 B 回显 | 64 | 1,358.30 | 1,370.60 | +0.9% | −29.3% |
+| 异步 WS 256 B 回显 | 64 | 1,335.85 | 1,350.80 | +1.1% | +0.5% |
+| 同步 GET 1 KiB | 64 | 1,385.80 | 1,387.20 | +0.1% | −1.1% |
+| 异步 GET 1 KiB | 128 | 1,367.60 | 1,375.80 | +0.6% | −0.7% |
+
+每组各跑六轮，奇数轮先跑基线，偶数轮先跑候选。每个工具、每个版本单独启动 Python，
+按各组中位数计算相对变化。每轮每种模式预热后完成 512 次 POST 和 4,096 次 WS 回显，
+校验上传与回显内容。每条 WS 连接一次只等一条回显。同步接收设 5 秒超时，异步按整组限时。
+同步额外读取线程由 64 降至 0，只统计名为 `chrome-client-websocket` 的 Python 线程，
+不含调用方线程池、Core 和服务端线程。GET 使用 1,536 个不同的缓存键，同步 p99 中位数
+从 55.285 降至 53.360 ms，异步从 104.51 升至 104.75 ms。各组吞吐样本范围有重叠，
+不能据此推断公网、TLS、HTTP/2、HTTP/3 或其他平台的增幅。
+
+### 重跑方法
+
+从项目根目录运行。在不同版本之间切换时，`PYTHONPATH` 要指向该版本的 facade，
+其中的原生扩展也应来自同一次构建。两个版本都使用本次提交中的压测工具。
+
+```bash
+export LD_LIBRARY_PATH=core/binaries/linux-x86_64
+export PYTHONPATH=bindings/python
+python3 tools/bench-binary-io.py --workers 64 --post-rounds 8 --ws-rounds 64
+python3 tools/bench-core-baseline.py --requests 1536 --sync-levels 64 \
+  --async-levels 128 --stream-chunks 256 --skip-isolation
+python3 tools/bench-retained-responses.py
+python3 tools/bench-core-baseline.py --requests 128 --sync-levels 64 --async-levels 128 --probes 20
+python3 tools/leak-probe.py --requests 40
+```
+
+### 内存、泄漏与隔离
+
+内存另做三轮交替对照。预热后保留 512 个 1 KiB 成功响应，保持未使用的 Cookie 容器未访问，
+同步使用 64 个工作线程，异步分四批，每批 128 个。GC 后 `tracemalloc` 记录的存活分配
+中位数同步从 3,227,278 降至 2,746,626 字节（−14.9%），异步从 3,240,706 降至
+2,765,134 字节（−14.7%）。统计包括仍存活的 Python 会话状态，不涵盖大部分 Rust/C++
+分配。要判断进程内存是否持续增长，需要同时检查 RSS 和文件描述符。
+
+本轮候选单独运行六种泄漏探针，每批 40 次请求，第二批相对第一批的 fd 增量均为 0，
+RSS 增量均在探针阈值内。暂停一个流的消费后，同一 Engine 和另一 Engine 各完成 20/20 次
+请求，最大延迟分别为 2.61 和 5.35 ms。单次隔离检查不能代表长期尾延迟。
+
+## 早期压测矩阵与诊断方法
+
+下文保留 ABI v11 时的 Linux x86_64、8 核、8 GiB 历史实验及工具说明。
 
 | 文件 | 作用 |
 | --- | --- |

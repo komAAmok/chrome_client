@@ -60,6 +60,17 @@ class CaseInsensitiveDict(MutableMapping[str, Any]):
             key: The name; matched case-insensitively.
             value: The value."""
         ...
+    def __contains__(self, key: object) -> bool:
+        """Checks whether a key exists regardless of case.
+
+        Args:
+            key: Header name to look up.
+
+        Returns:
+            Whether the mapping contains the name.
+        """
+        ...
+
     def __getitem__(self, key: str) -> Any:
         """Looks a value up case-insensitively.
 

@@ -9,6 +9,7 @@ import asyncio
 import json as _json
 import threading
 import time
+import weakref
 from collections import deque
 
 from .exceptions import (WebSocketClosed, WebSocketError, WebSocketTimeout,
@@ -32,13 +33,10 @@ def _decode_text(value):
 
 
 class _SyncEventBuffer(object):
-    """Bounded hand-off between the native reader and ``recv()``.
+    """Bounded hand-off for legacy sockets without a timed receive.
 
-    The native socket exposes a blocking ``recv`` and nothing else, so a
-    non-destructive receive timeout needs one thread that keeps reading while
-    the caller waits on a condition with a deadline. The buffer applies the same
-    event/byte ceilings as the async path, which keeps a slow consumer from
-    turning the native queue's bound into unbounded Python memory.
+    Current extensions wait on the Rust queue directly. Older extensions and
+    caller-provided sockets with only a blocking recv need a separate reader.
     """
 
     def __init__(self, max_events, max_bytes):
@@ -175,6 +173,13 @@ class CurlWsFrame(object):
     BINARY = "binary"
     CLOSE = "closed"
     PING = "ping"
+
+
+def _restore_fragments(queue, fragments):
+    # A receive can be interrupted after taking several events. Leave their
+    # order, Core-provided type and boundaries intact for either receive API.
+    for kind, data, final in reversed(fragments):
+        queue.appendleft((kind, data, None, None, final))
 
 
 class WebSocket(object):
@@ -325,7 +330,7 @@ class WebSocket(object):
             self._pending.append(event)
 
     def _start_reader(self):
-        """Starts the thread that makes ``recv(timeout=...)`` possible."""
+        """Bridges older or injected sockets without native timed reads."""
         if self._reader is not None:
             return
         self._buffer = _SyncEventBuffer(MAX_QUEUED_EVENTS, MAX_QUEUED_BYTES)
@@ -360,6 +365,12 @@ class WebSocket(object):
         if self._reader is None:
             if timeout is None:
                 return _native(self._socket.recv)
+            timed_recv = getattr(self._socket, "recv_timeout", None)
+            if timed_recv is not None:
+                try:
+                    return _native(timed_recv, max(timeout, 0.0))
+                except TimeoutError as error:
+                    raise WebSocketTimeout(str(error)) from None
             self._start_reader()
         return self._buffer.get(timeout)
 
@@ -461,16 +472,19 @@ class WebSocket(object):
                 # A fragment: keep reading until the frame that ends the
                 # message. The timeout applies per read, which is what a caller
                 # waiting on a stalled peer expects.
-                parts = [data]
+                parts = [result]
                 while not final:
-                    result = self._next(timeout)
+                    try:
+                        result = self._next(timeout)
+                    except WebSocketTimeout:
+                        _restore_fragments(self._pending, parts)
+                        raise
                     if result is None:
                         return None
-                    next_kind, next_data, final = result
-                    if next_kind == "open":
-                        continue
-                    parts.append(next_data)
-                joined = b"".join(parts)
+                    if result[0] != "open":
+                        parts.append(result)
+                        final = result[2]
+                joined = b"".join(part[1] for part in parts)
                 return (joined.decode("utf-8", "replace")
                         if kind == "text" else joined)
 
@@ -519,8 +533,6 @@ class WebSocket(object):
             return None
         reason = message.decode("utf-8", "replace") if isinstance(message, bytes) \
             else (message or "")
-        if self._buffer is not None:
-            self._buffer.close()
         # Ask the Core first, as terminate() does: setting _closed before a call
         # that can raise left this object reporting a state the native socket
         # never reached, and turned every later close() into a silent no-op, so
@@ -534,6 +546,8 @@ class WebSocket(object):
             # (core/source/websocket.cc), so dropping the Python owner cannot
             # tear down a context the socket still uses.
             self._release_owned_session()
+        if self._buffer is not None:
+            self._buffer.close()
         self._closed = True
         if self._close_code is None:
             self._close_code = code
@@ -545,12 +559,12 @@ class WebSocket(object):
             self._closed = True
             self._release_owned_session()
             return None
-        if self._buffer is not None:
-            self._buffer.close()
         # The Core is asked first: marking the socket closed before a call that
         # raises left this object claiming a state the native socket never
         # reached.
         result = _native(self._socket.cancel)
+        if self._buffer is not None:
+            self._buffer.close()
         self._closed = True
         if self._close_code is None:
             self._close_code = WsCloseCode.ABNORMAL
@@ -611,6 +625,14 @@ class WebSocket(object):
         self.close()
 
 
+def _cancel_quietly(socket):
+    try:
+        socket.cancel()
+    except RuntimeError:
+        # A terminal event can race with dropping the Python wrapper.
+        pass
+
+
 class AsyncWebSocket(object):
     """Asyncio WebSocket.
 
@@ -626,8 +648,8 @@ class AsyncWebSocket(object):
         self._loop = loop
         self._events = deque()
         self._queued_bytes = 0
-        self._wake = asyncio.Event()
-        self._recv_active = False
+        self._waiter = None
+        self._finalizer = None
         self._closed = False
         self._opened = False
         self._owned_session = None
@@ -649,7 +671,16 @@ class AsyncWebSocket(object):
         loop = asyncio.get_running_loop() if hasattr(asyncio, "get_running_loop") \
             else asyncio.get_event_loop()
         instance = cls(socket, loop, max_queue_events, max_queue_bytes)
-        socket.start_async(loop, instance._drain)
+        # A bound method stored by the native callback would keep the Python
+        # wrapper alive until the peer closes, even after its last owner left.
+        receiver = weakref.ref(instance)
+
+        def notify():
+            owner = receiver()
+            if owner is not None:
+                owner._drain()
+
+        socket.start_async(loop, notify)
         try:
             await instance._await_open(timeout)
         except BaseException:
@@ -658,6 +689,9 @@ class AsyncWebSocket(object):
             except RuntimeError:
                 pass
             raise
+        if not instance._closed:
+            instance._finalizer = weakref.finalize(instance, _cancel_quietly, socket)
+            instance._finalizer.atexit = False
         return instance
 
     @classmethod
@@ -690,14 +724,12 @@ class AsyncWebSocket(object):
                             max_queue_events=MAX_QUEUED_EVENTS,
                             max_queue_bytes=MAX_QUEUED_BYTES,
                             max_send_queue_bytes=None, close_timeout=None):
-        socket = session._open_websocket(url, origin, headers, timeout, proxy,
-                                         proxies, impersonate, protocols,
-                                         verify,
-                                         max_send_queue_bytes=max_send_queue_bytes,
-                                         close_timeout=close_timeout)
+        socket, deadline = session._open_websocket(
+            url, origin, headers, timeout, proxy, proxies, impersonate,
+            protocols, verify, max_send_queue_bytes=max_send_queue_bytes,
+            close_timeout=close_timeout)
         return await cls.open(
-            socket,
-            timeout=timeout if timeout is not None else session.timeout,
+            socket, timeout=deadline,
             max_queue_events=max_queue_events,
             max_queue_bytes=max_queue_bytes)
 
@@ -738,19 +770,14 @@ class AsyncWebSocket(object):
         while not self._opened:
             while self._events:
                 kind, data, code, error, _final = self._events[0]
-                if kind == "open":
-                    self._events.popleft()
-                    self._opened = True
-                    self._subprotocol = _decode_text(data) or None
-                    return
                 if kind == "error":
                     self._events.popleft()
-                    self._closed = True
+                    self._mark_closed()
                     raise WebSocketError(
-                    name_net_error(error) if error else "WebSocket handshake failed")
+                        name_net_error(error) if error else "WebSocket handshake failed")
                 if kind in ("closed", "closing"):
                     self._events.popleft()
-                    self._closed = True
+                    self._mark_closed()
                     if kind == "closed":
                         self._set_close(code, error)
                     raise WebSocketClosed(
@@ -761,20 +788,39 @@ class AsyncWebSocket(object):
                 return
             if self._closed:
                 raise WebSocketClosed("WebSocket closed before the handshake completed")
-            self._wake.clear()
-            if deadline is None:
-                await self._wake.wait()
-            else:
-                remaining = deadline - self._loop.time()
-                if remaining <= 0:
-                    raise WebSocketTimeout("WebSocket handshake timed out")
-                try:
-                    await asyncio.wait_for(self._wake.wait(), remaining)
-                except asyncio.TimeoutError:
-                    raise WebSocketTimeout("WebSocket handshake timed out")
+            remaining = None if deadline is None else deadline - self._loop.time()
+            if remaining is not None and remaining <= 0:
+                raise WebSocketTimeout("WebSocket handshake timed out")
+            try:
+                await self._wait(remaining)
+            except asyncio.TimeoutError:
+                raise WebSocketTimeout("WebSocket handshake timed out")
 
     # ``_open`` was the historical name.
     _open = open
+
+    def _mark_closed(self):
+        self._closed = True
+        if self._finalizer is not None:
+            self._finalizer.detach()
+            self._finalizer = None
+
+    def _signal(self):
+        waiter = self._waiter
+        if waiter is not None and not waiter.done():
+            waiter.set_result(None)
+
+    async def _wait(self, timeout=None):
+        # One consumer per socket. Register before yielding so an event cannot
+        # arrive between the queue check and installation of the waiter.
+        self._waiter = self._loop.create_future()
+        try:
+            if timeout is None:
+                await self._waiter
+            else:
+                await asyncio.wait_for(self._waiter, timeout)
+        finally:
+            self._waiter = None
 
     def _drain(self):
         if self._closed:
@@ -783,60 +829,66 @@ class AsyncWebSocket(object):
             events = self._socket.poll_events(64)
         except RuntimeError as error:
             self._events.append(("error", b"", None, str(error), True))
-            self._wake.set()
+            self._signal()
             return
         for event in events:
             self._enqueue(event)
+            if self._closed:
+                return
         if len(events) == 64:
             self._loop.call_soon(self._drain)
 
     def _enqueue(self, event):
         if self._closed:
             return
-        _kind, data, _code, _error, _final = event
+        kind, data, _code, _error, _final = event
+        if kind == "open":
+            # The handshake has its own waiter. Neither its subprotocol nor
+            # its event consumes the queue reserved for incoming messages.
+            self._opened = True
+            self._subprotocol = _decode_text(data) or None
+            self._signal()
+            return
+        was_empty = not self._events
         size = len(data)
         if len(self._events) >= self._max_queue_events or \
                 self._queued_bytes + size > self._max_queue_bytes:
-            self._closed = True
-            try:
-                self._socket.cancel()
-            except RuntimeError:
-                pass
-            self._events.append(("error", b"", None,
-                                 "WebSocket event buffer limit exceeded", True))
+            self._overflow()
         else:
             self._events.append(event)
             self._queued_bytes += size
-        self._wake.set()
+        if was_empty:
+            self._signal()
+
+    def _overflow(self):
+        self._mark_closed()
+        _cancel_quietly(self._socket)
+        self._events.append(("error", b"", None,
+                             "WebSocket event buffer limit exceeded", True))
 
     async def _next(self):
-        if self._recv_active:
+        if self._waiter is not None:
             raise WebSocketError("concurrent recv() is not supported")
-        self._recv_active = True
-        try:
-            while True:
-                while not self._events:
-                    if self._closed:
-                        return None
-                    self._wake.clear()
-                    await self._wake.wait()
-                kind, data, code, error, _final = self._events.popleft()
-                self._queued_bytes = max(0, self._queued_bytes - len(data))
-                if kind == "error":
-                    self._closed = True
-                    raise WebSocketError(
-                        name_net_error(error) if error else "WebSocket failure")
-                if kind == "closed":
-                    self._closed = True
-                    self._set_close(code, error)
-                    raise WebSocketClosed("WebSocket closed", code,
-                                          self._close_reason)
-                if kind == "closing":
-                    # Wait for the terminal event so close metadata is complete.
-                    continue
-                return kind, data, _final
-        finally:
-            self._recv_active = False
+        while True:
+            while not self._events:
+                if self._closed:
+                    return None
+                await self._wait()
+            kind, data, code, error, _final = self._events.popleft()
+            self._queued_bytes = max(0, self._queued_bytes - len(data))
+            if kind == "error":
+                self._mark_closed()
+                raise WebSocketError(
+                    name_net_error(error) if error else "WebSocket failure")
+            if kind == "closed":
+                self._mark_closed()
+                self._set_close(code, error)
+                raise WebSocketClosed("WebSocket closed", code,
+                                      self._close_reason)
+            if kind == "closing":
+                # Wait for the terminal event so close metadata is complete.
+                continue
+            return kind, data, _final
 
     async def recv_fragment(self):
         """Returns one frame as ``(payload, kind)``, without reassembling."""
@@ -862,16 +914,28 @@ class AsyncWebSocket(object):
             if final:
                 return (data.decode("utf-8", "replace")
                         if kind == "text" else data)
-            parts = [data]
+            parts = [result]
             while not final:
-                result = await self._next()
+                try:
+                    result = await self._next()
+                except asyncio.CancelledError:
+                    # A wakeup and cancellation can race. Restore ahead of any
+                    # newly arrived events, respecting both queue limits.
+                    size = sum(len(part[1]) for part in parts)
+                    if (len(self._events) + len(parts) > self._max_queue_events
+                            or self._queued_bytes + size > self._max_queue_bytes):
+                        self._events.clear()
+                        self._queued_bytes = 0
+                        self._overflow()
+                    else:
+                        _restore_fragments(self._events, parts)
+                        self._queued_bytes += size
+                    raise
                 if result is None:
                     return None
-                next_kind, next_data, final = result
-                if next_kind == "open":
-                    continue
-                parts.append(next_data)
-            joined = b"".join(parts)
+                parts.append(result)
+                final = result[2]
+            joined = b"".join(part[1] for part in parts)
             return (joined.decode("utf-8", "replace")
                     if kind == "text" else joined)
 
@@ -933,8 +997,8 @@ class AsyncWebSocket(object):
             self._socket.detach_callback()
         except RuntimeError:
             pass
-        self._closed = True
-        self._wake.set()
+        self._mark_closed()
+        self._signal()
         if self._close_code is None:
             self._close_code = code
             self._close_reason = reason or None
@@ -946,8 +1010,8 @@ class AsyncWebSocket(object):
         # Same order as the synchronous path: the Core is asked first, so a
         # failure leaves _closed reporting the state the socket is really in.
         result = _native(self._socket.cancel)
-        self._closed = True
-        self._wake.set()
+        self._mark_closed()
+        self._signal()
         if self._close_code is None:
             self._close_code = WsCloseCode.ABNORMAL
         await self._release_owned_session()

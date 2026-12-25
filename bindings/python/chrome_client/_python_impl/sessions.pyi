@@ -799,13 +799,10 @@ class BaseSession:
                 keeps alive for per-request overrides, at least 1.
             response_class: Subclass to instantiate instead of
                 :class:`~chrome_client.Response`/``AsyncResponse``.
-            cache_max_bytes: Ceiling in bytes above which an endpoint is asked
-                for ``no_store``. The Core decides caching before the response
-                exists, so the size can only be learned from a previous
-                response: the first oversized body still pays the cache
-                transaction. Applied per endpoint (host and path, query
-                collapsed) and only when the per-request ``cache_mode`` is not
-                set. ``None`` (the default) leaves the cache policy untouched.
+            cache_max_bytes: Request ``no_store`` when the last complete,
+                nonempty 2xx body for the final hostname and path exceeded
+                this size. Streamed responses update the hint only at EOF.
+                Explicit ``cache_mode`` takes priority. ``None`` disables hints.
 
         Raises:
             UnsupportedFeature: ``cert``, ``interface``, ``doh_url``,
@@ -2294,8 +2291,8 @@ class AsyncSession(BaseSession):
                 leaves the gate open.
             max_active_streams: Maximum streaming bodies held from admission
                 through EOF/close; ``None`` leaves the body phase unbounded.
-            cache_max_bytes: Ceiling in bytes above which an endpoint stops
-                being cached; see :class:`BaseSession`.
+            cache_max_bytes: Use the completed response size to select
+                ``no_store`` for later requests. See :class:`BaseSession`.
 
         Raises:
             UnsupportedFeature: Any rejected option was supplied.

@@ -1,7 +1,9 @@
 # Python 资源生命周期与背压改造计划
 
-状态：阶段 1--4 已实现初版；阶段 5 的 HTTP 部分已随 ABI v8 落地，WebSocket
-部分仍未实施。
+截至 2026-12-25，HTTP 已具备 Core 暂停与恢复机制。WebSocket 的 Core 帧读取、Rust
+事件队列、Python 异步接收队列分别记账。Python 队列超限会取消连接并报告错误，尚无从
+Python 消费者直接控制 Core 读取的 WS 接口。[回归和测量](PERF_TEST_AND_LEAK.md)覆盖
+慢消费者隔离与资源增长。
 
 本文记录 `chrome_client` Python 主版本（3.9--3.15）和 Python 3.6--3.8 兼容版本的
 后续改造顺序。目标是减少回调争用、限制 Python/native 内存增长、明确关闭语义，
@@ -10,7 +12,7 @@
 ## 设计边界
 
 - Chromium Core 继续拥有 HTTP、TLS、HTTP/2/3、QUIC、WebSocket 和网络线程。
-- 同步路径继续使用 PyO3 的 `detach`（3.7+）/`allow_threads`（3.6）释放 GIL。
+- 同步路径继续使用 PyO3 的 `detach`（现代扩展）/`allow_threads`（cp36 扩展）释放 GIL。
 - 异步路径继续使用 `asyncio` 事件循环和 `loop.call_soon_threadsafe`，不使用
   Python 线程池。
 - 一个请求或 WebSocket 内的事件必须保持顺序；不同请求之间不能因为单个慢消费
@@ -69,24 +71,14 @@
 
 ### 3. WebSocket native 有界队列与 Future 唤醒
 
-状态：HTTP 已具备 Core pause/resume（ABI v8）；WebSocket 队列超限仍采用取消/错误。
+同步限时读取直接等待 Rust 条件变量。异步连接在事件循环中每次最多从原生侧取 64 个事件，
+交给有界队列。默认上限为 1,024 个事件和 4 MiB 数据，构造时可用 `max_queue_events`、
+`max_queue_bytes` 调整。子协议只作为握手元数据保存。队列空时只创建一个等待接收的 Future。
 
-目标：移除 Python 层无界 `asyncio.Queue`，让消息背压和生命周期由 Rust/native
-统一管理。
-
-计划：
-
-- WebSocket native 事件队列按消息数和总字节数限制；默认上限必须写入 API 文档。
-- 异步 `recv()` 等待一个 Future；Core 事件只负责唤醒，`recv()` 被唤醒后直接从
-  Rust 队列取消息。
-- 一个 WebSocket 同时只允许一个 active `recv()`；并发调用抛出明确异常，避免
-  消息顺序和所有权竞争。
-- 队列达到上限时，优先使用 Core pause/resume；在 ABI 尚未升级前只能取消连接并
-  抛出 buffer-limit 异常，禁止静默丢帧。
-- close、cancel、error 和事件循环关闭都唤醒等待中的 recv Future。
-
-验收：生产速度持续高于消费速度时内存有上限；文本、二进制、关闭和异常事件顺序
-稳定；取消 recv 后 WebSocket 可安全 close。
+取消接收需保留已取出的分片及其字节数。若恢复时会突破任一上限，取消底层连接并报告
+`WebSocketError`。握手失败、无效关闭、分片恢复、接收预算和遗弃连接清理均见
+`bindings/python/tests/test_stability.py`。未来如增加面向 Python 消费端的 WS 暂停机制，
+需验证暂停期间仍可交付关闭和错误事件。
 
 ### 4. Core 每请求独立顺序回调
 
@@ -110,7 +102,7 @@
 
 ### 5. ABI v8：HTTP/WebSocket pause/resume 背压
 
-状态：HTTP 已实施；WebSocket 未实施。
+HTTP 已实施。WebSocket 现有的 Core 内部流控如下，跨层消费反馈仍待验证。
 
 目标：实现端到端暂停读取，而不是在 callback runner 或 native 队列中等待。
 

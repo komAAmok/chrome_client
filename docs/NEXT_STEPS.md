@@ -15,6 +15,18 @@ Brave Windows 已登记 Chromium 97–159 全部 63 个 capture-derived 单元�
 语言权重的官方源码依据与实现作用域见 `docs/BRAVE_ACCEPT_LANGUAGE.md`。
 Brave Linux/macOS 仍待各自三协议六条采集；浏览器子资源顶层站点、Shields 设置和站点例外不在当前声明内。
 
+## 并发后续验证（2026-12-25）
+
+已完成原生 WS 限时接收、分片恢复、流式缓存提示修复和两套扩展的二进制发送优化。
+[实测与命令](PERF_TEST_AND_LEAK.md)记录了 `4afbcf9` 至本轮的变化。后续按以下顺序验证。
+
+1. 分开测量异步 WS 的回调、队列和消息转换成本。当前客户端 CPU 每次回显增加 0.5%，
+   先增加重复轮次，确认变化能否稳定复现。保留取消、队列超限和关闭失败后的接收回归。
+2. 用独立缓存键复测 1 KiB GET 的吞吐及 p99，并单列同键请求。分别报告单 Engine
+   和多个 Engine，避免将分片收益归给单连接或单个会话。
+3. 在目标平台和实际旧版 Python 解释器复测。补充 WSS、HTTP/2 和 HTTP/3 负载后，
+   再判断本地 HTTP/1.1 与 WS 的结果能否推广。保留 RSS、fd 和慢消费者隔离检查。
+
 ## 约束
 
 - `libminicronet` 是唯一的 TLS、HTTP/1.1、HTTP/2、HTTP/3/QUIC、

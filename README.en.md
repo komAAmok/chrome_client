@@ -233,6 +233,8 @@ The hop ceiling belongs to Chromium -- 20 hops inside one
 `URLRequest` -- and that number is `chrome_client.sessions.CHROMIUM_MAX_REDIRECTS`;
 `max_redirects=` is not a parameter, so ask for a single hop with
 `allow_redirects=False`.
+If the server returns a final response directly, disabling redirects still preserves
+Core's header fields, reason phrase, HTTP version and ECH status.
 
 The exception hierarchy matches `requests.exceptions` (`RequestException` inherits
 `IOError`) and adds curl_cffi's leaf types. Chromium net errors become specific types
@@ -276,6 +278,12 @@ finally:
 with open("big.bin", "rb") as handle:
     session.post(url, data=handle)          # a file object or iterator uploads chunked
 ```
+
+`cache_max_bytes` remembers the last complete, nonempty 2xx body size for the
+final URL's hostname and path. A streamed response updates the hint only at EOF.
+Closing early or encountering a read error keeps the previous hint. If the size
+exceeds the threshold, later matching requests default to `cache_mode="no_store"`.
+An explicit `cache_mode` wins. Use `max_response_bytes` to bound the current body.
 
 Exceeding `max_response_bytes` cancels the request and raises `ResponseTooLarge`.
 `close()` / `await aclose()` cancels the underlying request and drops the connection;
@@ -380,6 +388,14 @@ already complete when the constructor or `connect()`/`await` returns. `recv()` j
 fragmented message (RFC 6455 5.4) into one message; `recv_fragment()` returns one frame
 at a time.
 
+Sync `recv(timeout=...)` applies the timeout to each wait. The bundled extensions
+release the GIL while waiting and need no extra Python reader thread per socket.
+You can resume receiving after a timeout. Keep a single active receiver per async
+socket. Use `asyncio.wait_for(socket.recv(), timeout)` to bound the entire async
+receive. A sync timeout or async cancellation mid-message preserves the original
+fragments for the next receive. If restoring them exceeds an async queue limit,
+the socket is cancelled and the next receive reports `WebSocketError`.
+
 - **Metadata**: `close_code`, `close_reason`, `subprotocol`; a peer close makes
   `recv()` raise `WebSocketClosed`, which also carries `.code`/`.reason`.
 - **Send-queue bound**: `max_send_queue_bytes=...` caps the bytes accepted but not yet
@@ -388,8 +404,9 @@ at a time.
 - **Closing-handshake deadline**: `close_timeout=...` is how long `close()` waits for
   the peer's close frame; the default is Chromium's own 60 s.
 - **Receive-queue bounds** (async): `max_queue_events` and `max_queue_bytes`, set on
-  `AsyncSession.websocket(...)` or `AsyncWebSocket.connect(...)`; exceeding them closes
-  the socket with an error.
+  `AsyncSession.websocket(...)` or `AsyncWebSocket.connect(...)`. Defaults are 1,024
+  events and 4 MiB. The negotiated subprotocol consumes neither budget. Exceeding
+  either bound closes the socket with an error.
 - **The handshake User-Agent cannot be passed per call**: the Core rejects
   `User-Agent`, `Host`, `Origin`, `Connection`, `Upgrade` and `Sec-WebSocket-*` as
   extra headers (`UnsupportedFeature`). Change the UA with `Session(user_agent=...)` or
@@ -448,12 +465,11 @@ are deliberate:
 
 ## Documentation
 
-`cache_max_bytes` is a facade cache policy hint: a previously observed endpoint
-response size above the threshold selects `cache_mode="no_store"` for later requests.
-It does not affect the first response or cap body size; an explicit `cache_mode` wins.
-
 - [Chinese README](https://github.com/komAAmok/chrome_client/blob/main/README.md)
 - [Compatibility boundary](https://github.com/komAAmok/chrome_client/blob/main/docs/COMPATIBILITY_BOUNDARY.md)
+- [Synchronous concurrency](https://github.com/komAAmok/chrome_client/blob/main/docs/SYNC_CONCURRENCY.md)
+- [Async concurrency](https://github.com/komAAmok/chrome_client/blob/main/docs/ASYNC_CONCURRENCY.md)
+- [Concurrency measurements and reproduction](https://github.com/komAAmok/chrome_client/blob/main/docs/PERF_TEST_AND_LEAK.md)
 - [Building](https://github.com/komAAmok/chrome_client/blob/main/docs/BUILD.md)
 - [Type hints](https://github.com/komAAmok/chrome_client/blob/main/docs/PYTHON_TYPING.md)
 - [Third-party notices](https://github.com/komAAmok/chrome_client/blob/main/THIRD_PARTY_NOTICES.md)

@@ -3,6 +3,25 @@
 记录时间：2026-12-25。本文覆盖已完成、进行中、已知缺陷和后续计划。数字都来自本机
 实测，可用 `tools/` 下的脚本复现。
 
+## HTTP 与 WebSocket 并发复测（2026-12-25，基线 `4afbcf9`）
+
+- HTTP 关闭自动跳转时保留最终响应的 Core 元数据。按请求指定的 `default_encoding`
+  不再被会话值覆盖。流式响应在正常读完时才记录缓存大小提示。Cookie 初始化写完后才发布
+  标记，淘汰的 Engine 无需等待调用 `stats()` 即可释放。空 Cookie 容器按需创建。
+- 两套 Python 扩展在上传和发送二进制帧时减少一次中间复制。同步 WS 限时接收在 Rust
+  等待，异步 WS 只在缺事件时创建接收等待对象。超时或取消时保留已读分片，握手子协议
+  不占异步接收队列预算。Core、C ABI v20、36 个导出符号和 profile 均保持不变。
+- 本地六轮交替对照中，64 并发同步和异步 POST 的吞吐中位数分别提高 3.8% 和 5.1%。
+  同步 WS 每条回显 CPU 降低 29.3%，异步 WS 增加 0.5%。GET 和 WS 吞吐差异较小。
+  [复现及限制](PERF_TEST_AND_LEAK.md)和[原始样本](perf/concurrent-io-20261225.json)
+  同时记录了响应存活分配、六种泄漏探针及慢消费者隔离。
+
+Python 新增 19 项回归，完整套件 967 项，966 通过。解析器对 `.invalid` 返回地址，
+跳过 `test_unreachable_host_is_a_connection_error`。Rust workspace 33 项通过。
+cp36-abi3 扩展在 CPython 3.12.3 上另跑 144 项通过。两套扩展的发行构建、ABI、分层、
+产物尺寸、Chrome 158 源码与抓包、74 个 profile 独立证据、Core probes 均已在本机验证。
+下列各轮测试数量和当时的网络失败按原始记录保留。
+
 ## 并发复查修复（2026-12-25）
 
 本轮以 `529602a` 为基线，四条新增回归在修复前全部失败，覆盖三个缺陷：
@@ -40,9 +59,9 @@ clippy/artifact、binding size 及 26 项静态/行为审计通过。Chrome 158 
 快照与尺寸门禁通过；三平台超限产物变异和 family/Chrome payload 破坏均被拒绝。
 profile probes 通过功能边界、Chrome 86–159 隔离和真实 cache/cookie/Alt-Svc/TLS session/连接池隔离。
 
-## 未提交改动复审：并发、指纹与 WS/WSS（2026-12-25）
+## 并发、指纹与 WS/WSS 复审（2026-12-25，`4afbcf9`）
 
-复审范围为当前工作树全部修改，修复五类问题：
+该轮复审修复了五类问题。
 
 - **发送队列上限**：WebSocket 的比较和累加不原子；排空通知还会错误释放尚未投递的 Send
   任务。Core 改用 CAS 预留容量，网络序列只释放已经提交给 Chromium 的字节；默认不设

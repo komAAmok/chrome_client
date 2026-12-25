@@ -202,6 +202,64 @@ class _Fixture(object):
         return "http://127.0.0.1:%d/p" % self._server.server_address[1]
 
 
+class AdapterLookupTests(unittest.TestCase):
+    def test_direct_edits_keep_longest_prefix_and_live_values(self):
+        from chrome_client import Session
+        from chrome_client.adapters import HTTPAdapter
+
+        with Session(trust_env=False) as session:
+            base = session.get_adapter('http://host/')
+            first, second = HTTPAdapter(), HTTPAdapter()
+            session.adapters['http://host/a'] = first
+            self.assertIs(session.get_adapter('HTTP://HOST/a/b'), first)
+            session.adapters['http://host/a'] = second
+            self.assertIs(session.get_adapter('http://host/a/b'), second)
+            del session.adapters['http://host/a']
+            session.adapters['http://host/b'] = first
+            self.assertIs(session.get_adapter('http://host/a/b'), base)
+            self.assertIs(session.get_adapter('http://host/b/c'), first)
+
+
+class ResponseAllocationTests(unittest.TestCase):
+    def test_manual_final_response_preserves_core_metadata(self):
+        from unittest.mock import patch
+        from chrome_client import Session
+        from chrome_client._python_impl import sessions
+
+        with _Fixture() as fixture, Session(trust_env=False) as session:
+            normal = session.get(fixture.url)
+            with patch.object(sessions, 'parse_raw_headers',
+                              side_effect=AssertionError('reparsed a final response')):
+                for stream in (False, True):
+                    with session.get(fixture.url, allow_redirects=False, stream=stream) as r:
+                        self.assertEqual(r.content, normal.content)
+                        self.assertEqual(r.headers.get_list('x-dup'), ['one', 'two'])
+                        self.assertEqual((r.http_version, r.ech_status, r.reason),
+                                         (normal.http_version, normal.ech_status, normal.reason))
+
+    def test_empty_jars_are_lazy_and_owned_by_one_object(self):
+        from chrome_client import Session
+        from chrome_client._python_impl.models import Response
+
+        with _Fixture() as fixture, Session(trust_env=False) as session:
+            first = session.get(fixture.url)
+            second = session.get(fixture.url)
+            self.assertNotIn('cookies', vars(first))
+            self.assertNotIn('_cookies', vars(first.request))
+            first.cookies['a'] = 'one'
+            first.request._cookies['b'] = 'two'
+            self.assertEqual(first.cookies.get_dict(), {'a': 'one'})
+            self.assertEqual(first.request._cookies.get_dict(), {'b': 'two'})
+            self.assertFalse(second.cookies)
+            self.assertFalse(second.request._cookies)
+            self.assertFalse(session.cookies)
+            first.request.prepare_cookies(None)
+            self.assertFalse(first.request._cookies)
+        a, b = Response(), Response()
+        a.headers['X-Test'] = 'a'
+        self.assertNotIn('X-Test', b.headers)
+
+
 class AsyncResponseFieldTests(unittest.TestCase):
     """The asynchronous response must use the fields the Core parsed.
 

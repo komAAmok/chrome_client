@@ -2,7 +2,8 @@
 
 本文只针对 `Session`/`Client` 的**同步阻塞**模型。异步侧（`AsyncSession`）的并发边界见
 `docs/COMPATIBILITY_BOUNDARY.md` 与 `bindings/python/tests/test_max_clients_gate.py`；
-两者共用同一条 Chromium 网络线程，所以有些结论相通，但等待方式不同，不能互相套用。
+默认配置下两者共用一个 Chromium 网络线程。`MINICRONET_CORE_SHARDS` 可将多个 Engine
+分配到不同线程，同一个 Engine 仍然只使用其中一个。
 
 2026-11-27 的 facade 层审计（`prepare_request` 从 118.5 us 降到 82.1 us 等四项）见
 [PERF_AUDIT_0.2.20.md](PERF_AUDIT_0.2.20.md)。
@@ -15,25 +16,25 @@
 
 ## 0. 这个「同步」到底阻塞在哪里
 
-必须先说清楚，否则下面每一条假设都会测错对象：
+同步 HTTP 在调用线程进入 `_RequestExecution` 后，按请求形态选择等待方式。
 
-```
-Python 调用线程
-  └─ Session.get → prepare_request → _send_once → _send_on_slot
-       └─ native.start_stream()             ← py.detach：释放 GIL
-       └─ native.await_response()           ← Rust Condvar::wait_timeout(WAIT_SLICE)
-            ↑ 被谁唤醒：Core 的 callback_runner → PyRequest 的 event_callback
-  └─ read_body()                            ← 同上，另一个 Condvar 等待
-```
+- 普通自动跳转请求由 `start_and_read()` 一次等到响应头并读完整个 body。
+- 流式或限制响应大小时，`start_stream()` 先返回响应头，随后按需读取。分块上传走
+  `start()`、`upload_write()` 和 `upload_finish()`。两套扩展均在阻塞等待时释放 GIL。
+- 关闭自动跳转时，`wait_manual()` 返回单跳或完整响应头。Rust 在进入条件变量等待前
+  检查已有响应和终态，避免在通知已到时额外等待一个超时周期。
 
-三条由此推出的事实，后面全部依赖它们：
+客户端没有内部 HTTP 工作线程池。调用方可以让多个线程共享一个 Session，阻塞等待期间
+其他线程能继续执行 Python。准备参数和创建 Python 响应对象仍会占用 GIL。
 
-1. **没有客户端线程池。** 每个调用线程自己阻塞，没有「请求排队等 worker」这一层。
-   所以「同步 IO 阻塞线程池、队列积压」在这个库里**不存在对应结构**——积压发生在
-   调用方自己的线程池里，不在库里。
-2. **阻塞期间释放 GIL**（`py.detach`），所以多线程能真正并行；瓶颈不在 GIL。
-3. **只有一个网络 IO 线程**（`MiniCronetNet`，`core/source/engine.cc:253-276`），
-   所有 Engine 共享。但它全程在 `ep_poll`，CPU 峰值 1.9 核（实测），不是饱和点。
+### WebSocket 限时接收
+
+随包的两个原生扩展都提供 `recv_timeout`。`recv(timeout=...)` 按每次等待限时，在
+Rust 事件队列上等待。只有缺少原生限时方法的兼容对象才使用 Python 后台读取线程。
+超时后连接保持可用，已经取出的分片按原顺序放回。下一次 `recv_fragment()` 仍能逐片读取。
+
+[六轮本地对照](PERF_TEST_AND_LEAK.md)中，64 条同步 WS 连接共减少 64 个额外读取线程，
+每次回显 CPU 降低 29.3%。下文阶梯测试记录各自测试时的配置和结果。
 
 ---
 
