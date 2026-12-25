@@ -39,6 +39,12 @@ class ProfileContext final {
   const BrowserHeaderSet& headers() const {
     return family_ ? family_->headers : GetBrowserHeaderSet(data_->browser_header_set);
   }
+  const char* language_base() const {
+    return family_ ? family_->language_base : nullptr;
+  }
+  base::span<const char* const> language_suffixes() const {
+    return family_ ? family_->language_suffixes : base::span<const char* const>();
+  }
   NetworkFeatureFlags feature_flags() const { return feature_flags_; }
 #if defined(MINICRONET_PROFILE_VERIFICATION)
   bool has_feature(NetworkFeature feature) const {

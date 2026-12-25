@@ -4,9 +4,9 @@
 [![Python 版本](https://img.shields.io/badge/python-3.6%20%7C%203.7%20%7C%203.8%20%7C%203.9%20%7C%203.10%20%7C%203.11%20%7C%203.12%20%7C%203.13%20%7C%203.14%20%7C%203.15-blue)](https://pypi.org/project/chrome-client/)
 [![许可证：MIT](https://img.shields.io/pypi/l/chrome-client)](https://pypi.org/project/chrome-client/)
 
-**把 Chromium 网络栈直接编译成库的 HTTP/HTTPS/WebSocket 客户端。** Chrome profile 使用由 Chromium Core 发出的网络行为；另支持 Edge 95–159 的 Windows capture-derived profile。Edge 支持范围按已登记的平台单元限定，不借用同版本 Chrome 数据，也不把抓包派生结果说成真实 Edge 二进制验证。
+**把 Chromium 网络栈直接编译成库的 HTTP/HTTPS/WebSocket 客户端。** Chrome profile 使用由 Chromium Core 发出的网络行为；另支持 Edge 95–159 和 Brave 97–159的 Windows capture-derived profile。两家族支持范围按已登记的平台单元限定，不借用同版本 Chrome 数据，也不把抓包派生结果说成真实 Edge 二进制验证。
 
-- **Chrome 86–159，Edge 95–159（Windows）**：`impersonate="chrome_155"` 使用对应 Chrome profile；`impersonate="edge_159"` 使用 Edge 的 capture-derived profile。
+- **Chrome 86–159，Edge 95–159、Brave 97–159（Windows）**：`impersonate="chrome_155"` 使用对应 Chrome profile；`impersonate="edge_159"`、`impersonate="brave_159"` 使用各自的 capture-derived profile。
 - **两套 API、同一个引擎**：`requests` 风格的 `Session`/`Response`/异常层次，加 `curl_cffi` 风格的 `impersonate`/`http_version`/`AsyncSession`/WebSocket。
 - **同步与 asyncio 都是一等公民**：同步调用释放 GIL 可直接进线程池；asyncio 路径不建请求线程池。
 - **失败可见**：无法用 Chromium 忠实实现的选项抛 `UnsupportedFeature` 或 `TypeError`，不静默降级。
@@ -41,7 +41,7 @@ Core 产物随包发布（九个目标，ABI 当前 v20）；扩展启动时按�
 | HTTP/1.1、HTTP/2、HTTP/3/QUIC | 默认由 Chromium 协商；`http_version="v1"/"v2"/"v3"` 强制 |
 | HTTPS/TLS、证书校验 | `verify=False` 跳过，`verify="/path/ca.pem"` 指定 CA |
 | mTLS 客户端证书 | `cert=("c.pem", "k.pem")` 或单个合并 PEM；只在服务端要求时出示 |
-| 浏览器 profile | Chrome `chrome_86`–`chrome_159`；Edge `edge_95`–`edge_159`（Windows capture-derived） |
+| 浏览器 profile | Chrome `chrome_86`–`chrome_159`；Edge `edge_95`–`edge_159`、Brave `brave_97`–`brave_159`（Windows capture-derived） |
 | 平台身份 | `platform="windows"/"linux"`：默认 Windows；`platform="linux"` 用该版本 Linux 抓包身份（UA 组、`sec-ch-ua`、`Accept-Language`、`SETTINGS_ENABLE_PUSH`） |
 | 会话与 Cookie | `session.cookies` 是 `RequestsCookieJar`，读写都生效 |
 | 代理 | `proxies`、单次 `proxy`、`proxy_chain`、`trust_env`/`NO_PROXY` |
@@ -157,12 +157,14 @@ Session()                             # 本构建支持的最新 profile（当�
 Session(impersonate="chrome_155", platform="linux")   # 同一版本的 Linux 有头抓包身份
 Session(impersonate="chrome_155", platform="auto")    # 跟随宿主（旧默认行为）
 Session(impersonate="edge_159")            # Edge 159 Windows capture-derived cell
+Session(impersonate="brave_159")           # Brave，按抓包的 Chromium major 编号
 ```
 
 `impersonate` 必须写明确的大版本：裸的 `chrome`/`chromium` 会解析到"本构建最后
 收录的 profile"，一旦新增 profile 调用方的指纹就会在无人要求的情况下改变，因此抛
 `ImpersonateError`。范围外的版本、以及 Safari/Firefox 等未登记目标同样
-抛错。`available_profiles()` 返回 74 个 Chrome id，以及当前已登记的 Edge capture-derived id。
+抛错。`available_profiles()` 返回 74 个 Chrome id、65 个 Edge id 和 63 个 Brave id。
+Brave 按 Chromium major 编号，产品版本单独记录；`brave_121` 使用补充文件中的完整 H3 观测。
 
 `platform` 是 profile 之上的第二轴。不传时默认 Windows——Chrome 的 74 个 profile 以及 Edge 95–159 的抓包都来自
 Windows 桌面，所以不传就与抓包逐字节一致；`platform="linux"` 换成该版本有头 Linux
@@ -426,3 +428,11 @@ Edge 95–159 的 Windows 单元来自每版 H1/H2/H3 各六条抓包，通过�
 这条声明只覆盖 edge_<major> + platform="windows"；Linux/macOS 没有对应抓包时会由 Core 拒绝，
 不会回退到 Chrome 或另一平台。Edge profile 是 capture-derived，不代表官方源码、官方二进制或真实 Edge
 向 Core 的 L3 对照；未观察到的字段不会被补造。
+
+Brave Windows 的 `brave_97`–`brave_159` 使用同一独立轨道，121 使用补充采集的六条 H3，
+共 63 个单元、1,134 条观测。Linux/macOS Brave 尚无单元，选择时拒绝。
+`Accept-Language` 的权重变化有 [历史源码依据](https://github.com/komAAmok/chrome_client/blob/main/docs/BRAVE_ACCEPT_LANGUAGE.md)：102 使用六种后缀，
+观测到变化的 106–159 使用五档 q 值。Core 使用随机 Engine 种子与目标 URL 的 eTLD+1 派生稳定值；
+相同目标主机命中一个有界 memo，无每请求哈希、随机数或新锁。显式语言头可覆盖该值；删除 Accept-Language 仍按 ABI 契约明确抛错。
+这只定义抓包导航场景的目标站点作用域，不宣称复现浏览器子资源的顶层站点、Shields 设置、
+站点例外或原始 PRNG 状态，也没有新增真实 Brave 到 Core 的 L3 对照。

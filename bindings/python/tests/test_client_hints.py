@@ -64,7 +64,12 @@ def captured_lines(major):
 
 def edge_captured_lines(major):
     """Returns one Edge Windows H1 capture without retyping its header block."""
-    path = (PROFILES / "family_captures" / "edge" / str(major) / "windows" /
+    return family_captured_lines('edge', major)
+
+
+def family_captured_lines(family, major):
+    """Read the family's own ordered Windows wire block."""
+    path = (PROFILES / "family_captures" / family / str(major) / "windows" /
             "h1" / "captures.json")
     first = json.loads([line for line in path.read_text().splitlines()
                         if line.strip()][0])
@@ -72,8 +77,12 @@ def edge_captured_lines(major):
 
 
 def expected_edge_pairs(major, port):
+    return expected_family_pairs('edge', major, port)
+
+
+def expected_family_pairs(family, major, port):
     pairs = []
-    for line in edge_captured_lines(major):
+    for line in family_captured_lines(family, major):
         name, _, value = line.partition(":")
         name, value = name.strip(), value.strip()
         if name.lower() == "host":
@@ -129,6 +138,13 @@ class Server(BaseHTTPRequestHandler):
     def do_GET(self):
         with self.lock:
             self.seen.append(list(self.headers.items()))
+        if self.path in ('/redirect-to-ip', '/redirect-to-site'):
+            host = '127.0.0.1' if self.path.endswith('-ip') else 'a.language.test'
+            self.send_response(302)
+            self.send_header('Location', 'http://%s:%d/x' % (host, self.server.server_port))
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
         body = b"ok"
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
@@ -315,6 +331,167 @@ class SyncWireTests(Base):
         self.assertEqual(self.headers_of(impersonate="edge_159"),
                          expected_edge_pairs(159, self.port))
 
+    def test_per_request_family_uses_its_own_language_default(self):
+        for profile in ('brave_121', 'edge_159'):
+            with self.subTest(profile=profile):
+                Server.seen = []
+                with chrome_client.Session(trust_env=False) as session:
+                    session.get(self.url, impersonate=profile)
+                language = dict((n.lower(), v) for n, v in Server.seen[-1])['accept-language']
+                expected = expected_family_pairs(profile.split('_')[0],
+                                                 int(profile.split('_')[1]), self.port)
+                expected = dict((n.lower(), v) for n, v in expected)['accept-language']
+                if profile.startswith('brave_'):
+                    expected = expected.split(';q=')[0]
+                self.assertEqual(language, expected)
+
+    def test_explicit_session_language_survives_per_request_profile_switch(self):
+        for assigned in (False, True):
+            with self.subTest(assigned=assigned):
+                Server.seen = []
+                with chrome_client.Session(trust_env=False,
+                                          accept_language=None if assigned else 'en-US') as session:
+                    if assigned:
+                        # Even assigning the initial default explicitly makes
+                        # it a caller override, rather than a profile default.
+                        initial = session.accept_language
+                        caller = {'Accept-Language': 'en-US'}
+                        session.get(self.url, impersonate='', headers=caller)
+                        self.assertEqual(dict((n.lower(), v) for n, v in Server.seen[-1])[
+                            'accept-language'], 'en-US')
+                        session.accept_language = initial
+                        session.get(self.url, impersonate='', headers=caller)
+                        self.assertEqual(dict((n.lower(), v) for n, v in Server.seen[-1])[
+                            'accept-language'], initial)
+                    expected = session.accept_language
+                    session.get(self.url, impersonate='brave_121')
+                language = dict((n.lower(), v) for n, v in Server.seen[-1])['accept-language']
+                self.assertEqual(language, expected)
+
+    def test_parallel_sync_profile_switches_keep_languages_isolated(self):
+        from concurrent.futures import ThreadPoolExecutor
+        Server.seen = []
+        profiles = ('brave_121', 'edge_159', 'chrome_159') * 8
+        with chrome_client.Session(trust_env=False) as session:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(lambda profile: session.get(
+                    self.url, impersonate=profile, headers={'X-Profile': profile}), profiles))
+        self.assertEqual(len(Server.seen), len(profiles))
+        for block in Server.seen:
+            fields = dict((n.lower(), v) for n, v in block)
+            profile = fields['x-profile']
+            expected = ('zh-CN,zh' if profile == 'brave_121' else
+                        dict((n.lower(), v) for n, v in expected_edge_pairs(159, self.port))[
+                            'accept-language'] if profile == 'edge_159' else
+                        hints.default_accept_language(profile))
+            self.assertEqual(fields['accept-language'], expected)
+
+    def test_brave_redirect_uses_the_destination_site_language(self):
+        for host, route in [('a.language.test', 'redirect-to-ip'),
+                            ('127.0.0.1', 'redirect-to-site')]:
+            with self.subTest(route=route):
+                Server.seen = []
+                with chrome_client.Session(impersonate='brave_121', trust_env=False,
+                                          host_mapping='MAP *.test 127.0.0.1') as session:
+                    session.get('http://%s:%d/%s' % (host, self.port, route))
+                self.assertEqual(len(Server.seen), 2)
+                languages = [dict((n.lower(), v) for n, v in block)['accept-language']
+                             for block in Server.seen]
+                ip, site = languages[::-1] if route.endswith('-ip') else languages
+                self.assertEqual(ip, 'zh-CN,zh')
+                self.assertIn(site, ['zh-CN,zh;q=0.%d' % n for n in range(5, 10)])
+
+    def test_brave_sends_its_own_capture_block(self):
+        for major in range(97, 160):
+            with self.subTest(major=major):
+                expected = expected_family_pairs('brave', major, self.port)
+                if major == 102 or major >= 106:
+                    # Source skips farbling when the destination has no eTLD+1
+                    # (this server is an IP literal). Keep the reduced language.
+                    expected = [(n, v.split(';q=')[0] if n.lower() == 'accept-language'
+                                 else v) for n, v in expected]
+                self.assertEqual(self.headers_of(impersonate='brave_%d' % major),
+                                 expected)
+
+    def test_brave_headers_can_be_overridden_and_suppressed(self):
+        Server.seen = []
+        with chrome_client.Session(impersonate='brave_97') as session:
+            session.get(self.url, headers={'Sec-GPC': None, 'Accept-Language': 'en-US'})
+        pairs = dict((name.lower(), value) for name, value in Server.seen[0])
+        self.assertNotIn('sec-gpc', pairs)
+        self.assertEqual(pairs['accept-language'], 'en-US')
+
+    def test_brave_and_chrome_of_the_same_major_keep_separate_headers(self):
+        for profile in ('brave_97', 'chrome_97', 'brave_97'):
+            pairs = dict((name.lower(), value) for name, value in
+                         self.headers_of(impersonate=profile))
+            self.assertEqual(pairs.get('sec-gpc'), '1' if profile.startswith('brave') else None)
+
+    def test_brave_language_is_stable_for_a_site_after_memo_eviction(self):
+        with chrome_client.Session(impersonate='brave_159', trust_env=False,
+                                   host_mapping='MAP *.test 127.0.0.1') as session:
+            values = []
+            for host in ('a.language.test', 'other.test', 'b.language.test', 'a.language.test'):
+                Server.seen = []
+                session.get('http://%s:%d/x' % (host, self.port))
+                value = dict((n.lower(), v) for n, v in Server.seen[0])['accept-language']
+                self.assertIn(value, ['zh-CN,zh;q=0.%d' % n for n in range(5, 10)])
+                values.append(value)
+            self.assertEqual(values[0], values[2])
+            self.assertEqual(values[0], values[3])
+
+    def test_brave_102_language_uses_the_six_source_suffixes(self):
+        with chrome_client.Session(impersonate='brave_102', trust_env=False,
+                                   host_mapping='MAP *.test 127.0.0.1') as session:
+            for index in range(12):
+                Server.seen = []
+                session.get('http://s%d.test:%d/x' % (index, self.port))
+                value = dict((n.lower(), v) for n, v in Server.seen[0])['accept-language']
+                self.assertIn(value, ['zh-CN'] + ['zh-CN;q=0.%d' % n for n in range(5, 10)])
+
+    def test_brave_language_override_and_suppression_on_randomized_profiles(self):
+        with chrome_client.Session(impersonate='brave_159', trust_env=False,
+                                   host_mapping='MAP *.test 127.0.0.1') as session:
+            Server.seen = []
+            session.get('http://a.language.test:%d/x' % self.port,
+                        headers={'Accept-Language': 'en-US'})
+            pairs = dict((n.lower(), v) for n, v in Server.seen[0])
+            self.assertEqual(pairs.get('accept-language'), 'en-US')
+            # mn_header_disposition does not advertise AL removal: Chromium
+            # may fill a missing field from its engine user-agent settings.
+            with self.assertRaises(chrome_client.UnsupportedFeature):
+                session.get('http://a.language.test:%d/x' % self.port,
+                            headers={'Accept-Language': None})
+
+    def test_brave_randomized_headers_can_be_disabled(self):
+        names = [name.lower() for name, value in self.headers_of(
+            impersonate='brave_159', default_headers=False)]
+        self.assertNotIn('accept-language', names)
+        self.assertNotIn('sec-gpc', names)
+
+    def test_family_session_language_option_reaches_the_wire(self):
+        for profile in ('brave_97', 'brave_159', 'edge_159'):
+            with self.subTest(profile=profile):
+                pairs = dict((n.lower(), v) for n, v in self.headers_of(
+                    impersonate=profile, accept_language='en-US'))
+                self.assertEqual(pairs['accept-language'], 'en-US')
+
+    def test_fresh_brave_engines_do_not_use_a_fixed_language_seed(self):
+        values = set()
+        with chrome_client.Session(impersonate='brave_159', trust_env=False,
+                                   host_mapping='MAP *.test 127.0.0.1',
+                                   discard_cookies=True) as session:
+            for _ in range(32):
+                # discard_cookies creates a fresh Core Engine for each request.
+                Server.seen = []
+                session.get('http://a.language.test:%d/x' % self.port)
+                value = dict((n.lower(), v) for n, v in Server.seen[0])['accept-language']
+                self.assertIn(value, ['zh-CN,zh;q=0.%d' % n for n in range(5, 10)])
+                values.add(value)
+        # Five finite-domain values may repeat. Requiring all 32 to differ would
+        # be wrong; a fixed Engine seed would instead make them all identical.
+        self.assertGreater(len(values), 1)
+
     def test_edge_profile_headers_can_be_disabled_and_deleted(self):
         names = [name.lower() for name, _value in self.headers_of(
             impersonate="edge_159", default_headers=False)]
@@ -436,6 +613,55 @@ class AsyncWireTests(Base):
     def test_the_async_path_sends_edge_capture_headers(self):
         self.assertEqual(self.headers_async(impersonate="edge_159"),
                          expected_edge_pairs(159, self.port))
+
+    def test_the_async_path_sends_brave_capture_headers(self):
+        for major in (97, 121):
+            with self.subTest(major=major):
+                expected = expected_family_pairs('brave', major, self.port)
+                if major == 121:
+                    expected = [(n, v.split(';q=')[0] if n.lower() == 'accept-language'
+                                 else v) for n, v in expected]
+                self.assertEqual(self.headers_async(impersonate='brave_%d' % major),
+                                 expected)
+
+    def test_parallel_async_profile_switches_keep_languages_isolated(self):
+        Server.seen = []
+        profiles = ('brave_121', 'edge_159', 'chrome_159') * 8
+
+        async def run():
+            async with chrome_client.AsyncSession(trust_env=False) as session:
+                await asyncio.gather(*[session.get(
+                    self.url, impersonate=profile, headers={'X-Profile': profile})
+                    for profile in profiles])
+
+        asyncio.run(run())
+        self.assertEqual(len(Server.seen), len(profiles))
+        for block in Server.seen:
+            fields = dict((n.lower(), v) for n, v in block)
+            profile = fields['x-profile']
+            expected = ('zh-CN,zh' if profile == 'brave_121' else
+                        dict((n.lower(), v) for n, v in expected_edge_pairs(159, self.port))[
+                            'accept-language'] if profile == 'edge_159' else
+                        hints.default_accept_language(profile))
+            self.assertEqual(fields['accept-language'], expected)
+
+    def test_concurrent_async_brave_requests_share_the_same_site_weight(self):
+        Server.seen = []
+
+        async def run():
+            async with chrome_client.AsyncSession(
+                    impersonate='brave_159', trust_env=False,
+                    host_mapping='MAP *.test 127.0.0.1') as session:
+                await asyncio.gather(*[
+                    session.get('http://%s.language.test:%d/x' % (host, self.port))
+                    for host in ('a', 'b') * 4])
+
+        asyncio.run(run())
+        self.assertEqual(len(Server.seen), 8)
+        values = {dict((n.lower(), v) for n, v in pairs)['accept-language']
+                  for pairs in Server.seen}
+        self.assertEqual(len(values), 1)
+        self.assertIn(values.pop(), ['zh-CN,zh;q=0.%d' % n for n in range(5, 10)])
 
 
 if __name__ == "__main__":

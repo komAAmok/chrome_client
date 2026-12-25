@@ -29,6 +29,7 @@ shared_library("minicronet") {
     "request.h",
     "websocket.cc",
     "websocket.h",
+    "websocket_send_queue.h",
   ]
   defines = [ "MINICRONET_IMPLEMENTATION" ]
   if (minicronet_profile_verification) {
@@ -38,6 +39,7 @@ shared_library("minicronet") {
   deps = [
     "//base",
     "//net",
+    "//third_party/boringssl",
   ]
   if (is_win) {
     inputs = [ "minicronet.def" ]

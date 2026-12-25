@@ -475,6 +475,12 @@ Chrome 不能作为别名或缺失平台的回退。
 来源，也不宣称 Core 对真实浏览器的 L3 对照；支持声明必须写成 capture-derived，并列出
 未观察字段。未采集的 Windows/Linux/macOS 单元保持不可用，不能复制另一平台的数据。
 
+Schema 2 显式区分 Chromium major 与采集标签中的产品版本；没有产品 UA token 时记录 null
+和未观察状态，不能伪造 token。Brave Accept-Language 的有限域 q 变化按
+`docs/BRAVE_ACCEPT_LANGUAGE.md` 中的历史源码范围单独校验；语言字段、头顺序和其它稳定字段仍须一致。
+有限域 q 与 GREASE 一样允许重复，不能把高熵 TLS random/session ID/DCID 的不重复规则套到它们身上。
+不得只冻结第一条 q 值；运行行为与作用域必须留在 Core，并如实注明没有复现的浏览器上下文。
+
 family registry 由 Core 生成并通过 ABI 提供给绑定；绑定只能做名称、类型和错误转换，不能
 维护第二份家族表或协议判断。profile 与 platform 在 Engine 创建时解析一次，request 热路径
 不得读取 JSON、计算哈希或线性扫描家族表。Core 无法表达的字段/组合必须返回

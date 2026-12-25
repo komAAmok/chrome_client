@@ -1,6 +1,30 @@
 # Chromium 系浏览器多家族、多平台 profile 规划
 
-记录日期：2026-12-22。状态：**Edge Windows 95–159 已实现 capture-only 支持；其它平台/家族仍未登记**。
+记录日期：2026-12-25。状态：**Edge Windows 95–159、Brave Windows 97–159已登记 capture-only 单元；其它平台仍未登记**。
+
+## Brave 输入与语言权重
+
+Brave 输入按 Chromium major 97–159 编号，产品版本单独保存，不要求两者相等。
+三协议各 378 条，共 1,134 条，已登记 63 个 Windows 单元。121 的 H1/H2 保留原始输入，
+H3 使用补充文件的六条完整样本，均包含 SETTINGS 与 reproduction；其它版本的 H3 不变。
+
+| 输入 | SHA-256 |
+| --- | --- |
+| h1 | 9358bf2a4af69c303d58f2aa674f28e452d9fa2162892e64a9f383ffc0798d6d |
+| h2 | fe9cccedd33a0ad637ea3335cdeee4ccc1b800ea139432d0be9a2433bacf2d35 |
+| h3（除 121） | 55d35f862650ea5f708ed2ad1b4f40b0e40c40ea091e9459c22c998d41c6041b |
+| h3（121 补充文件） | 551dc494f489db1408a764c0cd4e123009369287b059c442915c02064396fee2 |
+
+Schema 1 保留 Edge 的产品 major / UA token 契约；schema 2 显式声明 `major_source=chromium`，
+允许产品版本只来自采集标签、UA 没有产品 token，并在报告列为未观察。
+Brave 102 和 106–159 的语言 q 变化有[对应历史源码](BRAVE_ACCEPT_LANGUAGE.md)；
+63 个通过单元中的 55 个带有显式随机化策略。reader 只允许该策略的有限后缀变化，
+继续逐条检查稳定语言、头顺序和全部其它稳定字段。有限域 q 可以重复，TLS random 等高熵字段仍不得重复。
+
+Core 为这些单元生成一个随机 Engine 种子，以 HMAC-SHA256 对目标 URL 的 eTLD+1 派生后缀索引。
+单槽 memo 缓存最近主机/站点和值；同主机热路径不重新散列或抽随机数，也不引入锁或无界站点表。
+这与浏览器的原始种子/PRNG 不是逐位复现，作用域限于捕获导航的目标站点；子资源顶层站点、
+Shields 设置和站点例外未建模，不得声称已复现。显式语言头与会话语言设置优先；默认头关闭与其它可删除字段的抑制继续生效。Accept-Language 删除仍按 ABI 的不可移除契约明确抛错。
 
 ## 目标与承诺
 
@@ -65,7 +89,7 @@ Chrome 的既有输入目录和生成脚本保持原状。新数据可统一放�
     profiles/family_captures/<family>/<major>/<platform>/h2/captures.json
     profiles/family_captures/<family>/<major>/<platform>/h3/captures.json
 
-目录按数据而非代码分支扩展；加入新浏览器 family 不应再改写一遍 Edge 专用导入器。meta 只放 profile 选择和来源归属需要的描述（family、major、platform、完整产品版本、产品 UA token、capture input hash、采集环境可选描述），不要把采集机器绝对路径写进提交。缺字段状态放生成报告或每协议 capture schema，不以 fake default 填补。产品 UA token 必须由该 family 的输入元数据显式给出，不从 Edge 的规则推断未来家族。
+目录按数据而非代码分支扩展；加入新浏览器 family 不应再改写一遍 Edge 专用导入器。meta 只放 profile 选择和来源归属需要的描述（family、major、platform、完整产品版本、产品 UA token、capture input hash、采集环境可选描述），不要把采集机器绝对路径写进提交。缺字段状态放生成报告或每协议 capture schema，不以 fake default 填补。产品 UA token 必须由该 family 的输入元数据显式给出；schema 2 可以显式给出 null，表示 UA 未观察到产品 token，不能伪造 Brave/ 标记。
 
 建议生成链是：
 
@@ -104,8 +128,8 @@ Chrome 与新 family 的 gate 分开报告，不合并成一个模糊的“profi
 | --- | --- | --- |
 | P0：定数据契约 | **完成**：定义 family/major/platform key、schema 1 与 unobserved 语义，并写入 AGENTS | Chrome §9 原样保留；缺失平台不继承其它数据 |
 | P1：reader/gate | **完成**：Edge Windows 95–159 全部通过独立 gate；mutation gate 覆盖 13 类损坏，包括 H1/H2 头块漂移 | 65 cells 按抓包事实分类，无外部 L1/L3 声明；Chrome 输入/输出路径独立 |
-| P2：平台拓展 | **待采集**：Edge Linux/macOS 以及其它家族分别采三协议各六条 | 每个有证据 cell 独立通过；无数据平台明确不可用 |
-| P3：Core/ABI/绑定 | **Edge Windows 已完成**：ABI v20 Core catalog，按 family id 与平台选行，Python 只读取元数据 | 未登记平台由 Core 拒绝；请求头/协议数据由 Core 所有 |
+| P2：平台拓展 | **Brave Windows 已登记 63 个单元**；Edge/Brave Linux/macOS 待各自采集三协议各六条 | 每个有证据 cell 独立通过；无数据平台明确不可用 |
+| P3：Core/ABI/绑定 | **Edge/Brave Windows 已接入**：ABI v20 Core catalog，按 family id 与平台选行，Python 只读取元数据 | 未登记平台由 Core 拒绝；请求头/协议数据由 Core 所有 |
 | P4：构建与支持声明 | **九个平台已完成**：Linux、macOS、Windows 的全部九个 target 均从当前 Core 源码重建并安装 | ABI、payload、source fingerprint、build args 与尺寸门禁全过；文档只声明已登记矩阵 |
 
 基础 capture gate 不要求 Core→真实浏览器 L3。Core 的普通请求、ABI 错误、构建和回归仍需验证，是项目通用正确性要求，而非新 family 的额外抓包证据级别。
@@ -116,4 +140,4 @@ Chrome 与新 family 的 gate 分开报告，不合并成一个模糊的“profi
 
 性能验收若执行，分冷建/缓存命中、sync/async、H1/H2/H3、并发度及独立 URL，记录 CPU/request、吞吐、p95/p99、RSS 和 builds/hits。设计目标是增加浏览器/平台矩阵不增加每请求解析开销；没有实测不声称零开销或吞吐提升。
 
-当前实现登记 Edge Windows 95–159：65 个 family/platform cell、每个 cell 的 H1/H2/H3 各六条，共 1,170 条输入；独立 capture-only gate 已通过。它只声明 capture-derived 行为，不声明官方源码、官方二进制或真实 Edge 的 L3 对照。Linux/macOS Edge 和其它 Chromium family 仍无数据，因此 Core 会拒绝这些未登记组合。本规划没有降低 Chrome profile 或任何 Chrome 门禁。
+当前实现登记 Edge Windows 95–159：65 个 family/platform cell、每个 cell 的 H1/H2/H3 各六条，共 1,170 条输入；独立 capture-only gate 已通过。它只声明 capture-derived 行为，不声明官方源码、官方二进制或真实 Edge 的 L3 对照。另登记 Brave Windows 97–159 的 63 个单元。Edge/Brave Linux/macOS 和其它尚无数据的 family 组合由 Core 拒绝。本规划没有降低 Chrome profile 或任何 Chrome 门禁。

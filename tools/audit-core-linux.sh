@@ -20,15 +20,10 @@ CHROMIUM_SRC=$(resolve_chromium_src)
 # and Digest need to decode a realm -- without it every realm-carrying challenge
 # silently skipped authentication.
 #
-# Re-baselined for the 153 -> 156.0.8078.31 upgrade, after the size pass, after
-# the chrome_86..chrome_98 profiles joined the table, and again for ABI v9. The
-# rule has not changed: the largest artifact plus 2%, rounded up to 10,000.
-#
-# ABI v20 adds the Core family catalog. The four current artifacts are 8,363,904
-# (x86) / 8,814,128 (x86_64) / 8,456,928 (arm64) / 6,341,280 (armv7), so
-# 8,814,128 x 1.02 = 8,990,410.56 rounds up to the 9,000,000 below. This stays
-# derived from the largest committed artifact and the same 2% rule.
-MAX_BYTES=${MAX_BYTES:-9000000}
+# Re-baselined for the ABI v20 family catalog, language policy and WebSocket reservations.
+# Current artifact sizes: 6,397,456, 8,421,040, 8,557,512, 8,912,088 bytes.
+# Largest plus 2%, rounded up to 10,000, gives 9,100,000 bytes.
+MAX_BYTES=${MAX_BYTES:-9100000}
 LIB=$OUT_DIR/libminicronet.so
 READELF=$CHROMIUM_SRC/third_party/llvm-build/Release+Asserts/bin/llvm-readelf
 NM=$CHROMIUM_SRC/third_party/llvm-build/Release+Asserts/bin/llvm-nm

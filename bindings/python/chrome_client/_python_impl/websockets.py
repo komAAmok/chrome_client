@@ -921,16 +921,18 @@ class AsyncWebSocket(object):
         # failed close leaves _closed reporting the state the socket is really
         # in and the caller can retry, instead of the socket silently claiming
         # to be closed while the Core never closed it.
-        try:
-            self._socket.detach_callback()
-        except RuntimeError:
-            pass
         reason = message.decode("utf-8", "replace") if isinstance(message, bytes) \
             else (message or "")
         try:
             result = _native(self._socket.close, code, reason)
         finally:
             await self._release_owned_session()
+        # A rejected close leaves a usable socket. Detaching before Core
+        # validates it would strand every later receive without notifications.
+        try:
+            self._socket.detach_callback()
+        except RuntimeError:
+            pass
         self._closed = True
         self._wake.set()
         if self._close_code is None:

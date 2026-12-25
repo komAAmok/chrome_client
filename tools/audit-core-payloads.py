@@ -21,8 +21,11 @@ So: take the arrays out of the generated header (the definition), then require
 every artifact to embed each of them byte for byte. A platform whose build
 disagrees with the header, or with the other platforms, fails here.
 
+The complete Core-owned family catalog is checked too, so a new family cannot
+exist only in the host artifact while the cross-built libraries stay stale.
+
 This is a static check and deliberately so. Only linux-x86_64 can be executed
-on the build host; the other seven cannot be loaded at all without qemu or a
+on the build host; the other eight cannot be loaded at all without qemu or a
 target machine. Asserting what is *in* the artifacts is the strongest claim
 that can be made about them without running them, and it is exactly the claim
 a stale or divergent build would break.
@@ -38,6 +41,7 @@ import json
 import pathlib
 import re
 import sys
+from family_profiles import HEADER as FAMILY_HEADER, generate, load_cells, require
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 HEADER = ROOT / 'core/source/minicronet/profile_table_generated.h'
@@ -98,6 +102,14 @@ def main(argv):
         return 1
 
     wanted = {}
+    # The catalog is returned verbatim by mn_family_profiles. Unlike strings
+    # elsewhere in the image, its complete ordered bytes attest that every
+    # target embeds the newly admitted family/platform cells.
+    family_text = FAMILY_HEADER.read_text(encoding='utf-8')
+    require(family_text == generate(load_cells()), 'family generated header is stale')
+    catalog = re.search(r'kFamilyProfileCatalog\[\] = (".*");', family_text)
+    require(catalog is not None, 'missing Core family catalog')
+    family_payload = json.loads(catalog.group(1)).encode('utf-8')
     for prefix, description in PAYLOAD_PREFIXES:
         matched = {n: d for n, d in arrays.items() if n.startswith(prefix) and d}
         if not matched:
@@ -127,6 +139,9 @@ def main(argv):
             failures.append(f'{target}: missing {path.name}')
             continue
         data = path.read_bytes()
+        checked += 1
+        if family_payload not in data:
+            failures.append(f'{target}: does not embed the complete family catalog')
         for description, matched in wanted.items():
             for name, payload in sorted(matched.items()):
                 checked += 1
@@ -147,7 +162,7 @@ def main(argv):
             print(f'  ... and {len(failures) - 20} more', file=sys.stderr)
         return 1
 
-    total = sum(len(p) for m in wanted.values() for p in m.values())
+    total = len(family_payload) + sum(len(p) for m in wanted.values() for p in m.values())
     print(f'core payload audit passed: {checked} artifact/payload pairs across '
           f'{len(TARGETS)} targets; every artifact embeds the header'
           f"'s {total} payload bytes byte for byte")

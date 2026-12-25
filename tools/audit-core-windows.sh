@@ -15,18 +15,10 @@ CHROMIUM_SRC=$(resolve_chromium_src)
 # honouring it costs more here than -Oz does anywhere else -- x86 is -1,119,232
 # (-12.36%), x86_64 -1,203,200 (-10.56%), arm64 -630,272 (-6.71%).
 #
-# Re-baselined for the 153 -> 156.0.8078.31 upgrade, again after the size pass,
-# again after BoringSSL stopped being the one target still built at /O2 while
-# the rest of the DLL was at -Oz, and again for ABI v9 (the cookie store
-# bridge, the protocol/ECH getters and the client certificate setters), and
-# again after the three HTTP/2 framing booleans joined RuntimeProfileData for
-# all 72 profiles, after the captured request header set was compiled in, for
-# ABI v19's request context plan, and now for the ABI v20 family catalog. The
-# three current artifacts are 9,732,608 (x86_64) / 8,423,936 (arm64) /
-# 7,746,560 (x86), so 9,732,608 x 1.02 = 9,927,260.16 rounds up to the
-# 9,930,000 below. The rule is unchanged: the largest artifact plus 2%, rounded
-# up to 10,000.
-MAX_BYTES=${MAX_BYTES:-9930000}
+# Re-baselined for the ABI v20 family catalog, language policy and WebSocket reservations.
+# Current artifact sizes: 7,791,616, 8,481,280, 9,790,976 bytes.
+# Largest plus 2%, rounded up to 10,000, gives 9,990,000 bytes.
+MAX_BYTES=${MAX_BYTES:-9990000}
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # require_rg also installs the rg() wrapper, which turns a ripgrep *error*
 # (status 2: unreadable path, bad pattern) into a failure instead of the "no

@@ -27,6 +27,7 @@
 #include "base/message_loop/message_pump_type.h"
 #include "base/run_loop.h"
 #include "base/no_destructor.h"
+#include "base/rand_util.h"
 #include "base/synchronization/lock.h"
 #include "base/synchronization/waitable_event.h"
 #include "base/thread_annotations.h"
@@ -37,6 +38,9 @@
 #include "net/base/ip_address.h"
 #include "net/base/ip_endpoint.h"
 #include "net/base/network_change_notifier.h"
+#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
+#include "third_party/boringssl/src/include/openssl/hmac.h"
+#include "third_party/boringssl/src/include/openssl/sha.h"
 #include "net/cert/caching_cert_verifier.h"
 #include "net/cert/coalescing_cert_verifier.h"
 #include "net/cert/cert_verifier.h"
@@ -547,7 +551,56 @@ Engine::Engine(std::string user_agent, std::string accept_language,
       tls_verify_mode_(tls_verify_mode), custom_ca_pem_(std::move(custom_ca_pem)),
       profile_(std::move(profile)), options_(std::move(options)),
       task_runner_(std::move(task_runner)),
-      fork_generation_(CurrentForkGeneration()) {}
+      fork_generation_(CurrentForkGeneration()) {
+  if (profile_.language_base()) {
+    base::RandBytes(language_seed_);
+  }
+}
+
+std::string_view Engine::ProfileAcceptLanguage(const GURL& url) const {
+  const char* language = profile_.language_base();
+  if (!language) {
+    return {};
+  }
+  DCHECK(task_runner_->RunsTasksInCurrentSequence());
+  if (!accept_language_.empty()) {
+    return accept_language_;
+  }
+  if (url.host() == language_host_) {
+    return language_value_;
+  }
+  const std::string site = net::registry_controlled_domains::GetDomainAndRegistry(
+      url, net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
+  if (site.empty()) {
+    language_site_.clear();
+    language_host_ = url.host();
+    language_value_ = language;
+    return language_value_;
+  }
+  if (site != language_site_) {
+    // The captured navigation context uses the request site. Keep the weight
+    // stable for this Engine/site, as Brave's session/eTLD+1 farbling does.
+    // A one-entry memo avoids an unbounded site map, while HMAC lets a site
+    // recover exactly its old value after another site evicts the memo.
+    // See docs/BRAVE_ACCEPT_LANGUAGE.md for the two historical suffix ranges.
+    std::array<uint8_t, SHA256_DIGEST_LENGTH> digest;
+    unsigned int length = 0;
+    CHECK(HMAC(EVP_sha256(), language_seed_.data(), language_seed_.size(),
+               reinterpret_cast<const uint8_t*>(site.data()), site.size(),
+               digest.data(), &length));
+    CHECK_EQ(length, digest.size());
+    uint64_t token = 0;
+    for (size_t i = 0; i < sizeof(token); ++i) {
+      token = (token << 8) | digest[i];
+    }
+    const auto suffixes = profile_.language_suffixes();
+    CHECK(!suffixes.empty());
+    language_value_ = std::string(language) + suffixes[token % suffixes.size()];
+    language_site_ = site;
+  }
+  language_host_ = url.host();
+  return language_value_;
+}
 
 namespace {
 

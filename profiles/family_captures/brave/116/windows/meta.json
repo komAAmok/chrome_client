@@ -1,0 +1,20 @@
+{
+  "schema": 2,
+  "family": "brave",
+  "major": 116,
+  "platform": "windows",
+  "product_ua_token": null,
+  "product_version": "1.57.64",
+  "input_sha256": {
+    "h1": "9358bf2a4af69c303d58f2aa674f28e452d9fa2162892e64a9f383ffc0798d6d",
+    "h2": "fe9cccedd33a0ad637ea3335cdeee4ccc1b800ea139432d0be9a2433bacf2d35",
+    "h3": "55d35f862650ea5f708ed2ad1b4f40b0e40c40ea091e9459c22c998d41c6041b"
+  },
+  "captures_sha256": {
+    "h1": "4aaed2dd670aa8108c403925a45c6072f6eaff4b3a8c26ce452b676c2adaa406",
+    "h2": "02f1d0a923277ec5b9ee8c79b23453b18f64c048c31c8eb6bda2967a3670b163",
+    "h3": "41c41d3b3bdd8423dda73088d54ca30376f2e37739757b8a6210f53e97cf6aa2"
+  },
+  "major_source": "chromium",
+  "accept_language_randomization": "brave-base-v2"
+}

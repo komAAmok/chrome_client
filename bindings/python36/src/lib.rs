@@ -406,9 +406,9 @@ impl PyWebSocket {
         Ok(event.map(|event| websocket_event(py, event)))
     }
     fn close(&self, code: u16, reason: &str) -> PyResult<()> {
-        let result = self.inner.close(code, reason).map_err(error);
+        self.inner.close(code, reason).map_err(error)?;
         self.inner.clear_event_callback();
-        result
+        Ok(())
     }
     fn cancel(&self) -> PyResult<()> {
         let result = self.inner.cancel().map_err(error);

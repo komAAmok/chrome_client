@@ -13,15 +13,10 @@ CHROMIUM_SRC=$(resolve_chromium_src)
 # two plus 2% so a regression on either architecture fails here rather than in a
 # release.
 #
-# Re-baselined for the 153 -> 156.0.8078.31 upgrade, again after the size pass,
-# again after BoringSSL stopped being the one target still built at -O2 while
-# the rest of the dylib was at -Oz, and again for ABI v9 including the captured
-# request header set for all 72 profiles, and for ABI v19's request context
-# plan. Re-derived for ABI v20's family catalog: 8,230,416 (x86_64) and
-# 7,576,144 (arm64), so 8,230,416 x 1.02 = 8,395,024.32 rounds up to the
-# 8,400,000 below. The rule is unchanged: the larger architecture plus 2%,
-# rounded up to 10,000.
-MAX_BYTES=${MAX_BYTES:-8400000}
+# Re-baselined for the ABI v20 family catalog, language policy and WebSocket reservations.
+# Current artifact sizes: 7,625,680, 8,279,576 bytes.
+# Largest plus 2%, rounded up to 10,000, gives 8,450,000 bytes.
+MAX_BYTES=${MAX_BYTES:-8450000}
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # require_rg also installs the rg() wrapper, which turns a ripgrep *error*
 # (status 2: unreadable path, bad pattern) into a failure instead of the "no

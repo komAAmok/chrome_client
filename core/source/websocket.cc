@@ -127,12 +127,9 @@ class WebSocket::EventHandler final : public net::WebSocketEventInterface {
   }
 
   void OnSendDataFrameDone() override {
-    // Fires once per completed write, NOT when the queue reaches empty: see
-    // OnWriteDone (net/websockets/websocket_channel.cc:583-598), which calls
-    // this only in the branch where data_to_send_next_ was already null. The
-    // frame size is not reported, so the queued depth cannot be maintained
-    // from here alone; the Core accounts for accepted bytes and compares.
-    owner_->OnSendQueueBytesWritten(0);
+    // Chromium reports a fully drained write queue, without a byte count.
+    // See net/websockets/websocket_channel.cc:583-598.
+    owner_->OnSendQueueDrained();
   }
   void OnClosingHandshake() override { owner_->OnClosing(); }
 
@@ -227,30 +224,11 @@ mn_result_t WebSocket::Send(mn_websocket_message_type_t type,
        type != MN_WEBSOCKET_MESSAGE_BINARY)) {
     return MN_ERROR_INVALID_STATE;
   }
-  // ABI 18. Checked here, on the calling thread, so the caller learns before
-  // the frame is copied into a task: a 256 KiB frame rejected after copying
-  // would already have cost the memory this bound exists to cap.
-  if (max_send_queue_bytes_ != 0) {
-    const uint64_t accepted = bytes_sent_to_core_.load(std::memory_order_acquire);
-    const uint64_t written = bytes_written_.load(std::memory_order_acquire);
-    // Depth is what the Core accepted minus what Chromium reported written.
-    // Derived rather than decremented, so a late or coalesced write report
-    // cannot make the two disagree.
-    const uint64_t queued = accepted > written ? accepted - written : 0;
-    if (queued + data.size() > max_send_queue_bytes_) {
-      return MN_ERROR_BACKPRESSURE;
-    }
-    // The bytes are counted here, before the post, because this is the only
-    // point that knows the frame was admitted. SendOnNetworkThread cannot do
-    // it: that runs later and early-returns when the socket has closed in the
-    // meantime, and a count added there would silently vanish. Counting here
-    // has the opposite failure -- a frame admitted while the socket was
-    // closing is counted but never written -- which is harmless because the
-    // same four flags gate Send() itself, so a socket that dropped a frame
-    // reports INVALID_STATE before it can report BACKPRESSURE.
-    bytes_sent_to_core_.fetch_add(data.size(), std::memory_order_acq_rel);
-  } else {
-    // Unbounded: no accounting, so the v17 path pays nothing.
+  // Reserve before posting so simultaneous callers cannot oversubscribe
+  // the byte limit. Unbounded sockets do not touch the counters.
+  if (max_send_queue_bytes_ != 0 &&
+      !send_queue_.TryReserve(data.size(), max_send_queue_bytes_)) {
+    return MN_ERROR_BACKPRESSURE;
   }
   engine_->task_runner()->PostTask(
       FROM_HERE, base::BindOnce(&WebSocket::SendOnNetworkThread,
@@ -339,15 +317,14 @@ void WebSocket::TimeoutOnNetworkThread() {
 void WebSocket::SendOnNetworkThread(mn_websocket_message_type_t type,
                                     std::vector<uint8_t> data) {
   if (!opened_.load() || closing_.load() || terminal_.load() || !channel_) {
-    // The frame was admitted and counted by Send() but will never be written.
-    // The count is deliberately NOT returned here: every one of these four
-    // conditions is also the first gate in Send() (see above), so once this
-    // branch is taken the caller's next Send() reports INVALID_STATE and never
-    // reaches the depth comparison. An over-counted dead socket is therefore
-    // unobservable, and the counter is not read again after terminal_.
+    // Reservations need not be returned on a dead socket: every later Send
+    // is rejected by the same state flags before checking the byte budget.
     return;
   }
   size_t size = data.size();
+  if (max_send_queue_bytes_ != 0) {
+    send_queue_.Submitted(size);
+  }
   auto buffer = base::MakeRefCounted<net::VectorIOBuffer>(std::move(data));
   [[maybe_unused]] auto state = channel_->SendFrame(
       true,
@@ -371,8 +348,6 @@ void WebSocket::CancelOnNetworkThread() {
   opened_.store(false);
   closing_.store(true);
   pending_data_.store(0, std::memory_order_release);
-  bytes_sent_to_core_.store(0, std::memory_order_release);
-  bytes_written_.store(0, std::memory_order_release);
   channel_.reset();
   auto callback = callbacks_.on_failure;
   void* user_data = callbacks_.user_data;
@@ -486,21 +461,10 @@ void WebSocket::ResumeReading() {
   }
 }
 
-void WebSocket::OnSendQueueBytesWritten(uint64_t bytes) {
-  // Chromium reports "a write completed with nothing left queued behind it",
-  // not a byte count: OnWriteDone passes no size
-  // (net/websockets/websocket_channel.cc:591-597). At that instant everything
-  // the Core has accepted so far has been handed to the OS, so the accepted
-  // total becomes the written total.
-  //
-  // A snapshot, not a reset. Frames accepted after this load stay counted
-  // because the depth is recomputed as (accepted - written) on the next Send;
-  // resetting both to zero would forget them and make the queue look emptier
-  // than it is -- which is exactly how an earlier version of this code let 4.6
-  // MiB through a 1 MiB bound.
-  const uint64_t accepted = bytes_sent_to_core_.load(std::memory_order_acquire);
-  bytes_written_.store(accepted, std::memory_order_release);
-  (void)bytes;
+void WebSocket::OnSendQueueDrained() {
+  if (max_send_queue_bytes_ != 0) {
+    send_queue_.OnDrained();
+  }
 }
 
 void WebSocket::OnClosing() {
@@ -532,8 +496,6 @@ void WebSocket::OnClosed(bool was_clean,
   opened_.store(false);
   closing_.store(true);
   pending_data_.store(0, std::memory_order_release);
-  bytes_sent_to_core_.store(0, std::memory_order_release);
-  bytes_written_.store(0, std::memory_order_release);
   channel_.reset();
   auto callback = callbacks_.on_closed;
   void* user_data = callbacks_.user_data;
@@ -573,8 +535,6 @@ void WebSocket::CompleteFailure(mn_result_t result,
   opened_.store(false);
   closing_.store(true);
   pending_data_.store(0, std::memory_order_release);
-  bytes_sent_to_core_.store(0, std::memory_order_release);
-  bytes_written_.store(0, std::memory_order_release);
   channel_.reset();
   auto callback = callbacks_.on_failure;
   void* user_data = callbacks_.user_data;

@@ -1,4 +1,9 @@
 #include "minicronet/profile_context.h"
+#include "minicronet/websocket_send_queue.h"
+
+#include <atomic>
+#include <thread>
+#include <vector>
 
 #include <cstdio>
 #include <string>
@@ -13,6 +18,41 @@ bool Create(const char* id, minicronet::ProfileContext* out) {
 }  // namespace
 
 int main() {
+  // One write draining must not release bytes reserved by later Send tasks.
+  {
+    minicronet::WebSocketSendQueue queue;
+    if (!queue.TryReserve(32, 64)) return 20;
+    queue.Submitted(32);
+    if (!queue.TryReserve(32, 64)) return 21;
+    queue.OnDrained();
+    if (queue.TryReserve(33, 64)) {
+      std::puts("draining released a pending Send reservation");
+      return 22;
+    }
+    if (!queue.TryReserve(32, 64) || queue.TryReserve(1, 64)) return 23;
+    queue.Submitted(64);
+    queue.OnDrained();
+    if (!queue.TryReserve(64, 64) || queue.TryReserve(1, 64)) return 24;
+  }
+  // Concurrent callers must share one admission decision at the byte limit.
+  for (int round = 0; round < 32; ++round) {
+    minicronet::WebSocketSendQueue queue;
+    std::atomic<bool> start{false};
+    std::atomic<unsigned> admitted{0};
+    std::vector<std::thread> threads;
+    for (int i = 0; i < 8; ++i) {
+      threads.emplace_back([&] {
+        while (!start.load(std::memory_order_acquire)) std::this_thread::yield();
+        for (int n = 0; n < 32; ++n) {
+          if (queue.TryReserve(1, 32)) admitted.fetch_add(1);
+        }
+      });
+    }
+    start.store(true, std::memory_order_release);
+    for (auto& thread : threads) thread.join();
+    if (admitted.load() != 32) return 25;
+  }
+  std::puts("WebSocket send queue reservations passed");
   minicronet::ProfileContext chrome122;
   minicronet::ProfileContext chrome123;
   if (!Create("chrome_122", &chrome122) ||

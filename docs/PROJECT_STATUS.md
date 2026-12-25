@@ -1,13 +1,82 @@
 # chrome_client 项目状态
 
-记录时间：2026-12-22。本文覆盖已完成、进行中、已知缺陷和后续计划。数字都来自本机
+记录时间：2026-12-25。本文覆盖已完成、进行中、已知缺陷和后续计划。数字都来自本机
 实测，可用 `tools/` 下的脚本复现。
+
+## 并发复查修复（2026-12-25）
+
+本轮以 `529602a` 为基线，四条新增回归在修复前全部失败，覆盖三个缺陷：
+
+- family catalog 在索引和平台身份就绪前就发布“已加载”标记，并发首次查询会误报
+  profile 不存在；平台查询失败还会留下不能正确重试的状态。现在先在局部构造完整
+  `(catalog, index, auto_platform)`，再一次发布；读取路径不增加锁。
+- 静态请求头缓存分别写入 signature 与 key；会话头修改完成后，两个并发请求仍可能
+  配对到旧 key、发出旧头。现在用一个 tuple 同时发布标记与 key。
+- 原生批量唤醒遇到一个 Python 回调抛错就停止，剩余回调被丢弃，但其通知标记仍是
+  已调度。现在先完成同批全部通知，再向事件循环返回首个异常，保留错误可见性。
+
+回归位置：`test_family_catalog.py`、`test_perf_binding_layer.HeaderCacheTests` 与
+`test_native_batch_wakeup.py`。本轮没有修改 Core、C ABI 或协议参数。
+
+验证：现代原生扩展 release 重建；完整 Python 套件 928 项通过（235.262 秒）；四条新增
+回归连续重复 25 轮、共 100 次通过。Rust workspace 的 fmt/check/clippy/test、cp36 clippy
+及 artifact audit、ownership、双扩展 surface、session parity、冻结头、discard fingerprint、
+compat surface、stub、typing、doctest、family catalog、binding size 与 README 审计均通过。
+
+## Brave Windows 接入（2026-12-25）
+
+已登记 `brave_97`–`brave_159` 共 63 个 capture-derived 单元，编号使用 Chromium major。
+`brave_121` 的 H1/H2 保留原始抓包，H3 使用补充文件的六条完整样本，输入与逐协议
+SHA-256 记录在对应 `meta.json`。全部 family 共 128 个单元、2,304 条有效观测。
+
+语言权重行为由 Core 实现，保持同 Engine / 目标站点稳定；覆盖调用方语言头和会话语言设置，
+不增加无界站点缓存。范围与未观察字段见 `BRAVE_ACCEPT_LANGUAGE.md`。
+
+验证：完整 Python 套件 941 项通过（268.467 秒），包含 121 的请求头/兼容性专项 66 项
+通过；family gate 的 46 项变异全部拒绝。Rust workspace fmt/check/clippy/test、cp36
+clippy/artifact、binding size 及 26 项静态/行为审计通过。Chrome 158 的源码门禁尝试访问
+上游 QUICHE 时连接被拒绝，三次重试后失败；本轮不把该网络失败记为通过。
+九个平台 Core 已重建，各平台审计、源码指纹、完整 family catalog payload、构建输入/参数
+快照与尺寸门禁通过；三平台超限产物变异和 family/Chrome payload 破坏均被拒绝。
+profile probes 通过功能边界、Chrome 86–159 隔离和真实 cache/cookie/Alt-Svc/TLS session/连接池隔离。
+
+## 未提交改动复审：并发、指纹与 WS/WSS（2026-12-25）
+
+复审范围为当前工作树全部修改，修复五类问题：
+
+- **发送队列上限**：WebSocket 的比较和累加不原子；排空通知还会错误释放尚未投递的 Send
+  任务。Core 改用 CAS 预留容量，网络序列只释放已经提交给 Chromium 的字节；默认不设
+  上限的路径继续不记账。实际使用的队列类由 profile feature probe 验证延迟提交、恢复和八线程竞争。
+- **关闭失败后失联**：无效关闭码被 Core 拒绝后，异步 WS/WSS 仍打开却丢失接收通知。
+  facade 和现代/cp36 原生扩展现在都在 Core 接受关闭后才清理回调。
+- **逐请求语言串用**：默认 Chrome 会话切换 Brave/Edge 时，自动语言值误当显式覆盖。
+  语言值与来源作为完整快照发布、纳入缓存键；自动值随有效 profile 解析，显式赋值保留覆盖语义。
+- **重定向语言**：Brave 的自动语言权重现在随目标站点更新；显式调用方值继续保留。
+  当前实现的作用域仍是请求目标站点，不引入浏览器顶层页面上下文。
+- **H3 证据漏检**：六条都缺 SETTINGS 或一起改成 Core 无法表达的 QPACK 容量也能通过
+  旧稳定性比较。门禁现在同时检查字段存在、一致及可表达性，新增六项变异全部拒绝。
+
+验证：最终完整 Python 套件共 948 项，947 通过、1 项环境跳过（系统解析器对 `.invalid`
+域名返回地址，`LifecycleTests.test_unreachable_host_is_a_connection_error` 的既有条件）；
+耗时 260.478 秒。语言/缓存专项 75 项及显式赋值缓存回归通过；现代与 cp36 分别验证 WS/WSS
+无效关闭后继续收发、并发握手和 UA 隔离。52 项 family 变异、Rust workspace fmt/check/clippy/test、
+cp36 clippy/artifact、binding size 及 27 项静态/行为审计通过。
+
+九个平台 Core 已按本轮源码重建；平台审计、完整 catalog payload、源码指纹、构建输入/参数
+快照、尺寸及其变异检查通过。Profile probes 的发送队列、功能边界、Chrome profile 隔离、
+真实 cache/cookie/Alt-Svc/TLS session/连接池隔离通过。Chrome 158 的第 1/2 级门禁本轮重跑
+通过，前节记录的 QUICHE 网络失败未在此次重现。本轮没有改变 ABI 或扩大 family 的证据等级。
 
 ## 项目定位
 
 用 Chromium 网络栈实现的 HTTP/WebSocket 客户端，提供 requests / curl-cffi 风格的
 Python API。Chrome profile 与既有证据对应；Edge 95–159 Windows 通过独立 capture-only
-轨道提供 capture-derived profile，不声称真实 Edge 二进制对照。
+轨道提供 capture-derived profile；Brave Windows 登记 Chromium 97–159 全部 63 个单元，
+121 使用补充文件的六条完整 H3 样本。两家族均不声称真实浏览器二进制对照。
+
+Brave 的产品 `1.x` 版本与 Chromium major 分开存储。Accept-Language 的权重按历史源码
+作为有限域随机字段校验，Core 在 Engine / 目标站点作用域内保持稳定；具体边界见
+`docs/BRAVE_ACCEPT_LANGUAGE.md`。运行实现未复现浏览器子资源顶层站点、Shields 设置或站点例外。
 
 分层：`libminicronet`（Chromium C++，唯一协议实现）→ C ABI v20（36 个导出符号）→
 `minicronet-sys`（手写 FFI 声明）→ `minicronet`（Rust 安全层）→ 各语言薄绑定。

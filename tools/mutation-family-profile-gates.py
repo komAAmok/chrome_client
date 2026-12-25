@@ -11,6 +11,8 @@ from family_profiles import generate, load_cells
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'profiles/family_captures/edge/159/windows'
+BRAVE = ROOT / 'profiles/family_captures/brave/97/windows'
+RANDOMIZED = ROOT / 'profiles/family_captures/brave/159/windows'
 GATE = ROOT / 'tools/audit-family-profiles.py'
 
 
@@ -83,6 +85,42 @@ def mutate_cell(kind, cell):
     elif kind == 'wrong-product-token':
         meta['product_ua_token'] = 'NotCaptured/'
         meta_path.write_text(json.dumps(meta, indent=2) + '\n')
+    elif kind == 'wrong-major-source':
+        meta['major_source'] = 'product'
+        meta_path.write_text(json.dumps(meta, indent=2) + '\n')
+    elif kind == 'invalid-product-version':
+        meta['product_version'] = 'unknown'
+        meta_path.write_text(json.dumps(meta, indent=2) + '\n')
+    elif kind in ('all-h3-settings-missing', 'unsupported-h3-settings'):
+        path, rows = read_rows(cell, 'h3')
+        for row in rows:
+            if kind == 'all-h3-settings-missing':
+                row['http3'] = [f for f in row['http3'] if f.get('name') != 'SETTINGS']
+            else:
+                for frame in row['http3']:
+                    if frame.get('name') == 'SETTINGS':
+                        for setting in frame['settings']:
+                            if setting['id'] == 1:
+                                setting['value'] = 1
+        write_rows(cell, 'h3', path, rows)
+    elif kind == 'missing-h3-settings':
+        path, rows = read_rows(cell, 'h3')
+        del rows[-1]['http3']
+        write_rows(cell, 'h3', path, rows)
+    elif kind in ('randomized-q-outside-range', 'randomized-language-drift'):
+        path, rows = read_rows(cell, 'h1')
+        for index, line in enumerate(rows[-1]['http1']['headers']):
+            if line.lower().startswith('accept-language: '):
+                rows[-1]['http1']['headers'][index] = (
+                    'Accept-Language: zh-CN,zh;q=0.1' if kind == 'randomized-q-outside-range'
+                    else 'Accept-Language: en-US,en;q=0.6')
+                break
+        else:
+            raise AssertionError('missing randomized header')
+        write_rows(cell, 'h1', path, rows)
+    elif kind == 'missing-randomization-policy':
+        del meta['accept_language_randomization']
+        meta_path.write_text(json.dumps(meta, indent=2) + '\n')
     else:
         raise AssertionError(kind)
 
@@ -101,12 +139,20 @@ def main():
              'stable-tls-drift', 'header-order-drift', 'h1-h2-header-mismatch',
              'false-scid-observation',
              'wrong-product-token', 'stale-generated-table')
-    for kind in kinds:
+    cases = [(source, kind) for source in (SOURCE, BRAVE, RANDOMIZED) for kind in kinds]
+    cases.extend((BRAVE, kind) for kind in
+                 ('wrong-major-source', 'invalid-product-version', 'missing-h3-settings'))
+    cases.extend((RANDOMIZED, kind) for kind in
+                 ('randomized-q-outside-range', 'randomized-language-drift', 'missing-randomization-policy'))
+    cases.append((BRAVE.parents[1] / '121' / 'windows', 'missing-h3-settings'))
+    cases.extend((source, kind) for source in (SOURCE, RANDOMIZED, BRAVE.parents[1] / '121' / 'windows')
+                 for kind in ('all-h3-settings-missing', 'unsupported-h3-settings'))
+    for source, kind in cases:
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory) / 'captures'
-            cell = root / 'edge/159/windows'
+            cell = root.joinpath(*source.parts[-3:])
             cell.parent.mkdir(parents=True)
-            shutil.copytree(SOURCE, cell)
+            shutil.copytree(source, cell)
             header = None
             if kind == 'stale-generated-table':
                 header = pathlib.Path(directory) / 'family_profiles_generated.h'
@@ -124,8 +170,8 @@ def main():
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
             if result.returncode == 0:
                 raise SystemExit('family mutation escaped gate: ' + kind)
-        print('rejected: ' + kind)
-    print('family gate mutation tests passed (%d mutations)' % len(kinds))
+        print('rejected: ' + source.parts[-3] + ': ' + kind)
+    print('family gate mutation tests passed (%d mutations)' % len(cases))
 
 
 if __name__ == '__main__':

@@ -15,6 +15,14 @@ CAPTURES = ROOT / 'profiles/family_captures'
 HEADER = ROOT / 'core/source/minicronet/family_profiles_generated.h'
 PROTOCOLS = ('h1', 'h2', 'h3')
 PLATFORMS = {'windows': 1, 'macos': 2, 'linux': 3}
+# Brave v1.39.111 reduce_language_navigation_throttle.cc uses six suffixes;
+# v1.44.112 brave_reduce_language_network_delegate_helper.cc uses five.
+# Finite-domain q values may repeat. The language and the ordered header block
+# remain stable and are checked independently below.
+LANGUAGE_SUFFIXES = {
+    'brave-single-v1': [';q=0.5', ';q=0.6', ';q=0.7', ';q=0.8', ';q=0.9', ''],
+    'brave-base-v2': [';q=0.5', ';q=0.6', ';q=0.7', ';q=0.8', ';q=0.9'],
+}
 
 
 def require(ok, message):
@@ -116,6 +124,28 @@ def stable(values, label):
     return values[0]
 
 
+def header_projection(records, protocol, policy):
+    blocks = [headers(record, protocol) for record in records]
+    observed = []
+    if policy is not None:
+        for block in blocks:
+            fields = [pair for pair in block if pair[0].lower() == 'accept-language']
+            require(len(fields) == 1, 'randomized Accept-Language is missing')
+            pair = fields[0]
+            value = pair[1]
+            base, sep, q = value.partition(';q=')
+            language = r'[A-Za-z]{2,3}(?:-[A-Za-z0-9]+)*'
+            pattern = language if policy == 'brave-single-v1' else language + r'(?:,[A-Za-z]{2,3})?'
+            require(re.fullmatch(pattern, base), 'randomized language syntax mismatch')
+            if ',' in base:
+                require(base.split(',')[0].split('-')[0] == base.split(',')[1],
+                        'randomized base language mismatch')
+            require((sep + q) in LANGUAGE_SUFFIXES[policy], 'randomized language q outside source range')
+            observed.append(value)
+            pair[1] = base
+    return stable(blocks, protocol + ': ordered headers'), observed
+
+
 def entropy(values, label, byte_count=None):
     require(len(set(values)) == 6, label + ' repeats or is missing')
     for value in values:
@@ -129,14 +159,27 @@ def analyze(cell):
     require(re.fullmatch('[a-z][a-z0-9]*', family) and family != 'chrome', 'invalid family or protected Chrome family')
     require(major.isdigit() and str(int(major)) == major and platform in PLATFORMS, 'invalid matrix key')
     require((meta['family'], str(meta['major']), meta['platform']) == (family, major, platform), 'meta/matrix key mismatch')
-    require(meta.get('schema') == 1, 'unsupported family capture schema')
-    require(meta['product_version'].split('.')[0] == major, 'product version mismatch')
+    schema = meta.get('schema')
+    require(schema in (1, 2), 'unsupported family capture schema')
+    require(isinstance(meta['product_version'], str) and
+            re.fullmatch(r'\d+(?:\.\d+){1,3}', meta['product_version']),
+            'invalid collector product version')
+    if schema == 1:
+        require(meta['product_version'].split('.')[0] == major, 'product version mismatch')
+    else:
+        require(meta.get('major_source') == 'chromium', 'schema 2 requires a Chromium major')
+    language_policy = meta.get('accept_language_randomization')
+    require(language_policy is None or
+            (schema == 2 and family == 'brave' and language_policy in LANGUAGE_SUFFIXES),
+            'unsupported Accept-Language randomization policy')
     rows, reports = {}, {}
     product_token = meta.get('product_ua_token')
-    require(isinstance(product_token, str) and product_token.endswith('/') and
-            re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]*/', product_token),
+    require((schema == 2 and product_token is None) or
+            (isinstance(product_token, str) and
+             re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]*/', product_token)),
             'meta.product_ua_token must be an explicit product UA token ending in /')
-    ua_marker = product_token + major + '.'
+    ua_pattern = r'(?:^|\s)' + re.escape('Chrome/' if schema == 2 else product_token)
+    ua_pattern += re.escape(major) + r'\.\d+(?:\.\d+){0,2}(?:\s|$)'
     platform_marker = {'windows': 'Windows NT', 'linux': 'X11; Linux', 'macos': 'Macintosh;'}[platform]
     for proto in PROTOCOLS:
         path = cell / proto / 'captures.json'
@@ -146,14 +189,21 @@ def analyze(cell):
         require(len(records) == 6 and all(isinstance(r, dict) for r in records), proto + ': six connections required')
         require(len({canonical(r) for r in records}) == 6, proto + ': duplicate records')
         for r in records:
-            require(ua_marker in r['user_agent'] and platform_marker in r['user_agent'], proto + ': family/major/platform UA mismatch')
+            require(re.search(ua_pattern, r['user_agent']) and
+                    platform_marker in r['user_agent'], proto + ': family/major/platform UA mismatch')
+            if schema == 2 and product_token is not None:
+                require(re.search(r'(?:^|\s)' + re.escape(product_token + meta['product_version']) +
+                                  r'(?:\s|$)', r['user_agent']),
+                        proto + ': product version UA mismatch')
             if proto != 'h3':
                 require(r['http_version'] == ('HTTP/1.1' if proto == 'h1' else 'h2'), 'protocol mismatch')
         projection = stable([tls_projection(r, proto) for r in records], proto + ': TLS stable fields')
         entropy([r['tls']['random' if proto == 'h3' else 'client_random'] for r in records], proto + ': client_random', 32)
         if proto != 'h3':
             entropy([r['tls']['session_id'] for r in records], proto + ': session_id', 32)
-            projection['headers'] = stable([headers(r, proto) for r in records], proto + ': ordered headers')
+            projection['headers'], observed_languages = header_projection(records, proto, language_policy)
+            if language_policy is not None:
+                projection['observed_accept_languages'] = observed_languages
             require(dict((n.lower(), v) for n, v in projection['headers']).get('user-agent') == records[0]['user_agent'], 'wire UA mismatch')
             orders = [clean([ext_id(e) for e in r['tls']['extensions'] if ext_id(e) != 21]) for r in records]
             projection['random_extension_order'] = len({canonical(o) for o in orders}) > 1
@@ -164,15 +214,15 @@ def analyze(cell):
                 projection['window_increment'] = stable([next(f['increment'] for f in fs if f['frame_type'] == 'WINDOW_UPDATE') for fs in frames], 'H2 WINDOW_UPDATE')
                 projection['priority'] = stable([next(f for f in fs if f['frame_type'] == 'HEADERS').get('priority') for fs in frames], 'H2 priority')
         else:
-            # Schema 1 records DCID but not SCID or the request's encoded H3
+            # Schemas 1/2 record DCID but not SCID or the request's encoded H3
             # HEADERS block. Presence of a similarly named synthesized field
             # cannot upgrade an unobserved property; a future collector needs
             # a separately reviewed schema before the gate can call it observed.
             require(all('scid' not in r.get('quic', {}) for r in records),
-                    'schema 1 cannot attest H3 SCID')
+                    'family capture schemas 1/2 cannot attest H3 SCID')
             require(all(not any(frame.get('name') == 'HEADERS'
                                 for frame in r.get('http3', [])) for r in records),
-                    'schema 1 cannot attest H3 request header wire order')
+                    'family capture schemas 1/2 cannot attest H3 request header wire order')
             entropy([r['quic']['dcid'] for r in records], 'H3 DCID')
             projection['transport'] = stable([r['quic']['transport_parameters'] for r in records], 'QUIC parameters')
             projection['settings'] = stable([[[s['id'], s['value']] for f in r['http3'] if f['name'] == 'SETTINGS' for s in f['settings'] if s['name'] != 'GREASE'] for r in records], 'H3 SETTINGS')
@@ -186,6 +236,9 @@ def analyze(cell):
                                           ('request_header_wire_order', False))] if proto == 'h3' else []),
                           'conditional': ['ClientHello padding (extension 21)'] if proto != 'h3' else []}
     h1, h2, h3 = [rows[p] for p in PROTOCOLS]
+    if language_policy is not None:
+        require(len(set(h1['observed_accept_languages'] + h2['observed_accept_languages'])) > 1,
+                'declared Accept-Language variability was not observed')
     h1_header_block = [(name.lower(), value) for name, value in h1['headers']]
     h2_header_block = [(name.lower(), value) for name, value in h2['headers']]
     require(h1_header_block == h2_header_block,
@@ -197,6 +250,9 @@ def analyze(cell):
     require(51764 not in h2['extensions'], 'trust-anchor payload parser not registered for this family')
     require(h2['settings'] in (['HEADER_TABLE_SIZE = 65536', 'ENABLE_PUSH = 0', 'MAX_CONCURRENT_STREAMS = 1000', 'INITIAL_WINDOW_SIZE = 6291456', 'MAX_HEADER_LIST_SIZE = 262144'], ['HEADER_TABLE_SIZE = 65536', 'MAX_CONCURRENT_STREAMS = 1000', 'INITIAL_WINDOW_SIZE = 6291456', 'MAX_HEADER_LIST_SIZE = 262144'], ['HEADER_TABLE_SIZE = 65536', 'ENABLE_PUSH = 0', 'INITIAL_WINDOW_SIZE = 6291456', 'MAX_HEADER_LIST_SIZE = 262144']), 'H2 settings outside Core capability')
     require(h2['window_increment'] == 15663105, 'H2 connection window outside Core capability')
+    require(h3['settings'] in ([[1, 65536], [6, 262144], [7, 100]],
+                               [[1, 65536], [6, 262144], [7, 100], [51, 1]]),
+            'H3 SETTINGS missing or outside Core capability')
     require(h1['shares'] == h1['groups'][:len(h1['shares'])], 'key shares not a prefix of groups')
     # QUIC's native TLS 1.3 cipher advertisement cannot reproduce duplicate IDs.
     h3_reasons = []
@@ -212,6 +268,21 @@ def analyze(cell):
               'h3_supported': not h3_reasons, 'h3_unavailable_reasons': h3_reasons,
               'evidence': 'capture-derived', 'protocols': reports,
               'unobserved_runtime_policies': ['TCP/proxy socket-pool randomization (Core default: false)', 'default QUIC attempt policy (Core default: false)', 'IPv6 temporary address changes (Core default: false)']}
+    if schema == 2:
+        result['identity'] = {'major_source': 'chromium',
+                              'product_version': meta['product_version'],
+                              'family_source': 'collector label',
+                              'unobserved': ['product version on the wire']}
+        if product_token is None:
+            result['identity']['unobserved'].append('family UA product token')
+    if language_policy is not None:
+        result['language_randomization'] = {
+            'kind': language_policy,
+            'base': next(v for n, v in h1['headers'] if n.lower() == 'accept-language'),
+            'suffixes': LANGUAGE_SUFFIXES[language_policy],
+            'scope': 'Engine and request URL eTLD+1 (captured navigation context)',
+            'unobserved': ['original Brave session seed', 'subresource top-frame site'],
+        }
     return result
 
 
@@ -226,7 +297,12 @@ def generate(cells):
            '#ifndef MINICRONET_FAMILY_PROFILES_GENERATED_H_', '#define MINICRONET_FAMILY_PROFILES_GENERATED_H_',
            '#include "minicronet/profile_table_generated.h"', 'namespace minicronet {',
            'struct FamilyProfile {', '  RuntimeProfileData runtime;', '  int platform;',
-           '  BrowserHeaderSet headers;', '};']
+           '  BrowserHeaderSet headers;',
+           '  const char* language_base;',
+           '  base::span<const char* const> language_suffixes;', '};']
+    for policy, suffixes in LANGUAGE_SUFFIXES.items():
+        out.append('inline constexpr const char* %s[] = {%s};' %
+                   (policy.replace('-', '_'), ','.join(json.dumps(value) for value in suffixes)))
     arrays = {}
     def array(values):
         key = tuple(values)
@@ -259,7 +335,12 @@ def generate(cells):
             out.append('  {%s, %s},' % (json.dumps(n), json.dumps(v)))
         out.append('};')
         runtime = ', '.join('.%s = %s' % (k, str(v).lower() if type(v) is bool else v) for k, v in fields.items())
-        entries.append('  {{%s}, %d, {base::span(%s)}},' % (runtime, PLATFORMS[cell['platform']], name))
+        language = cell.get('language_randomization')
+        language_fields = ('%s, base::span(%s)' %
+                           (json.dumps(language['base']), language['kind'].replace('-', '_'))
+                           if language else 'nullptr, {}')
+        entries.append('  {{%s}, %d, {base::span(%s)}, %s},' %
+                       (runtime, PLATFORMS[cell['platform']], name, language_fields))
         catalog.append({'id': cell['id'], 'platform': cell['platform'],
                         'header_names': [name for name, _value in cell['headers']],
                         'priority': cell['priority'],

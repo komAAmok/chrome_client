@@ -3150,8 +3150,9 @@ class BaseSession(object):
             # release ships a different UI locale, and taking the Windows value
             # here would leave the engine field disagreeing with the header set
             # for every Linux session.
-            self.accept_language = default_accept_language(
-                self.impersonate, self.platform)
+            self._accept_language_state = (
+                default_accept_language(self.impersonate, self.platform),
+                (self.impersonate, self.platform))
         self.headers = Headers(_default_headers() if self.default_headers else None)
         #: "strict" refuses a hop-by-hop field; "drop" removes it and counts it
         #: in dropped_headers. See _apply_header_policy for what each removed
@@ -3189,8 +3190,7 @@ class BaseSession(object):
         # every request.  This is only a key memo: the immutable header snapshot
         # remains in the bounded cache above and all ownership rules stay the
         # same.
-        self._static_header_cache_signature = None
-        self._static_header_cache_key = None
+        self._static_header_cache = None
         #: Above this many bytes, an endpoint is fetched with ``no_store``.
         #:
         #: The Core decides caching before the response exists, so the ceiling
@@ -3701,7 +3701,7 @@ class BaseSession(object):
         key = (
             self.impersonate,
             bool(self.default_headers),
-            self.accept_language,
+            self._accept_language_state,
             self.platform,
             session_headers._cache_token,
             session_headers._version,
@@ -3770,16 +3770,19 @@ class BaseSession(object):
             session_headers = self.headers
             signature = (
                 self.impersonate, bool(self.default_headers),
-                self.accept_language, self.platform,
+                self._accept_language_state, self.platform,
                 session_headers._cache_token, session_headers._version,
                 self.header_order,
             )
-            if signature == self._static_header_cache_signature:
-                key = self._static_header_cache_key
+            memo = self._static_header_cache
+            if memo is not None and signature == memo[0]:
+                key = memo[1]
             else:
                 key = self._header_cache_key(request, prepared, data_body)
-                self._static_header_cache_signature = signature
-                self._static_header_cache_key = key
+                # The identity and key must become visible together. Separate
+                # stores let another worker pair this signature with the old
+                # key and reuse headers from before a completed session edit.
+                self._static_header_cache = (signature, key)
         else:
             key = self._header_cache_key(request, prepared, data_body)
         cache = self._header_cache
@@ -3930,9 +3933,12 @@ class BaseSession(object):
         # measured on 0.2.17: headers={"Accept-Language": "zh-CN,zh;q=0.9"} left
         # the field off the wire entirely, while Chromium's SetHeaderIfMissing
         # would have kept it.
-        replaced = bool(self.accept_language) or bool(profile and self.default_headers)
+        language = self._effective_accept_language(profile)
+        replaced = bool(language) or bool(profile and self.default_headers)
         caller, _stripped = _strip_core_overridden_headers(
-            caller, keep_accept_language=not replaced)
+            # Core merges family defaults before caller headers, so a caller's
+            # language is an override rather than a value Chromium discards.
+            caller, keep_accept_language=family_profile or not replaced)
         if not self.default_headers or not profile:
             result = _reorder_wire_prefix(caller)
             if isinstance(result, Headers):
@@ -3971,7 +3977,7 @@ class BaseSession(object):
         # stay out of the way, which is exactly what a falsy override does in
         # ``browser_headers``. A branch here used to rewrite falsy to ``None``,
         # which cannot change the pair list -- only the memo key.
-        captured = browser_headers(profile, self.accept_language, self.platform)
+        captured = browser_headers(profile, language, self.platform)
         if not captured:
             if isinstance(caller, Headers):
                 caller._validated = True
@@ -4201,18 +4207,19 @@ class BaseSession(object):
         if username is None and self.proxy_auth \
                 and self._proxy_auth_applies(proxy, url, request_proxies):
             username, password = self.proxy_auth
+        profile = normalize_impersonate(
+            impersonate if impersonate is not None else self.impersonate)
         return result_type(
             # Normalise here, not only in __init__: a per-call ``impersonate=``
             # reaches the Core through this one function, and without it
             # ``"CHROME_155"``/``"chrome-155"`` were accepted at construction but
             # rejected as ``ProfileUnsupported`` when passed per request.
-            impersonate=normalize_impersonate(
-                impersonate if impersonate is not None else self.impersonate),
+            impersonate=profile,
             proxy=proxy,
             verify=verify_flag,
             ca_pem=ca_pem,
             user_agent=self.user_agent,
-            accept_language=self.accept_language,
+            accept_language=self._effective_accept_language(profile),
             proxy_username=username,
             proxy_password=password,
             # Normalise per-request values too, for the same reason impersonate is:
@@ -4277,6 +4284,26 @@ class BaseSession(object):
         data = _read_ca_bundle(path)
         self._ca_bundles[path] = (key, data)
         return data
+
+    @property
+    def accept_language(self):
+        """The session language override, or its initial profile default."""
+        return self._accept_language_state[0]
+
+    @accept_language.setter
+    def accept_language(self, value):
+        self._accept_language_state = (value, None)
+
+    def _effective_accept_language(self, profile):
+        # Publish value and origin together. Assigning even the original
+        # default explicitly makes it a caller override and invalidates caches.
+        language, default_key = self._accept_language_state
+        if default_key is not None:
+            if not self.default_headers:
+                return None
+            if profile != default_key[0] or self.platform != default_key[1]:
+                return default_accept_language(profile, self.platform)
+        return language
 
     def _engine_config(self, impersonate, proxy, verify, http_version, url=None,
                         request_proxies=None):

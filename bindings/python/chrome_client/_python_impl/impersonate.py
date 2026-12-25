@@ -2,7 +2,7 @@
 
 The Core registers one profile per pinned Chrome major (``chrome_86`` through
 ``chrome_159``), plus capture-derived Chromium family cells such as the
-Windows Edge profiles. Everything about the TLS ClientHello, the HTTP/2 SETTINGS and
+Windows Edge and Brave profiles. Everything about the TLS ClientHello, the HTTP/2 SETTINGS and
 priority frames, and the HTTP/3 transport parameters lives inside that profile;
 there is no knob to bend one profile into another.
 
@@ -28,36 +28,45 @@ import re
 from .exceptions import ImpersonateError, UnsupportedFeature
 
 
-_FAMILY_CATALOG = None
-_FAMILY_BY_ID = None
-_AUTO_FAMILY_PLATFORM = None
+_FAMILY_STATE = None
+
+
+def _family_state():
+    """Returns one complete, lazily built view of the Core family catalog."""
+    global _FAMILY_STATE
+    state = _FAMILY_STATE
+    if state is None:
+        import json
+        from ._native import native
+        catalog = json.loads(native.PyEngine.family_profiles())
+        by_id = {}
+        for row in catalog:
+            by_id.setdefault(row["id"], {})[row["platform"]] = row
+        group, _hint = native.PyEngine.platform_identity("auto")
+        if group.startswith("Windows NT"):
+            auto_platform = "windows"
+        elif group.startswith("Macintosh;"):
+            auto_platform = "macos"
+        elif group.startswith("X11; Linux"):
+            auto_platform = "linux"
+        else:
+            raise ImpersonateError("Core returned an unknown platform identity for family profiles")
+        # Publish only after every query and index build succeeds. Concurrent
+        # first callers may build equivalent snapshots of the immutable Core
+        # data, but no reader can observe a partial index or a failed load.
+        state = (catalog, by_id, auto_platform)
+        _FAMILY_STATE = state
+    return state
 
 
 def _family_catalog():
-    """Returns the Core-owned capture-derived family catalog, loaded once."""
-    global _FAMILY_CATALOG, _FAMILY_BY_ID, _AUTO_FAMILY_PLATFORM
-    if _FAMILY_CATALOG is None:
-        import json
-        from ._native import native
-        _FAMILY_CATALOG = json.loads(native.PyEngine.family_profiles())
-        _FAMILY_BY_ID = {}
-        for row in _FAMILY_CATALOG:
-            _FAMILY_BY_ID.setdefault(row["id"], {})[row["platform"]] = row
-        group, _hint = native.PyEngine.platform_identity("auto")
-        if group.startswith("Windows NT"):
-            _AUTO_FAMILY_PLATFORM = "windows"
-        elif group.startswith("Macintosh;"):
-            _AUTO_FAMILY_PLATFORM = "macos"
-        elif group.startswith("X11; Linux"):
-            _AUTO_FAMILY_PLATFORM = "linux"
-        else:
-            raise ImpersonateError("Core returned an unknown platform identity for family profiles")
-    return _FAMILY_CATALOG
+    """Returns the capture-derived catalog from the complete Core snapshot."""
+    return _family_state()[0]
 
 
 def _family_profile(profile, platform=None):
-    _family_catalog()
-    rows = _FAMILY_BY_ID.get(profile)
+    _catalog, by_id, auto_platform = _family_state()
+    rows = by_id.get(profile)
     if not rows:
         return None
     if platform is None:
@@ -65,7 +74,7 @@ def _family_profile(profile, platform=None):
         # capture default. ``platform="auto"`` is the explicit host-platform
         # request and is handled below.
         platform = "windows"
-    platform = _AUTO_FAMILY_PLATFORM if platform == "auto" else platform
+    platform = auto_platform if platform == "auto" else platform
     return rows.get(platform)
 
 #: Bounds of the pinned profile range.

@@ -2,6 +2,7 @@
 #define MINICRONET_CORE_ENGINE_H_
 
 #include <atomic>
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -23,6 +24,7 @@
 namespace net {
 class URLRequestContext;
 }
+class GURL;
 
 namespace minicronet {
 
@@ -79,6 +81,9 @@ public:
   const ProfileContext& profile() const { return profile_; }
   const std::string& user_agent() const { return user_agent_; }
   const std::string& accept_language() const { return accept_language_; }
+  // Network-sequence only. An empty view means the profile has a fixed header.
+  // Variable family headers are stable for this Engine and request-site eTLD+1.
+  std::string_view ProfileAcceptLanguage(const GURL& url) const;
   const std::string& proxy_username() const { return proxy_username_; }
   const std::string& proxy_password() const { return proxy_password_; }
   mn_protocol_mode_t protocol_mode() const { return protocol_mode_; }
@@ -176,6 +181,12 @@ private:
   const std::string custom_ca_pem_;
   const ProfileContext profile_;
   const EngineOptions options_;
+  std::array<uint8_t, 32> language_seed_{};
+  // One-entry memo bounds memory when a client visits arbitrarily many sites.
+  // Recomputing a previous site's HMAC restores the same value after eviction.
+  mutable std::string language_site_;
+  mutable std::string language_host_;
+  mutable std::string language_value_;
   // The Runtime selects this sequence once when the Engine is created. All
   // URLRequestContext work must stay on that sequence when optional Core
   // network shards are enabled.

@@ -1416,6 +1416,23 @@ class CurlCffiSurfaceTests(Base):
         self.assertEqual(edge[0], "edge_95")
         self.assertEqual(edge[-1], "edge_159")
         self.assertEqual(len(edge), 65)
+        self.assertEqual([name for name in profiles if name.startswith('brave_')],
+                         ['brave_%d' % m for m in range(97, 160)])
+
+    def test_brave_numbering_uses_the_captured_chromium_major(self):
+        for major in (97, 121):
+            for name in ('brave%d' % major, 'Brave_%d' % major, 'brave-%d' % major):
+                self.assertEqual(chrome_client.normalize_impersonate(name), 'brave_%d' % major)
+        for name in ('brave', 'brave_1', 'brave_96', 'brave_160'):
+            with self.assertRaises(chrome_client.ImpersonateError):
+                chrome_client.Session(impersonate=name)
+
+    def test_brave_uncaptured_platforms_fail_closed(self):
+        for platform in ('linux', 'macos'):
+            with self.subTest(platform=platform):
+                with chrome_client.Session(impersonate='brave_159', platform=platform) as session:
+                    with self.assertRaises(chrome_client.ImpersonateError):
+                        session.get('http://127.0.0.1:1/')
 
     def test_unavailable_profiles_fail_closed(self):
         for target in ("safari17", "firefox133", "tor145", "chrome_9"):

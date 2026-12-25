@@ -4,9 +4,9 @@
 [![Python versions](https://img.shields.io/badge/python-3.6%20%7C%203.7%20%7C%203.8%20%7C%203.9%20%7C%203.10%20%7C%203.11%20%7C%203.12%20%7C%203.13%20%7C%203.14%20%7C%203.15-blue)](https://pypi.org/project/chrome-client/)
 [![License: MIT](https://img.shields.io/pypi/l/chrome-client)](https://pypi.org/project/chrome-client/)
 
-**An HTTP/HTTPS/WebSocket client built by compiling Chromium's network stack into a library.** Chrome profiles use network behavior emitted by the Chromium Core; Edge 95–159 Windows is also available through capture-derived profiles. Edge support is limited to registered platform cells. It does not borrow same-major Chrome data or claim validation against a real Edge binary.
+**An HTTP/HTTPS/WebSocket client built by compiling Chromium's network stack into a library.** Chrome profiles use network behavior emitted by the Chromium Core; Edge 95–159 and Brave 97–159 Windows are also available through capture-derived profiles. Family support is limited to registered platform cells. It does not borrow same-major Chrome data or claim validation against a real Edge binary.
 
-- **Chrome 86–159 and Edge 95–159 (Windows)**: `impersonate="chrome_155"` selects the matching Chrome profile; `impersonate="edge_159"` selects an Edge capture-derived profile.
+- **Chrome 86–159, Edge 95–159 and Brave 97–159 (Windows)**: `impersonate="chrome_155"` selects the matching Chrome profile; `impersonate="edge_159"` and `impersonate="brave_159"` select their own capture-derived profiles.
 - **Two APIs, one engine**: the `requests` shape (`Session`/`Response`/the exception hierarchy) plus the `curl_cffi` shape (`impersonate`/`http_version`/`AsyncSession`/WebSocket).
 - **Sync and asyncio are both first-class**: blocking calls release the GIL and drop straight into a thread pool; the asyncio path allocates no request thread pool.
 - **Failures are visible**: an option Chromium cannot honour raises `UnsupportedFeature` or `TypeError` instead of degrading silently.
@@ -41,7 +41,7 @@ The Core artifacts ship inside the wheel (nine targets, ABI is v20); the extensi
 | HTTP/1.1, HTTP/2, HTTP/3/QUIC | negotiated by Chromium; force one with `http_version="v1"/"v2"/"v3"` |
 | HTTPS/TLS, certificate checks | `verify=False` to skip, `verify="/path/ca.pem"` for a private CA |
 | mTLS client certificates | `cert=("c.pem", "k.pem")` or one combined PEM; presented only when the server asks |
-| Browser profiles | Chrome `chrome_86`–`chrome_159`; Edge `edge_95`–`edge_159` (Windows, capture-derived) |
+| Browser profiles | Chrome `chrome_86`–`chrome_159`; Edge `edge_95`–`edge_159`, Brave `brave_97`–`brave_159` (Windows, capture-derived) |
 | Platform identity | `platform="windows"/"linux"`: Windows by default; `platform="linux"` uses that release's Linux capture identity (UA group, `sec-ch-ua`, `Accept-Language`, `SETTINGS_ENABLE_PUSH`) |
 | Session and cookies | `session.cookies` is a `RequestsCookieJar`; reads and writes both take effect |
 | Proxies | `proxies`, per-call `proxy`, `proxy_chain`, `trust_env`/`NO_PROXY` |
@@ -162,13 +162,16 @@ Session()                             # the newest profile this build has (chrom
 Session(impersonate="chrome_155", platform="linux")   # the same release's headful Linux capture identity
 Session(impersonate="chrome_155", platform="auto")    # follow the host (the old default)
 Session(impersonate="edge_159")            # Edge 159 Windows capture-derived cell
+Session(impersonate="brave_159")           # Brave, numbered by captured Chromium major
 ```
 
 `impersonate` must name an exact major: a bare `chrome`/`chromium` would resolve to
 "the last profile this build happens to include", so adding a profile would change the
 caller's fingerprint with nobody asking, and it raises `ImpersonateError`. Out-of-range
 releases and unregistered targets (Safari, Firefox) raise too.
-`available_profiles()` lists the 74 Chrome ids and the registered Edge capture-derived ids.
+`available_profiles()` lists 74 Chrome ids, 65 Edge ids and 63 Brave ids.
+Brave ids use Chromium majors; product versions are recorded separately.
+`brave_121` uses the complete H3 observations from the supplemental capture.
 
 `platform` is a second axis over the profile. When omitted it is Windows — all 74
 Chrome profiles and the registered Edge profiles were captured as Windows clients, so the
@@ -459,3 +462,14 @@ It does not affect the first response or cap body size; an explicit `cache_mode`
 
 Edge 95–159 on Windows is registered from six H1, six H2, and six H3 captures per major by an independent capture-only gate.
 This covers only `edge_<major>` with `platform="windows"`; Core rejects Linux/macOS when that cell has no captures and never falls back to Chrome or another platform. Edge profiles are capture-derived and do not claim official source, official binaries, or a real Edge-to-Core L3 comparison. Unobserved fields are left unclaimed.
+
+Brave Windows uses the same independent track for `brave_97`–`brave_159`, including the six supplemental H3 records for 121: 63 cells and 1,134 observations. Linux/macOS
+Brave cells are absent and rejected. The varying `Accept-Language` weights have a
+[historical source basis](https://github.com/komAAmok/chrome_client/blob/main/docs/BRAVE_ACCEPT_LANGUAGE.md): six suffixes for 102 and
+five q values for the observed variation in 106–159. Core derives a stable value
+from a random Engine seed and the request URL's eTLD+1. Repeated requests to the
+same host use a bounded memo without per-request hashing, randomness or new locks.
+Explicit language headers can override it; removing Accept-Language remains explicitly rejected by the ABI contract. This defines the target-site
+scope of the captured navigation context; it does not claim browser subresource
+top-frame semantics, Shields settings, site exceptions, original PRNG state, or
+a real Brave-to-Core L3 comparison.

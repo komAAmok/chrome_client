@@ -153,6 +153,40 @@ class HeaderCacheTests(unittest.TestCase):
         finally:
             self.session._header_cache_key = original
 
+    def test_concurrent_requests_cannot_read_a_partially_published_static_key(self):
+        published = threading.Event()
+        resume = threading.Event()
+
+        class PausingSession(chrome_client.Session):
+            def __setattr__(self, name, value):
+                object.__setattr__(self, name, value)
+                if (name.startswith("_static_header_cache")
+                        and getattr(self, "pause_publication", False)):
+                    self.pause_publication = False
+                    published.set()
+                    if not resume.wait(5):
+                        raise AssertionError("header publication was not resumed")
+
+        with PausingSession(impersonate="chrome_155",
+                            headers={"X-Version": "old"}) as session:
+            def prepare():
+                return session.prepare_request(chrome_client.Request(
+                    "GET", "https://example.com/page")).headers["X-Version"]
+
+            self.assertEqual(prepare(), "old")
+            # The mutation finishes before either concurrent request starts.
+            session.headers["X-Version"] = "new"
+            session.pause_publication = True
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                first = pool.submit(prepare)
+                try:
+                    self.assertTrue(published.wait(5), "static memo was not published")
+                    second = prepare()
+                finally:
+                    resume.set()
+                self.assertEqual(first.result(timeout=5), "new")
+            self.assertEqual(second, "new")
+
     def test_replacing_session_headers_cannot_reuse_the_old_cache_identity(self):
         first = self.prepared().headers
         self.session.headers = Headers({"X-Replaced": "yes"})

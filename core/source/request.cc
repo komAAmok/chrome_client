@@ -297,6 +297,8 @@ std::vector<HeaderPair> BuildContextHeaders(
         value = engine.accept_language();
       } else if (linux && linux->accept_language) {
         value = linux->accept_language;
+      } else if (engine.profile().language_base()) {
+        value = engine.ProfileAcceptLanguage(GURL(url));
       }
     }
     base[base::ToLowerASCII(name)].emplace_back(std::move(name),
@@ -754,6 +756,17 @@ void Request::StartOnNetworkThread() {
         block.SetHeader(name, linux->accept_language);
         continue;
       }
+      if (engine_->profile().is_family() &&
+          base::EqualsCaseInsensitiveASCII(name, "accept-language")) {
+        const auto language = !engine_->accept_language().empty()
+                                  ? std::string_view(engine_->accept_language())
+                                  : engine_->ProfileAcceptLanguage(request_->url());
+        if (!language.empty()) {
+          block.SetHeader(name, language);
+          profile_language_header_ = engine_->accept_language().empty();
+          continue;
+        }
+      }
       block.SetHeader(name, entry.value);
     }
   }
@@ -765,6 +778,14 @@ void Request::StartOnNetworkThread() {
         continue;
       }
       block.SetHeader(name, value);
+    }
+  }
+  if (profile_language_header_) {
+    for (const auto& [name, value] : headers_) {
+      if (base::EqualsCaseInsensitiveASCII(name, "accept-language")) {
+        profile_language_header_ = false;
+        break;
+      }
     }
   }
   request_->SetExtraRequestHeaders(block);
@@ -870,6 +891,14 @@ void Request::OnReceivedRedirect(net::URLRequest *request,
       redirect_info.new_url.DeprecatedGetOriginAsURL() !=
           request->original_url().DeprecatedGetOriginAsURL()) {
     request->RemoveRequestHeaderByName(net::HttpRequestHeaders::kAuthorization);
+  }
+
+  if (profile_language_header_) {
+    // The current family contract uses the destination site, including hops.
+    // Explicit caller/session values never enter this generated-header path.
+    request->SetExtraRequestHeaderByName(
+        net::HttpRequestHeaders::kAcceptLanguage,
+        std::string(engine_->ProfileAcceptLanguage(redirect_info.new_url)), true);
   }
 
   // The parsed form travels with the raw block for the same reason on_response

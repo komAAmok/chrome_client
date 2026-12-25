@@ -141,6 +141,7 @@ class WebSocketEchoServer(object):
         self._tls_context = None
         self._tls_directory = None
         self.verify_path = None
+        self.handshakes = []
         if tls:
             self._tls_directory = tempfile.mkdtemp(prefix="chrome-client-wss-")
             try:
@@ -190,6 +191,7 @@ class WebSocketEchoServer(object):
                 if b":" in line:
                     name, value = line.split(b":", 1)
                     headers[name.strip().lower()] = value.strip()
+            self.handshakes.append(headers)
             key = headers.get(b"sec-websocket-key", b"")
             accept = base64.b64encode(
                 hashlib.sha1(key + self.GUID.encode()).digest()).decode()
@@ -625,6 +627,56 @@ class StabilityTests(unittest.TestCase):
                     self.assertEqual(await socket_.recv(), "ping")
 
         self.run_async(run())
+
+    def test_parallel_websocket_profiles_over_ws_and_wss(self):
+        from concurrent.futures import ThreadPoolExecutor
+        profiles = ('chrome_97', 'edge_159', 'brave_121') * 4
+        servers = [self.ws_server]
+        if self.wss_server is not None:
+            servers.append(self.wss_server)
+        for server in servers:
+            with self.subTest(url=server.url):
+                server.handshakes[:] = []
+                verify = server.verify_path or True
+                with chrome_client.Session(verify=verify, trust_env=False) as session:
+                    def run_sync(profile):
+                        with session.websocket(server.url, impersonate=profile) as socket_:
+                            socket_.send(profile)
+                            self.assertEqual(socket_.recv(timeout=2), profile)
+                    with ThreadPoolExecutor(max_workers=4) as pool:
+                        list(pool.map(run_sync, profiles))
+
+                async def run_async():
+                    async with chrome_client.AsyncSession(verify=verify, trust_env=False) as session:
+                        async def exchange(profile):
+                            async with session.websocket(server.url, impersonate=profile) as socket_:
+                                await socket_.send(profile)
+                                self.assertEqual(await asyncio.wait_for(socket_.recv(), 2), profile)
+                        await asyncio.gather(*[exchange(p) for p in profiles])
+                self.run_async(run_async())
+                agents = [headers[b'user-agent'] for headers in server.handshakes]
+                self.assertEqual(len(agents), 2 * len(profiles))
+                self.assertEqual(sum(b'Chrome/97.' in agent for agent in agents), 8)
+                self.assertEqual(sum(b'Edg/159.' in agent for agent in agents), 8)
+                self.assertEqual(sum(b'Chrome/121.' in agent for agent in agents), 8)
+
+    def test_failed_async_websocket_close_keeps_notifications(self):
+        async def run(url, verify):
+            async with chrome_client.AsyncSession(verify=verify, trust_env=False) as session:
+                socket_ = await session.websocket(url)
+                try:
+                    with self.assertRaises(chrome_client.RequestException):
+                        await socket_.close(code=1006)
+                    self.assertFalse(socket_.closed)
+                    await socket_.send('after-invalid-close')
+                    self.assertEqual(await asyncio.wait_for(socket_.recv(), 2),
+                                     'after-invalid-close')
+                finally:
+                    await socket_.terminate()
+
+        self.run_async(run(self.ws_server.url, True))
+        if self.wss_server is not None:
+            self.run_async(run(self.wss_server.url, self.wss_server.verify_path))
 
     def test_websocket_sync_and_async(self):
         urls = [value for value in (os.environ.get("MINICRONET_WS_URL"),

@@ -417,10 +417,16 @@ impl BatchWakeup {
             std::mem::take(&mut *pending)
         };
         registry.scheduled.store(false, Ordering::Release);
+        let mut first_error = None;
         for notify in pending {
-            notify.call0(py)?;
+            if let Err(error) = notify.call0(py) {
+                // Every entry has claimed its notification already. Returning
+                // early would drop the remaining callbacks with their flags
+                // still set, so unrelated requests could never be woken again.
+                first_error.get_or_insert(error);
+            }
         }
-        Ok(())
+        first_error.map_or(Ok(()), Err)
     }
 }
 
@@ -556,9 +562,9 @@ impl PyWebSocket {
     }
 
     fn close(&self, code: u16, reason: &str) -> PyResult<()> {
-        let result = self.inner.close(code, reason).map_err(native_error);
+        self.inner.close(code, reason).map_err(native_error)?;
         self.inner.clear_event_callback();
-        result
+        Ok(())
     }
 
     fn cancel(&self) -> PyResult<()> {

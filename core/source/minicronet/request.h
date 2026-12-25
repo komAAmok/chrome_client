@@ -102,6 +102,8 @@ private:
   // Set from mn_request_config_t.abi 12. ABI 11 callers leave it
   // false, so their behaviour is untouched.
   bool strip_auth_on_cross_origin_redirect = false;
+  // Network-sequence only: a generated family language follows redirect targets.
+  bool profile_language_header_ = false;
   mn_request_priority_t priority_ = MN_REQUEST_PRIORITY_DEFAULT;
   mn_request_context_t request_context_ = MN_REQUEST_CONTEXT_LEGACY;
   std::vector<std::string> suppressed_headers_;

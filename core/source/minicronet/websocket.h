@@ -12,6 +12,7 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/timer/timer.h"
 #include "minicronet.h"
+#include "minicronet/websocket_send_queue.h"
 
 namespace net {
 class WebSocketChannel;
@@ -70,7 +71,7 @@ class WebSocket final : public base::RefCountedThreadSafe<WebSocket> {
   // ABI 18. Chromium calls EventHandler::OnSendDataFrameDone when the last
   // queued frame has been handed to the OS, so this is where the queue
   // accounting is released. It runs on the network thread.
-  void OnSendQueueBytesWritten(uint64_t bytes);
+  void OnSendQueueDrained();
 
   scoped_refptr<Engine> engine_;
   scoped_refptr<base::SequencedTaskRunner> callback_runner_;
@@ -97,22 +98,10 @@ class WebSocket final : public base::RefCountedThreadSafe<WebSocket> {
   // 3.6 one called it "binary". Network thread only.
   mn_websocket_message_type_t current_message_type_ =
       MN_WEBSOCKET_MESSAGE_BINARY;
-  // ABI 18 send queue accounting. bytes_sent_to_core_ counts every byte
-  // accepted by Send(); bytes_written_ counts what Chromium reports as written.
-  // The queue depth is the difference, and it is derived rather than tracked so
-  // no callback has to know whether it fired "for the last batch" or "for a
-  // batch": OnSendDataFrameDone fires on the write that completes with nothing
-  // queued behind it, not once per completed write
-  // (net/websockets/websocket_channel.cc:589-598), so a counter that reset
-  // there lost the frames accepted after that point.
-  //
-  // Both are atomic: accepted is touched on the calling thread, written on the
-  // network thread. max_send_queue_bytes_ is 0 when unbounded, which keeps the
-  // v17 path free of the check.
+  // Zero keeps the unbounded path free of reservation accounting.
   const uint32_t max_send_queue_bytes_;
   const uint32_t close_timeout_ms_;
-  std::atomic<uint64_t> bytes_sent_to_core_{0};
-  std::atomic<uint64_t> bytes_written_{0};
+  WebSocketSendQueue send_queue_;
   base::OneShotTimer timeout_timer_;
 };
 
