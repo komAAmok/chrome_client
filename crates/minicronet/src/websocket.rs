@@ -103,12 +103,12 @@ struct WebSocketState {
     event_bytes: usize,
     terminal: bool,
     waker: Option<Waker>,
+    event_callback: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 struct WebSocketShared {
     state: Mutex<WebSocketState>,
     changed: Condvar,
-    event_callback: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     callback_ref_live: AtomicBool,
 }
 
@@ -133,20 +133,25 @@ impl WebSocketShared {
         Self {
             state: Mutex::new(WebSocketState::default()),
             changed: Condvar::new(),
-            event_callback: Mutex::new(None),
             callback_ref_live: AtomicBool::new(true),
         }
     }
 
-    fn push(&self, event: WebSocketEvent, terminal: bool) {
+    /// Returns true once if a local overflow requires cancelling the Core.
+    fn push(&self, event: WebSocketEvent, terminal: bool) -> bool {
         let mut state = lock(&self.state);
         if state.terminal {
-            return;
+            return false;
         }
+        let was_empty = state.events.is_empty();
         let incoming_size = event_size(&event);
-        if state.events.len() >= WS_EVENT_COUNT_LIMIT
-            || state.event_bytes.saturating_add(incoming_size) > WS_EVENT_BUFFER_LIMIT
-        {
+        // The Core can report one Closing and one terminal event. Neither
+        // should turn a full but valid payload queue into a buffer failure.
+        let overflow = !terminal
+            && !matches!(event, WebSocketEvent::Closing)
+            && (state.events.len() >= WS_EVENT_COUNT_LIMIT
+                || state.event_bytes.saturating_add(incoming_size) > WS_EVENT_BUFFER_LIMIT);
+        if overflow {
             // Discard the backlog, then account for the replacement event:
             // leaving event_bytes at 0 while one event is queued made the
             // counter disagree with the queue it describes.
@@ -160,33 +165,28 @@ impl WebSocketShared {
             state.event_bytes = event_size(&failure);
             state.events.push_back(failure);
             state.terminal = true;
-            let wakeups = Wakeups {
-                event: state.waker.take(),
-            };
-            self.changed.notify_all();
-            drop(state);
-            wakeups.wake();
-            self.schedule_event();
-            return;
+        } else {
+            state.event_bytes += incoming_size;
+            state.events.push_back(event);
+            state.terminal |= terminal;
         }
-        state.event_bytes = state.event_bytes.saturating_add(incoming_size);
-        state.events.push_back(event);
-        state.terminal |= terminal;
         let wakeups = Wakeups {
             event: state.waker.take(),
         };
-        self.changed.notify_all();
+        let callback = state.event_callback.clone();
         drop(state);
+        // start() hands out a single consumer. Only an empty queue can have
+        // a blocked receiver. Host hooks still see every push, even in a burst.
+        if was_empty {
+            self.changed.notify_one();
+        }
         wakeups.wake();
-        self.schedule_event();
+        self.schedule_event(callback);
+        overflow
     }
 
-    fn schedule_event(&self) {
-        // The hook must run with no Rust lock held. Bindings acquire a host
-        // runtime lock inside it (the Python GIL), while a consumer thread that
-        // already holds that lock may call `clear_event_callback`. Cloning into
-        // a binding and releasing the guard first keeps that ordering one-way.
-        let callback = lock(&self.event_callback).clone();
+    fn schedule_event(&self, callback: Option<Arc<dyn Fn() + Send + Sync>>) {
+        // Neither executing nor dropping a host hook may hold the queue lock.
         if let Some(callback) = callback {
             // This runs on a Core callback thread. A panic here would unwind
             // into the C ABI, and `extern "C"` cannot unwind: the runtime turns
@@ -196,8 +196,15 @@ impl WebSocketShared {
             if catch_unwind(AssertUnwindSafe(|| callback())).is_err() {
                 self.record_callback_panic();
                 // Drop the broken hook so later callbacks stop re-running it.
-                let broken = lock(&self.event_callback).take();
-                drop(broken);
+                let mut state = lock(&self.state);
+                if state
+                    .event_callback
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &callback))
+                {
+                    // The local Arc keeps the hook alive until after unlock.
+                    state.event_callback = None;
+                }
             }
         }
     }
@@ -237,7 +244,8 @@ impl WebSocketShared {
     /// The hook is still invoked here because it is not what failed.
     fn callback_panicked(&self) {
         if self.record_callback_panic() {
-            self.schedule_event();
+            let callback = lock(&self.state).event_callback.clone();
+            self.schedule_event(callback);
         }
     }
 }
@@ -362,11 +370,12 @@ impl WebSocket {
 
     /// Installs a lightweight event-loop notification hook.
     pub fn set_event_callback(&self, callback: Arc<dyn Fn() + Send + Sync>) {
-        *lock(&self.0.shared.event_callback) = Some(callback);
+        let previous = lock(&self.0.shared.state).event_callback.replace(callback);
+        drop(previous);
     }
 
     pub fn clear_event_callback(&self) {
-        let callback = lock(&self.0.shared.event_callback).take();
+        let callback = lock(&self.0.shared.state).event_callback.take();
         drop(callback);
     }
 
@@ -438,6 +447,20 @@ impl WebSocketState {
 impl WebSocketEvents {
     pub fn try_next(&mut self) -> Option<WebSocketEvent> {
         lock(&self.shared.state).pop()
+    }
+
+    /// Take up to limit ready events in arrival order under one queue lock.
+    /// The caller owns the batch and can convert it after the lock is released.
+    pub fn drain_ready(&mut self, limit: usize) -> Vec<WebSocketEvent> {
+        let mut state = lock(&self.shared.state);
+        let count = state.events.len().min(limit);
+        let mut batch = Vec::with_capacity(count);
+        for _ in 0..count {
+            if let Some(event) = state.pop() {
+                batch.push(event);
+            }
+        }
+        batch
     }
 
     pub fn is_finished(&self) -> bool {
@@ -536,7 +559,7 @@ unsafe extern "C" fn on_open(
 
 unsafe extern "C" fn on_message(
     user_data: *mut std::ffi::c_void,
-    _websocket: *mut sys::mn_websocket_t,
+    websocket: *mut sys::mn_websocket_t,
     message_type: sys::mn_websocket_message_type_t,
     final_fragment: i32,
     data: *const u8,
@@ -549,7 +572,7 @@ unsafe extern "C" fn on_message(
             sys::mn_websocket_message_type_t::MN_WEBSOCKET_MESSAGE_BINARY => MessageType::Binary,
             _ => MessageType::Continuation,
         };
-        shared.push(
+        let overflow = shared.push(
             WebSocketEvent::Message {
                 message_type,
                 final_fragment: final_fragment != 0,
@@ -557,6 +580,12 @@ unsafe extern "C" fn on_message(
             },
             false,
         );
+        if overflow {
+            // The local failure stops consumption. The borrowed handle is
+            // valid for this callback, and the Core's terminal notification
+            // still releases the callback reference exactly once.
+            unsafe { sys::mn_websocket_cancel(websocket) };
+        }
     }))
     .is_err()
     {
@@ -671,6 +700,35 @@ mod tests {
     }
 
     #[test]
+    fn batch_drain_preserves_order_bytes_and_terminal_event() {
+        let shared = Arc::new(WebSocketShared::new());
+        let mut events = WebSocketEvents {
+            shared: Arc::clone(&shared),
+        };
+        let message = |n| WebSocketEvent::Message {
+            message_type: MessageType::Binary,
+            data: vec![n; n as usize],
+            final_fragment: true,
+        };
+        let closed = WebSocketEvent::Closed(CloseInfo {
+            was_clean: true,
+            code: 1000,
+            reason: "done".into(),
+        });
+        for n in 1..=3 {
+            shared.push(message(n), false);
+        }
+        shared.push(closed.clone(), true);
+        assert!(events.drain_ready(0).is_empty());
+        assert_eq!(events.drain_ready(2), vec![message(1), message(2)]);
+        assert_eq!(lock(&shared.state).event_bytes, 3 + event_size(&closed));
+        assert_eq!(events.try_next(), Some(message(3)));
+        assert_eq!(events.drain_ready(usize::MAX), vec![closed]);
+        assert_eq!(lock(&shared.state).event_bytes, 0);
+        assert_eq!(events.blocking_next_timeout(Duration::ZERO), Ok(None));
+    }
+
+    #[test]
     fn terminal_event_is_delivered_once() {
         let shared = Arc::new(WebSocketShared::new());
         let user_data = Arc::into_raw(Arc::clone(&shared)).cast_mut().cast();
@@ -705,18 +763,38 @@ mod tests {
     }
 
     #[test]
+    fn callback_panic_does_not_remove_a_replacement_hook() {
+        let shared = Arc::new(WebSocketShared::new());
+        let weak = Arc::downgrade(&shared);
+        let replacement: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let new_hook = Arc::clone(&replacement);
+        lock(&shared.state).event_callback = Some(Arc::new(move || {
+            let socket = weak.upgrade().expect("live during push");
+            lock(&socket.state).event_callback = Some(Arc::clone(&new_hook));
+            panic!("the old hook failed");
+        }));
+        shared.push(WebSocketEvent::Closing, false);
+        let state = lock(&shared.state);
+        assert!(state.terminal);
+        assert!(Arc::ptr_eq(
+            state.event_callback.as_ref().expect("replacement hook"),
+            &replacement
+        ));
+    }
+
+    #[test]
     fn event_hook_runs_without_the_callback_lock_held() {
         let shared = Arc::new(WebSocketShared::new());
         let observed = Arc::new(AtomicBool::new(false));
         let hook_shared = Arc::downgrade(&shared);
         let hook_observed = Arc::clone(&observed);
-        *lock(&shared.event_callback) = Some(Arc::new(move || {
+        lock(&shared.state).event_callback = Some(Arc::new(move || {
             let Some(shared) = hook_shared.upgrade() else {
                 return;
             };
             // A binding hook acquires the host runtime lock here, so the caller
             // must no longer hold `event_callback`.
-            let free = shared.event_callback.try_lock().is_ok();
+            let free = shared.state.try_lock().is_ok();
             hook_observed.store(free, Ordering::Release);
         }));
 
@@ -794,7 +872,7 @@ mod abi_regressions {
         // then described a queue it no longer matched, which is the exact
         // invariant overflow_failure_event_is_accounted_for protects.
         let shared = Arc::new(WebSocketShared::new());
-        *lock(&shared.event_callback) = Some(Arc::new(|| panic!("hook exploded")));
+        lock(&shared.state).event_callback = Some(Arc::new(|| panic!("hook exploded")));
 
         shared.push(WebSocketEvent::Closing, false);
 
@@ -805,6 +883,37 @@ mod abi_regressions {
             "event_bytes must describe the queue that remains"
         );
         assert!(state.terminal, "a callback panic is terminal");
+    }
+
+    #[test]
+    fn closing_and_terminal_fit_after_a_full_payload_queue() {
+        let shared = Arc::new(WebSocketShared::new());
+        for _ in 0..WS_EVENT_COUNT_LIMIT {
+            assert!(!shared.push(
+                WebSocketEvent::Message {
+                    message_type: MessageType::Binary,
+                    final_fragment: true,
+                    data: vec![0; WS_EVENT_BUFFER_LIMIT / WS_EVENT_COUNT_LIMIT],
+                },
+                false
+            ));
+        }
+        let closed = WebSocketEvent::Closed(CloseInfo {
+            was_clean: true,
+            code: 1000,
+            reason: "done".into(),
+        });
+        assert!(!shared.push(WebSocketEvent::Closing, false));
+        assert!(!shared.push(closed.clone(), true));
+        let mut events = WebSocketEvents { shared };
+        assert_eq!(
+            events.drain_ready(WS_EVENT_COUNT_LIMIT).len(),
+            WS_EVENT_COUNT_LIMIT
+        );
+        assert_eq!(events.try_next(), Some(WebSocketEvent::Closing));
+        assert_eq!(events.try_next(), Some(closed));
+        assert_eq!(lock(&events.shared.state).event_bytes, 0);
+        assert!(events.blocking_next().is_none());
     }
 
     #[test]
@@ -823,7 +932,15 @@ mod abi_regressions {
                 false,
             );
         }
-        shared.push(WebSocketEvent::Closing, false);
+        assert!(shared.push(
+            WebSocketEvent::Message {
+                message_type: MessageType::Binary,
+                final_fragment: true,
+                data: vec![1],
+            },
+            false
+        ));
+        assert!(!shared.push(WebSocketEvent::Closing, false));
 
         let state = lock(&shared.state);
         assert_eq!(state.events.len(), 1, "only the failure event survives");
@@ -845,7 +962,7 @@ mod abi_regressions {
         let shared = Arc::new(WebSocketShared::new());
         let panics = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&panics);
-        *lock(&shared.event_callback) = Some(Arc::new(move || {
+        lock(&shared.state).event_callback = Some(Arc::new(move || {
             counter.fetch_add(1, Ordering::SeqCst);
             panic!("hook exploded");
         }));
@@ -855,7 +972,7 @@ mod abi_regressions {
 
         assert_eq!(panics.load(Ordering::SeqCst), 1, "the hook ran once");
         assert!(
-            lock(&shared.event_callback).is_none(),
+            lock(&shared.state).event_callback.is_none(),
             "the broken hook is dropped so it cannot re-run on every callback"
         );
         let state = lock(&shared.state);

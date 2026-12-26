@@ -96,8 +96,10 @@ alternative is parsing the file on every request, which is what PR3 removes.
 
 **PR4.** The first request to an endpoint still pays for the cache; the
 decision is made before the response exists, so it can only be made from what
-the previous response taught. The key is `(host, path)` with the query folded,
-so `/api/item/1` and `/api/item/2` are one endpoint. A path that mixes 10 KB
+the previous response taught. The original key used the hostname and path.
+As of 2026-12-26 it includes the scheme and effective port as well.
+`/api/item?page=1` and `/api/item?page=2` share a hint within one origin,
+while `/api/item/1` and `/api/item/2` have separate hints. A path that mixes 10 KB
 and 300 KB responses will flip-flop; the remedy is an explicit
 `cache_mode="no_store"` at the call site.
 

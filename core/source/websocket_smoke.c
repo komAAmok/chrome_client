@@ -70,7 +70,8 @@ static void MN_CALL on_message(void *user_data, mn_websocket_t *websocket,
     valid = type == MN_WEBSOCKET_MESSAGE_TEXT && !final && data_length == 4 &&
             memcmp(data, "frag", 4) == 0;
   } else if (index == 1) {
-    valid = type == MN_WEBSOCKET_MESSAGE_CONTINUATION && final &&
+    /* A continuation carries the original message's type at the ABI. */
+    valid = type == MN_WEBSOCKET_MESSAGE_TEXT && final &&
             data_length == 4 && memcmp(data, "ment", 4) == 0;
   } else if (index == 2) {
     static const uint8_t expected[] = {9, 8, 7, 0};
@@ -195,6 +196,11 @@ static void test_validation(mn_engine_t *engine, mn_websocket_config_t config) {
   static const uint8_t invalid_utf8[] = {0xc0, 0x80};
   CHECK(mn_websocket_send(websocket, MN_WEBSOCKET_MESSAGE_TEXT, invalid_utf8,
                           sizeof(invalid_utf8)) == MN_ERROR_INVALID_ARGUMENT);
+  static const uint8_t truncated_utf8[] = {0xe2, 0x82};
+  CHECK(mn_websocket_send(websocket, MN_WEBSOCKET_MESSAGE_TEXT, truncated_utf8,
+                          sizeof(truncated_utf8)) == MN_ERROR_INVALID_ARGUMENT);
+  CHECK(mn_websocket_send(websocket, MN_WEBSOCKET_MESSAGE_CONTINUATION, NULL,
+                          0) == MN_ERROR_INVALID_ARGUMENT);
   CHECK(mn_websocket_close(websocket, 1004, NULL, 0) ==
         MN_ERROR_INVALID_ARGUMENT);
   CHECK(mn_websocket_close(websocket, 1000, "x", 124) ==

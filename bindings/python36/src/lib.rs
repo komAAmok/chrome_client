@@ -75,17 +75,25 @@ type PyRedirect = (i32, Py<PyBytes>, String, String, Vec<(String, String)>);
 /// `(redirect, head)` with exactly one side set, or both `None` on timeout.
 type PyManualWait = (Option<PyRedirect>, Option<PyResponse>);
 
+fn header_pairs(fields: Vec<minicronet::ResponseHeader>) -> Vec<(String, String)> {
+    fields.into_iter().map(|h| (h.name, h.value)).collect()
+}
+
+fn request_headers(headers: Option<Vec<(String, String)>>) -> Vec<Header> {
+    headers
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, value)| Header::new(name, value))
+        .collect()
+}
+
 fn redirect_tuple(py: Python, redirect: Redirect) -> PyRedirect {
     (
         redirect.status_code,
         PyBytes::new(py, &redirect.headers).into(),
         redirect.new_url,
         redirect.new_method,
-        redirect
-            .fields
-            .into_iter()
-            .map(|field| (field.name, field.value))
-            .collect(),
+        header_pairs(redirect.fields),
     )
 }
 
@@ -275,11 +283,7 @@ fn response_parts(response: minicronet::Response) -> (PyResponse, ResponseStream
             status_code: response.status_code,
             headers: response.headers,
             reason_phrase: response.reason_phrase,
-            header_fields: response
-                .header_fields
-                .into_iter()
-                .map(|field| (field.name, field.value))
-                .collect(),
+            header_fields: header_pairs(response.header_fields),
             http_version: http_version_name(response.http_version),
             ech_status: ech_status_name(response.ech_status),
         },
@@ -342,6 +346,26 @@ struct PyWebSocket {
     inner: minicronet::WebSocket,
     events: Mutex<Option<WebSocketEvents>>,
     notify_scheduled: Arc<AtomicBool>,
+}
+
+// WebSockets and HTTP without batch wakeups use the same one-shot signal.
+// Move the owned references into it and only acquire the GIL on the first
+// pending notification. poll_events re-arms before draining the queue.
+fn loop_notifier(
+    scheduled: Arc<AtomicBool>,
+    loop_: PyObject,
+    notify: PyObject,
+) -> Arc<dyn Fn() + Send + Sync> {
+    Arc::new(move || {
+        if scheduled.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        Python::with_gil(|py| {
+            if loop_.call_method1(py, "call_soon_threadsafe", (&notify,)).is_err() {
+                scheduled.store(false, Ordering::Release);
+            }
+        });
+    })
 }
 
 fn websocket_event(py: Python, event: WebSocketEvent) -> PyWebSocketEvent {
@@ -418,6 +442,13 @@ impl PyWebSocket {
 
     fn recv_timeout(&self, py: Python, timeout: Option<f64>) -> PyResult<Option<PyWebSocketEvent>> {
         let timeout = duration(timeout)?;
+        // A burst often leaves the next frame ready. Never wait for another
+        // receiver while holding the GIL. A miss uses the usual blocking path.
+        if let Some(event) = self.events.try_lock().ok().and_then(|mut guard| {
+            guard.as_mut()?.try_next()
+        }) {
+            return Ok(Some(websocket_event(py, event)));
+        }
         let event = py.allow_threads(|| {
             let mut guard = self.events.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let events = guard.as_mut().ok_or_else(|| error("WebSocket is not connected"))?;
@@ -448,52 +479,23 @@ impl PyWebSocket {
     fn is_finished(&self) -> bool {
         self.inner.is_finished()
     }
-    fn start_async(&self, py: Python, loop_: PyObject, notify: PyObject) -> PyResult<()> {
-        let scheduled = Arc::clone(&self.notify_scheduled);
-        let loop_ref = loop_.clone_ref(py);
-        let notify_ref = notify.clone_ref(py);
-        self.inner.set_event_callback(Arc::new(move || {
-            if scheduled.swap(true, Ordering::AcqRel) {
-                return;
-            }
-            Python::with_gil(|py| {
-                if loop_ref
-                    .call_method1(py, "call_soon_threadsafe", (notify_ref.clone_ref(py),))
-                    .is_err()
-                {
-                    scheduled.store(false, Ordering::Release);
-                }
-            });
-        }));
+    fn start_async(&self, loop_: PyObject, notify: PyObject) -> PyResult<()> {
+        self.inner.set_event_callback(loop_notifier(
+            Arc::clone(&self.notify_scheduled), loop_, notify,
+        ));
         self.connect()
     }
     #[args(limit = "64")]
     fn poll_events(&self, py: Python, limit: usize) -> PyResult<Vec<PyWebSocketEvent>> {
         self.notify_scheduled.store(false, Ordering::Release);
-        let mut events = self.events.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let events = events
+        let batch = self.events.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_mut()
-            .ok_or_else(|| error("WebSocket is not connected"))?;
-        let cap = if limit == 0 { 1 } else { limit };
-        let mut drained = Vec::new();
-        let mut terminal = false;
-        while drained.len() < cap {
-            match events.try_next() {
-                Some(event) => {
-                    let event = websocket_event(py, event);
-                    terminal = event.0 == "closed" || event.0 == "error";
-                    drained.push(event);
-                    if terminal {
-                        break;
-                    }
-                }
-                None => break,
-            }
-        }
-        if terminal {
+            .ok_or_else(|| error("WebSocket is not connected"))?
+            .drain_ready(limit.max(1));
+        if matches!(batch.last(), Some(WebSocketEvent::Closed(_) | WebSocketEvent::Failure(_))) {
             self.inner.clear_event_callback();
         }
-        Ok(drained)
+        Ok(batch.into_iter().map(|event| websocket_event(py, event)).collect())
     }
 }
 
@@ -512,11 +514,7 @@ impl PyRequest {
         // manual mode the response never arrives until `follow_redirect`, so the
         // hop has to reach the caller as an event of its own.
         if let Some(hop) = self.inner.take_redirect() {
-            let fields = hop
-                .fields
-                .into_iter()
-                .map(|field| (field.name, field.value))
-                .collect();
+            let fields = header_pairs(hop.fields);
             return Ok(Some((
                 "redirect",
                 hop.status_code,
@@ -556,11 +554,7 @@ impl PyRequest {
                     // event, because the response head they came from is consumed
                     // right here. Protocol and ECH metadata are stashed with
                     // the head so the facade fetches both with one native call.
-                    let fields = response
-                        .header_fields
-                        .into_iter()
-                        .map(|header| (header.name, header.value))
-                        .collect();
+                    let fields = header_pairs(response.header_fields);
                     (
                         "response",
                         response.status_code,
@@ -668,10 +662,7 @@ impl PyRequest {
     /// The parsed header fields of the response head, duplicates preserved.
     fn header_fields(&self) -> Option<Vec<(String, String)>> {
         self.inner.response_head().map(|head| {
-            head.header_fields
-                .into_iter()
-                .map(|field| (field.name, field.value))
-                .collect()
+            header_pairs(head.header_fields)
         })
     }
 
@@ -877,28 +868,15 @@ impl PyRequest {
     #[args(batch = "true")]
     fn attach_async(
         &self,
-        py: Python,
+        _py: Python,
         loop_: PyObject,
         notify: PyObject,
         batch: bool,
     ) {
         let _ = batch;
-        let scheduled = Arc::clone(&self.notify_scheduled);
-        let loop_ref = loop_.clone_ref(py);
-        let notify_ref = notify.clone_ref(py);
-        self.inner.set_event_callback(Arc::new(move || {
-            if scheduled.swap(true, Ordering::AcqRel) {
-                return;
-            }
-            Python::with_gil(|py| {
-                if loop_ref
-                    .call_method1(py, "call_soon_threadsafe", (notify_ref.clone_ref(py),))
-                    .is_err()
-                {
-                    scheduled.store(false, Ordering::Release);
-                }
-            });
-        }));
+        self.inner.set_event_callback(loop_notifier(
+            Arc::clone(&self.notify_scheduled), loop_, notify,
+        ));
     }
 
     #[args(limit = "64")]
@@ -1214,11 +1192,7 @@ impl PyEngine {
         };
         config.request_context = RequestContext::parse(request_context.as_deref()).map_err(error)?;
         config.suppressed_headers = suppressed_headers.unwrap_or_default();
-        config.headers = headers
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(name, value)| Header::new(name, value))
-            .collect();
+        config.headers = request_headers(headers);
         let inner = if chunked {
             config.upload = Upload::Chunked;
             self.inner.request(config)
@@ -1261,11 +1235,7 @@ impl PyEngine {
         close_timeout: Option<f64>,
     ) -> PyResult<PyWebSocket> {
         let mut config = WebSocketConfig::new(url, origin);
-        config.headers = headers
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(name, value)| Header::new(name, value))
-            .collect();
+        config.headers = request_headers(headers);
         config.protocols = protocols.unwrap_or_default();
         config.timeout = duration(timeout)?;
         // ABI 18. None keeps the v17 behaviour exactly: no send-queue bound and

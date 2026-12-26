@@ -6,8 +6,8 @@
   "target": "linux-arm64",
   "triple": "aarch64-unknown-linux-gnu",
   "library": "libminicronet.so",
-  "sha256": "1ed79799849541f467509994ee864dbf4266d78c247094ab62a822c1e5595465",
-  "size_bytes": 8557512,
+  "sha256": "cc030f91ef1cee666867a003627791115058718f1cf419e5907e3eca5f60859b",
+  "size_bytes": 8558280,
   "runtime_dependencies": [
     "libc.so.6",
     "libdl.so.2",
@@ -19,5 +19,5 @@
     "libpthread.so.0",
     "ld-linux-aarch64.so.1"
   ],
-  "core_sources_sha256": "81f7653caeb73b0b7dea0bd0364c92b63311bbb5d526a8c8fdc7b6cc5f8ec9b7"
+  "core_sources_sha256": "c0a8f3f1b7d125901a3e79dbee6f80330e8318105c096693e775c647c1898991"
 }

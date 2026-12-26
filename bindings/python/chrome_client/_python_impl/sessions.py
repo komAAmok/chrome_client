@@ -33,14 +33,14 @@ except ImportError:  # Python 3.6
 
 from . import multipart as _multipart
 from ._native import native as _native
-from .browser_headers import (browser_headers, default_accept_language,
+from .browser_headers import (_effective_platform, browser_headers, default_accept_language,
                               full_header_order as browser_header_order)
 from .auth import build_auth
 from .cookies import RequestsCookieJar, cookiejar_from_dict, merge_cookies
 from .engine import (CAPABILITY_QUIC_PROXY, DEFAULT_MAX_ENGINES,
                      EngineCache, EngineConfig, EngineSlot, SessionBinding,
                      capabilities)
-from .exceptions import (InvalidProxyURL, InvalidURL, ProxyError,
+from .exceptions import (ImpersonateError, InvalidProxyURL, InvalidURL, ProxyError,
                          RequestException, ResponseTooLarge, SessionClosed,
                          SSLError, Timeout, TooManyRedirects,
                          UnsupportedFeature, map_native_error)
@@ -163,6 +163,17 @@ def _websocket_http_url(url):
     if url.startswith("ws://"):
         return "http://" + url[len("ws://"):]
     return url
+
+
+def _http_origin(parts):
+    """Origin identity for adapter redirects and per-endpoint size hints."""
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    if port is None:
+        port = {"http": 80, "https": 443}.get(parts.scheme)
+    return parts.scheme, parts.hostname or "", port
 
 
 def _default_websocket_origin(url):
@@ -644,13 +655,10 @@ def _apply_header_policy(headers, policy, sink):
         return headers
     clean_key = None
     if isinstance(headers, Headers):
-        # ``Headers._list`` already stores lower-case names. A profile block
-        # therefore has a cheap stable signature that avoids calling the Core
-        # once per field on every request. Only clean results are memoized; a
-        # request that contains a removable field still executes the original
-        # counting and filtering path below.
-        clean_key = (policy, tuple(entry[0] for entry in headers._list),
-                     tuple(headers._deleted))
+        # Disposition only depends on the name. The lookup index already
+        # contains each lower-case name once. Only clean results are cached,
+        # so repeated rejected fields still count individually below.
+        clean_key = (policy, tuple(headers._store), tuple(headers._deleted))
         if clean_key in _HEADER_POLICY_CLEAN_CACHE:
             return headers
     if policy == "drop":
@@ -665,7 +673,7 @@ def _apply_header_policy(headers, policy, sink):
         sink[lowered] = sink.get(lowered, 0) + 1
     removals = [name for name in headers.deleted_names
                 if matches(_header_flags(name))]
-    if policy == "drop" and not removals:
+    if policy == "drop" and removed and not removals:
         # The Core removes these names; the facade only counts them.
         return headers
     if not removed and not removals:
@@ -817,7 +825,7 @@ def _reject_core_owned_removals(headers):
         UnsupportedFeature: A removal was requested for a header whose value the
             Core produces. The message names the headers and what to do instead.
     """
-    if headers is None:
+    if headers is None or (type(headers) is Headers and not headers._deleted):
         return
     removed = sorted(name for name in headers.deleted_names
                      if not _header_flags(name) & _HEADER_REMOVABLE)
@@ -1873,6 +1881,12 @@ def merge_setting(request_setting, session_setting, dict_class=CaseInsensitiveDi
         return session_setting
     if not (isinstance(session_setting, Mapping) and isinstance(request_setting, Mapping)):
         return request_setting
+    if dict_class is Headers and isinstance(session_setting, Headers):
+        # Flattening either side to mapping items loses duplicate fields and
+        # deletions. update() also clears a removal when a field is restored.
+        merged = session_setting.copy()
+        merged.update(request_setting)
+        return merged
     # The normal request path carries an empty params mapping on both sides.
     # Avoid materializing two temporary key/value lists for a merge that has no
     # entries. Headers with recorded deletions must keep the full path because
@@ -2169,6 +2183,10 @@ class _SyncBodyReader(object):
                     "been cancelled. Use 'with session.get(url, stream=True) as "
                     "response:' or call response.close().",
                     ResourceWarning, stacklevel=2)
+        except Exception:
+            # Promoting ResourceWarning to an exception must not skip cleanup.
+            pass
+        try:
             # ``cancel=not self._exhausted``: an exhausted body has already
             # reached the terminal callback, where the ABI answers
             # MN_ERROR_INVALID_STATE -- a round trip that buys nothing and that
@@ -2176,6 +2194,75 @@ class _SyncBodyReader(object):
             self.close(cancel=not self._exhausted)
         except Exception:
             pass
+
+
+class _SessionGate(object):
+    """A session-wide permit count with FIFO waiters on their own loops.
+
+    A fresh asyncio.Semaphore for each loop lets both loops spend the entire
+    budget. Only the waiting Futures are loop-specific. No loop needs to be
+    running on behalf of another, and the uncontended path creates no Future.
+    """
+
+    __slots__ = ("_value", "_waiters", "_lock")
+
+    def __init__(self, value):
+        if value < 0:
+            raise ValueError("Semaphore initial value must be >= 0")
+        self._value = value
+        self._waiters = OrderedDict()
+        self._lock = threading.Lock()
+
+    async def acquire(self, loop):
+        with self._lock:
+            if self._value:
+                self._value -= 1
+                return
+            waiter = loop.create_future()
+            self._waiters[waiter] = loop
+        try:
+            await waiter
+        except BaseException:
+            with self._lock:
+                self._waiters.pop(waiter, None)
+            # A cancelled Future was never granted a permit. If delivery
+            # already succeeded but this task did not resume, pass it on.
+            if not waiter.done():
+                waiter.cancel()
+            elif not waiter.cancelled():
+                self.release()
+            raise
+
+    def _deliver(self, waiter):
+        if waiter.cancelled():
+            self.release()
+        else:
+            waiter.set_result(None)
+
+    def release(self):
+        while True:
+            with self._lock:
+                if not self._waiters:
+                    self._value += 1
+                    return
+                waiter, loop = self._waiters.popitem(last=False)
+            if waiter.cancelled() or loop.is_closed():
+                continue
+            try:
+                running = getattr(asyncio, "get_running_loop", None)
+                current = running() if running is not None else None
+            except RuntimeError:  # e.g. release from a GC thread
+                current = None
+            if current is loop:
+                waiter.set_result(None)
+            else:
+                try:
+                    loop.call_soon_threadsafe(self._deliver, waiter)
+                except RuntimeError:
+                    if loop.is_closed():
+                        continue
+                    raise
+            return
 
 
 class _StreamPermit(object):
@@ -2680,6 +2767,17 @@ class _RequestExecution(object):
         self.options = options
         self.discard = discard
         self.slot = lease.slot
+        # A stream may have waited for admission while the session changed.
+        # Check the actual lease before writing cookies or starting any I/O.
+        platform = prepared._prepared_platform
+        if platform is not None:
+            config = self.slot.config
+            if (config.impersonate != prepared._prepared_profile or
+                    (config.platform != platform and
+                     _effective_platform(config.platform) != _effective_platform(platform))):
+                raise ImpersonateError(
+                    "the engine profile or platform conflicts with the prepared headers. "
+                    "Prepare a new request for the selected identity")
         self.written = ()
         self.previous = ()
         self.throwaway = False
@@ -2739,6 +2837,12 @@ class _RequestExecution(object):
     def new_response(self, async_mode=False):
         """Creates the response shell; the driver picks its blocking model."""
         return self.session._new_response(async_mode=async_mode)
+
+    def transfer_stream(self):
+        """The reader now owns both the pin and any one-shot retirement."""
+        if self.lease is not None:
+            self.lease.transfer()
+            self.throwaway = False
 
     def finalize(self, response, status_code, raw_headers, hops, body=None,
                  http_version=None, header_fields=None, reason_phrase=None,
@@ -3188,11 +3292,8 @@ class BaseSession(object):
         self._header_allow = _normalize_header_allow(header_allow)
         self._dropped_headers = {}
         #: Compiled header results, keyed by everything that decides them.
-        #: See :meth:`_header_cache_key`; the value is ``(entries, store,
-        #: deleted, header_order, core_context, suppressed, policy_clean_for)``.
-        #: The two header containers are immutable
-        #: snapshots; each hit clones them before handing the result to a
-        #: request, so no mutable ``Headers`` object is shared across requests.
+        #: Each hit copies the lookup index and field list into private
+        #: containers and shares only immutable wire pairs and metadata.
         self._header_cache = OrderedDict()
         #: OrderedDict is not safe when one synchronous Session is shared by
         #: worker threads. Keep the lock around short LRU operations only;
@@ -3220,7 +3321,7 @@ class BaseSession(object):
                 raise ValueError("cache_max_bytes must be a positive integer "
                                  "or None")
         self.cache_max_bytes = cache_max_bytes
-        #: ``(host, path) -> body size last seen``, bounded by _CACHE_HINT_SIZE.
+        #: ``(origin, path) -> body size last seen``, bounded by _CACHE_HINT_SIZE.
         # Sessions without this optional policy do not need a hint container.
         self._body_size_hint = OrderedDict() if cache_max_bytes is not None else None
         self._body_size_hint_lock = threading.Lock()
@@ -3546,7 +3647,11 @@ class BaseSession(object):
         if auth is None and self.trust_env:
             auth = get_netrc_auth(request.url)
         prepared = PreparedRequest()
-        prepared_params = merge_setting(request.params, self.params, dict_class=dict)
+        params = request.params
+        defaults = self.params
+        prepared_params = (None if type(params) is dict and not params
+                           and type(defaults) is dict and not defaults else
+                           merge_setting(params, defaults, dict_class=dict))
         prepared_url = build_url(self._absolute_url(request.url), prepared_params)
         # Header planning and final preparation share this normalized URL. This
         # avoids re-coercing bytes/custom inputs and keeps URL errors owned by
@@ -3560,6 +3665,15 @@ class BaseSession(object):
         prepared.header_order = (getattr(request, "header_order", None)
                                  or self.header_order)
         prepared.quote = getattr(request, "quote", None)
+        # The already prepared fields and the transport selected on resend
+        # have to use the same profile, including an explicit bare transport.
+        profile = getattr(request, "_resolved_profile", None)
+        if profile is None:
+            supplied = getattr(request, "impersonate", None)
+            profile = normalize_impersonate(self.impersonate if supplied is None else supplied)
+        prepared._prepared_profile = profile or ""
+        if profile and self.default_headers:
+            prepared._prepared_platform = self.platform
         headers = self._browser_headers(request, prepared)
         # A removal recorded on the session object reached no check at all: the
         # merge below only copies the *caller's* deletion record, so
@@ -3599,7 +3713,7 @@ class BaseSession(object):
         return prepared
 
     def _cache_hint_key(self, url):
-        """Returns the cache-hint key for *url*: host and path, no query.
+        """Returns the cache-hint key for *url*: origin and path, no query.
 
         Query strings separate pages of one endpoint, and the hint answers "is
         this endpoint big", so collapsing them keeps one entry per endpoint
@@ -3609,10 +3723,11 @@ class BaseSession(object):
             url: The request URL.
 
         Returns:
-            A ``(host, path)`` tuple.
+            A ``(origin, path)`` tuple or None for an invalid port.
         """
         parsed = urlsplit(str(url))
-        return (parsed.hostname or "", parsed.path or "/")
+        origin = _http_origin(parsed)
+        return (origin, parsed.path or "/") if origin is not None else None
 
     def _effective_cache_mode(self, url, requested):
         """Returns the Core cache mode for one request.
@@ -3636,8 +3751,9 @@ class BaseSession(object):
         """
         if requested is not None or self.cache_max_bytes is None:
             return requested
+        key = self._cache_hint_key(url)
         with self._body_size_hint_lock:
-            size = self._body_size_hint.get(self._cache_hint_key(url))
+            size = self._body_size_hint.get(key)
         if size is not None and size > self.cache_max_bytes:
             return "no_store"
         return requested
@@ -3652,6 +3768,8 @@ class BaseSession(object):
         if self.cache_max_bytes is None or not size:
             return
         key = self._cache_hint_key(url)
+        if key is None:
+            return
         with self._body_size_hint_lock:
             hints = self._body_size_hint
             hints[key] = size
@@ -3706,14 +3824,12 @@ class BaseSession(object):
         if request_context is not None and type(request_context) is not str:
             return None
         key = (
-            self.impersonate,
+            prepared._prepared_profile,
             bool(self.default_headers),
             self._accept_language_state,
-            self.platform,
+            prepared._prepared_platform or self.platform,
             session_headers._cache_token,
             session_headers._version,
-            getattr(request, "impersonate", None),
-            bool(getattr(request, "_profile_explicit", False)),
             prepared.header_order,
             request.method.upper() if request.method else "GET",
             request_context,
@@ -3753,10 +3869,7 @@ class BaseSession(object):
         if (request.headers is None and not self.headers
                 and not self.headers.deleted_names
                 and self.default_headers and not prepared.header_order):
-            if getattr(request, "_profile_explicit", False):
-                profile = getattr(request, "impersonate", None)
-            else:
-                profile = getattr(request, "impersonate", None) or self.impersonate
+            profile = prepared._prepared_profile
             requested_context = getattr(request, "request_context", None)
             legacy_context = (isinstance(requested_context, str)
                               and requested_context.strip().lower().replace("-", "_")
@@ -3766,8 +3879,6 @@ class BaseSession(object):
         static_shape = (
             request.headers is None
             and getattr(request, "request_context", None) is None
-            and not getattr(request, "_profile_explicit", False)
-            and getattr(request, "impersonate", None) is None
             and not prepared.header_order
             and (request.method or "GET").upper() == "GET"
             and request.json is None
@@ -3776,8 +3887,8 @@ class BaseSession(object):
         if static_shape:
             session_headers = self.headers
             signature = (
-                self.impersonate, bool(self.default_headers),
-                self._accept_language_state, self.platform,
+                prepared._prepared_profile, bool(self.default_headers),
+                self._accept_language_state, prepared._prepared_platform or self.platform,
                 session_headers._cache_token, session_headers._version,
                 self.header_order,
             )
@@ -3808,7 +3919,7 @@ class BaseSession(object):
                     if cached is not None:
                         cache.move_to_end(key)
             if cached is not None:
-                (entries, store_items, deleted, order, core_context,
+                (entries, store, pairs, deleted, order, core_context,
                  core_suppressed, policy_clean_for) = cached
                 prepared.header_order = order
                 prepared._core_request_context = core_context
@@ -3818,12 +3929,13 @@ class BaseSession(object):
                 # entries it keeps coming back to and pay a miss on every one
                 # of them; the bound stays the same either way.
                 return Headers._from_cached(
-                    entries, store_items, deleted=deleted, isolated=True,
+                    entries, store, pairs, deleted=deleted, isolated=True,
                     policy_clean_for=policy_clean_for)
         headers = self._browser_headers_uncached(request, prepared, data_body)
         if key is not None and headers is not None:
             snapshot = (tuple(headers._list),
-                        tuple(headers._store.items()),
+                        headers._store.copy(),
+                        tuple(headers.multi_items()),
                         tuple(headers.deleted_names),
                         prepared.header_order,
                         getattr(prepared, "_core_request_context", None),
@@ -3875,14 +3987,8 @@ class BaseSession(object):
             The merged :class:`Headers`.
         """
         explicit_header_order = bool(prepared.header_order)
-        if getattr(request, "_profile_explicit", False):
-            # A per-call ``impersonate=""`` is an explicit request for the bare
-            # transport, not an omitted option.  It normalises to None, so the
-            # truthiness fallback below would silently put the session's
-            # profile back and serve its captured headers on a bare engine.
-            profile = getattr(request, "impersonate", None)
-        else:
-            profile = getattr(request, "impersonate", None) or self.impersonate
+        profile = prepared._prepared_profile or None
+        platform = prepared._prepared_platform or self.platform
         # ``merge_setting`` implements requests' "a None value deletes a key" by
         # dropping the entry, which also erases the caller's *intent* to delete.
         # Without collecting it first, ``headers={"Sec-Fetch-User": None}`` did
@@ -3922,7 +4028,7 @@ class BaseSession(object):
                 # normal family requests already get the immutable captured
                 # block from Core and avoid per-request metadata work.
                 from .impersonate import _family_profile
-                family_row = _family_profile(profile, self.platform) or {}
+                family_row = _family_profile(profile, platform) or {}
                 family_names = tuple(name.lower() for name in family_row.get(
                     "header_names", ()))
                 suppressed.update(family_names)
@@ -3984,7 +4090,7 @@ class BaseSession(object):
         # stay out of the way, which is exactly what a falsy override does in
         # ``browser_headers``. A branch here used to rewrite falsy to ``None``,
         # which cannot change the pair list -- only the memo key.
-        captured = browser_headers(profile, language, self.platform)
+        captured = browser_headers(profile, language, platform)
         if not captured:
             if isinstance(caller, Headers):
                 caller._validated = True
@@ -4016,7 +4122,7 @@ class BaseSession(object):
             # The result is newly allocated from the captured profile and the
             # caller's values, so PreparedRequest may own it directly.
             result._isolated = True
-            if (not caller and self.header_policy == "compat"
+            if (self.header_policy == "compat"
                     and not result.deleted_names
                     and all(_header_flags(name) & _HEADER_SETTABLE
                             for _lowered, name, _value in result._list)):
@@ -5462,22 +5568,8 @@ class BaseSession(object):
         scheme change, and comparing netloc strings missed the default-port
         spellings (``example.com`` vs ``example.com:80``).
         """
-        left = urlsplit(first)
-        right = urlsplit(second)
-        if (left.hostname or "").lower() != (right.hostname or "").lower():
-            return False
-        if left.scheme.lower() != right.scheme.lower():
-            return False
-
-        def port(parts):
-            try:
-                return parts.port
-            except ValueError:
-                return None
-
-        defaults = {"http": 80, "https": 443}
-        return ((port(left) or defaults.get(left.scheme.lower()))
-                == (port(right) or defaults.get(right.scheme.lower())))
+        left = _http_origin(urlsplit(first))
+        return left is not None and left == _http_origin(urlsplit(second))
 
     def _adapter_prepare_request(self, request):
         """Returns *request* with the Cookie header this session would send.
@@ -5579,7 +5671,12 @@ class BaseSession(object):
         without this shared tail its response skipped both the ``response``
         hook and ``raise_for_status=True``.
         """
-        response = self._dispatch_hooks(response, prepared)
+        try:
+            response = self._dispatch_hooks(response, prepared)
+        except BaseException:
+            if options.get("stream") and isinstance(response, Response):
+                response.close()
+            raise
         raise_flag = options.get("raise_for_status")
         if self.raise_for_status if raise_flag is None else raise_flag:
             response.raise_for_status()
@@ -5704,13 +5801,13 @@ class BaseSession(object):
         # passing the raw string to default_priority() made the second spelling
         # miss the 124+ boundary, so the same profile sent a different H2
         # priority depending on how the caller wrote its name.
-        per_call_supplied = impersonate is not None
-        normalized_impersonate = (normalize_impersonate(impersonate)
-                                  if per_call_supplied else None)
-        priority_profile = (normalized_impersonate
-                            if per_call_supplied else self.impersonate)
+        priority_profile = normalize_impersonate(
+            self.impersonate if impersonate is None else impersonate)
+        # Bind the header plan, priority and engine to one snapshot. An auth
+        # hook can change the session between preparation and admission.
+        request._resolved_profile = priority_profile or ""
         options = {
-            "impersonate": impersonate,
+            "impersonate": request._resolved_profile,
             "proxy": proxy,
             "proxies": proxies,
             "verify": verify,
@@ -5738,20 +5835,8 @@ class BaseSession(object):
             "raise_for_status": raise_for_status,
             "discard_cookies": discard_cookies,
         }
-        # A per-call ``impersonate=`` names the profile THIS request runs under,
-        # and the captured header set is part of the profile, so it has to reach
-        # ``_browser_headers`` -- which reads the profile off the Request, not
-        # off the options. Until now the value lived only in ``options``: it
-        # reached the engine, so TLS/ALPN followed the per-call profile, while
-        # the headers did not. Stamped here, the one place both sessions pass
-        # through, so the two cannot disagree.
         if impersonate is not None:
-            # Remember that the caller named a profile explicitly. A blank
-            # value normalises to None, which is the "bare transport" request;
-            # without this marker ``_browser_headers`` would read that None as
-            # "not supplied" and fall back to the session's profile.
-            request._profile_explicit = True
-            request.impersonate = normalized_impersonate
+            request.impersonate = priority_profile
         return request, self._apply_session_defaults(options)
 
     def _open_websocket(self, url, origin, headers, timeout, proxy, proxies,
@@ -5770,8 +5855,8 @@ class BaseSession(object):
         # and the handshake is a normal TLS connection from the Core's point of
         # view, so the same per-(host, port) registration applies.
         self._register_client_cert(slot, url)
-        merged = Headers(self.headers)
-        if headers:
+        merged = self.headers.copy() if isinstance(self.headers, Headers) else Headers(self.headers)
+        if headers is not None:
             merged.update(headers)
         forbidden = _forbidden_ws_headers(merged)
         if forbidden:
@@ -5809,7 +5894,7 @@ class BaseSession(object):
             resolved["allow_redirects"] = self.allow_redirects
         return resolved
 
-    def _with_session_defaults(self, options):
+    def _with_session_defaults(self, options, request=None):
         """Fills in the session-level defaults a direct ``send()`` bypasses.
 
         ``request()`` resolves these in :meth:``_prepare_call``, but the
@@ -5827,7 +5912,22 @@ class BaseSession(object):
         body, while the synchronous twin raised ``Timeout`` and
         ``ResponseTooLarge`` for the same input. One definition, two callers.
         """
-        return self._apply_session_defaults(dict(options))
+        resolved = self._apply_session_defaults(dict(options))
+        profile = getattr(request, "_prepared_profile", None)
+        override = resolved.get("impersonate")
+        if override is not None:
+            override = normalize_impersonate(override) or ""
+            if getattr(request, "_prepared_platform", None) is not None and override != profile:
+                raise ImpersonateError(
+                    "impersonate conflicts with the prepared headers. "
+                    "Prepare a new request for the selected profile")
+            profile = override
+        if profile is None:
+            profile = normalize_impersonate(self.impersonate) or ""
+        resolved["impersonate"] = profile
+        if resolved.get("priority") is None:
+            resolved["priority"] = default_priority(profile or None)
+        return resolved
 
     @staticmethod
     def _validate_send_options(options):
@@ -5952,7 +6052,7 @@ class Session(BaseSession):
             # cannot inherit the shortcut.
             request._session_defaults_resolved = False
         else:
-            options = self._with_session_defaults(options)
+            options = self._with_session_defaults(options, request)
         adapter = self.get_adapter(request.url)
         if not self._uses_core_adapter(adapter):
             # A custom adapter is another transport, but it is still reached
@@ -6149,40 +6249,46 @@ class Session(BaseSession):
             if isinstance(error, RuntimeError) and not isinstance(error, RequestException):
                 raise map_native_error(error, request=prepared)
             raise
-        hops = native.take_redirects()
-        response = execution.new_response()
+        reader = None
         try:
+            hops = native.take_redirects()
+            response = execution.new_response()
             if stream:
-                # The body outlives this frame, so the pin goes with it: without
-                # the transfer, a streamed response reported inflight=0 while the
-                # consumer was still reading, and an eviction in that window was
-                # counted as free (deferred=0).
-                if lease is not None:
-                    lease.transfer()
-                response._body_reader = _SyncBodyReader(native, limit, lease)
-            elif limit is None:
-                # `start_and_read` already drained it; `body` stays None on the
-                # streaming and capped paths, which do not reach this branch.
-                response.content = body if body is not None else native.read_body()
-                native.detach_callback()
+                reader = _SyncBodyReader(native, limit, lease)
+                execution.transfer_stream()
+                response._body_reader = reader
             else:
-                response.content = b"".join(_SyncBodyReader(native, limit))
-        except RuntimeError as error:
-            native.detach_callback()
-            raise map_native_error(error, request=prepared)
-        callback = options.get("content_callback")
-        if callback is not None and not stream:
-            callback(response.content)
-        # `head` is the Core's own response object; it carries the protocol the
-        # connection actually used. It is None only on the paths that never got
-        # a header block, where _finalize falls back to the status line.
-        negotiated = getattr(head, "http_version", None) if head is not None else None
-        fields = getattr(head, "header_fields", None) if head is not None else None
-        reason = getattr(head, "reason_phrase", None) if head is not None else None
-        return execution.finalize(
-            response, status_code, raw_headers, hops,
-            http_version=negotiated, header_fields=fields,
-            reason_phrase=reason, ech_status=ech_of(head))
+                try:
+                    if limit is None:
+                        # `start_and_read` already drained it; `body` stays None on the
+                        # streaming and capped paths, which do not reach this branch.
+                        response.content = body if body is not None else native.read_body()
+                        native.detach_callback()
+                    else:
+                        response.content = b"".join(_SyncBodyReader(native, limit))
+                except RuntimeError as error:
+                    native.detach_callback()
+                    raise map_native_error(error, request=prepared)
+            callback = options.get("content_callback")
+            if callback is not None and not stream:
+                callback(response.content)
+            # `head` is the Core's own response object; it carries the protocol the
+            # connection actually used. It is None only on the paths that never got
+            # a header block, where _finalize falls back to the status line.
+            negotiated = getattr(head, "http_version", None) if head is not None else None
+            fields = getattr(head, "header_fields", None) if head is not None else None
+            reason = getattr(head, "reason_phrase", None) if head is not None else None
+            return execution.finalize(
+                response, status_code, raw_headers, hops,
+                http_version=negotiated, header_fields=fields,
+                reason_phrase=reason, ech_status=ech_of(head))
+        except BaseException:
+            # A traceback can keep an unreturned response alive indefinitely.
+            if reader is not None:
+                reader.release()
+            elif stream or body is None:
+                _cancel_quietly(native)
+            raise
 
     # -- verbs --------------------------------------------------------------
     def get(self, url, **kwargs):
@@ -6453,27 +6559,17 @@ class AsyncSession(BaseSession):
         )
         self.max_clients = max_clients
         self._gate = None
-        self._gate_loop = None
         self.max_active_streams = max_active_streams
         self._stream_gate = None
-        self._stream_gate_loop = None
+        self._gate_lock = threading.Lock()
 
-    def _semaphore(self, loop):
-        if not self.max_clients:
-            return None
-        if self._gate is None or self._gate_loop is not loop:
-            self._gate = asyncio.Semaphore(self.max_clients)
-            self._gate_loop = loop
-        return self._gate
-
-    def _active_stream_semaphore(self, loop):
-        """Returns the body-lifetime stream budget for this loop, if enabled."""
-        if not self.max_active_streams:
-            return None
-        if self._stream_gate is None or self._stream_gate_loop is not loop:
-            self._stream_gate = asyncio.Semaphore(self.max_active_streams)
-            self._stream_gate_loop = loop
-        return self._stream_gate
+    def _init_gate(self, name, limit):
+        with self._gate_lock:
+            gate = getattr(self, name)
+            if gate is None:
+                gate = _SessionGate(limit)
+                setattr(self, name, gate)
+            return gate
 
     async def request(self, method, url, params=None, data=None, headers=None,
                       cookies=None, files=None, auth=None, timeout=None,
@@ -6511,7 +6607,7 @@ class AsyncSession(BaseSession):
             # marker so a later direct send() cannot bypass session defaults.
             request._session_defaults_resolved = False
         else:
-            options = self._with_session_defaults(options)
+            options = self._with_session_defaults(options, request)
         adapter = self.get_adapter(request.url)
         if not self._uses_core_adapter(adapter):
             response = self._send_through_adapter(request, options)
@@ -6602,14 +6698,14 @@ class AsyncSession(BaseSession):
             # that is waiting for its response head is already an active stream:
             # it holds a lease and a Core request, and it will release the
             # header gate as soon as the head arrives.
-            if stream:
-                stream_gate = self._active_stream_semaphore(loop)
-                if stream_gate is not None:
-                    await stream_gate.acquire()
-                    stream_permit = _StreamPermit(stream_gate)
-            gate = self._semaphore(loop)
-            if gate is not None:
-                await gate.acquire()
+            if stream and self.max_active_streams:
+                stream_gate = self._stream_gate or self._init_gate(
+                    "_stream_gate", self.max_active_streams)
+                await stream_gate.acquire(loop)
+                stream_permit = _StreamPermit(stream_gate)
+            if self.max_clients:
+                gate = self._gate or self._init_gate("_gate", self.max_clients)
+                await gate.acquire(loop)
                 gate_acquired = True
             lease = self._lease(prepared.url, options.get("impersonate"),
                                 options.get("proxy"), options.get("proxies"),
@@ -6702,18 +6798,8 @@ class AsyncSession(BaseSession):
         timeout = _split_timeout(options.get("timeout"))
         follow = execution.follow
         native = execution.native_request()
-        # ABI 16: one coalesced wakeup for a batch instead of one per request.
-        # Registration is per engine and loop; the extension keeps the target
-        # callable and pending queue alive while requests add their tokens.
-        batch_register = getattr(slot.engine, "set_wakeup_batch", None)
-        if _WAKEUP_BATCH_DISABLED:
-            batch_register = None
-        if batch_register is not None and slot._batch_loop is not loop:
-            # Once per engine and loop: the Core keeps the consumer address, so
-            # re-registering per request would free the previous one while a
-            # queued batch may still be about to call it.
-            batch_register(loop, _batch_drain)
-            slot._batch_loop = loop
+        batch = (not stream and not prepared.stream_body and not _WAKEUP_BATCH_DISABLED
+                 and slot.use_wakeup_batch(loop, _batch_drain))
         state = _AsyncState(native, loop, stream, limit, timeout, follow)
         try:
             if prepared.stream_body:
@@ -6729,7 +6815,7 @@ class AsyncSession(BaseSession):
                 # deadlocks the reader. Measured: with batching on, the async
                 # streaming-body test never completes. So a stream keeps the
                 # per-request wakeup.
-                native.start_async(loop, state.notify, not stream)
+                native.start_async(loop, state.notify, batch)
         except BaseException as error:
             # Only ``RuntimeError`` was caught here, so an ``OSError`` from the
             # caller's async body iterator -- and ``CancelledError``, which is
@@ -6743,50 +6829,39 @@ class AsyncSession(BaseSession):
             if isinstance(error, RuntimeError) and not isinstance(error, RequestException):
                 raise map_native_error(error, request=prepared)
             raise
+        reader = None
         try:
             if stream:
                 await self._await_headers(state)
             else:
                 await state.future
-        except asyncio.CancelledError:
-            state.finish(cancel=True)
-            raise
+            response = execution.new_response(async_mode=True)
+            if stream:
+                reader = _AsyncBodyReader(state, limit, lease, stream_permit=stream_permit)
+                execution.transfer_stream()
+                if stream_permit is not None:
+                    stream_permit.transfer()
+                response._async_body_reader = reader
+            else:
+                response.content = b"".join(state.body) if state.body is not None else b""
+                # The joined bytes now own the response body; release all per-chunk
+                # objects before callbacks run or the response is returned.
+                if state.body is not None:
+                    state.body.clear()
+                state.finish()
+                callback = options.get("content_callback")
+                if callback is not None:
+                    callback(response.content)
+            return execution.finalize(
+                response, state.status, state.raw_headers, state.hops,
+                http_version=state.http_version, header_fields=state.header_fields,
+                reason_phrase=state.reason_phrase, ech_status=state.ech_status)
         except BaseException:
-            state.finish(cancel=True)
+            if reader is None:
+                state.finish(cancel=True)
+            else:
+                reader.release_without_loop(cancel=True)
             raise
-        response = execution.new_response(async_mode=True)
-        if stream:
-            # Always hand a streaming response its reader, exactly as the
-            # synchronous path does. The condition used to be `stream and
-            # follow`, so with allow_redirects=False (manual redirect mode) the
-            # body was read eagerly
-            # from ``state.body`` -- which is None in streaming mode -- and the
-            # response silently came back empty. The reader waits on the same
-            # state, so it is correct for both redirect modes.
-            if lease is not None:
-                # Same transfer as the synchronous path: the reader owns the
-                # pin until the body ends.
-                lease.transfer()
-            response._async_body_reader = _AsyncBodyReader(
-                state, limit, lease, stream_permit=stream_permit)
-            if stream_permit is not None:
-                # The reader now owns the body-lifetime slot.  _send_once's
-                # cleanup sees ``transferred`` and leaves it alone.
-                stream_permit.transfer()
-        else:
-            response.content = b"".join(state.body) if state.body is not None else b""
-            # The joined bytes now own the response body; release all per-chunk
-            # objects before callbacks run or the response is returned.
-            if state.body is not None:
-                state.body.clear()
-            state.finish()
-            callback = options.get("content_callback")
-            if callback is not None:
-                callback(response.content)
-        return execution.finalize(
-            response, state.status, state.raw_headers, state.hops,
-            http_version=state.http_version, header_fields=state.header_fields,
-            reason_phrase=state.reason_phrase, ech_status=state.ech_status)
 
     @staticmethod
     async def _await_headers(state):

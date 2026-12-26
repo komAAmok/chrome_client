@@ -37,8 +37,9 @@ behavior fails closed instead of silently using current Chromium defaults.
   With `allow_redirects=False`, a direct final response keeps the header fields,
   reason phrase, HTTP version and ECH status supplied by Core.
 - `cache_max_bytes` selects `no_store` for subsequent requests when the most
-  recent complete, nonempty 2xx body for the final hostname and path exceeded
-  that threshold. An explicit `cache_mode` wins. A streamed body updates the
+  recent complete, nonempty 2xx body for the final origin and path exceeded
+  that threshold. The origin includes the scheme, hostname and effective port.
+  Query parameters share one hint. An explicit `cache_mode` wins. A streamed body updates the
   hint at EOF. Early close and read errors leave it unchanged. Use
   `max_response_bytes` to limit the current response.
 - Chromium `CookieMonster` owns cookie parsing, selection, storage, and

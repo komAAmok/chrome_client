@@ -132,13 +132,19 @@ def unquote_unreserved(uri):
     return "".join(parts)
 
 
+_SAFE_WITHOUT_PERCENT = "!#$&'()*+,/:;=?@[]~"
+_NEEDS_REQUOTE = re.compile(
+    "[^" + re.escape("".join(sorted(UNRESERVED_SET)) + _SAFE_WITHOUT_PERCENT) + "]").search
+
+
 def requote_uri(uri):
-    safe_with_percent = "!#$%&'()*+,/:;=?@[]~"
-    safe_without_percent = "!#$&'()*+,/:;=?@[]~"
+    # Percent escapes still take the full validation and unquoting path.
+    if type(uri) is str and _NEEDS_REQUOTE(uri) is None:
+        return uri
     try:
-        return quote(unquote_unreserved(uri), safe=safe_with_percent)
+        return quote(unquote_unreserved(uri), safe=_SAFE_WITHOUT_PERCENT + "%")
     except InvalidURL:
-        return quote(uri, safe=safe_without_percent)
+        return quote(uri, safe=_SAFE_WITHOUT_PERCENT)
 
 
 def get_encoding_from_headers(headers):

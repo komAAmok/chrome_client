@@ -78,7 +78,7 @@ class HeaderAppendTests(unittest.TestCase):
         self.assertEqual(sorted(headers.deleted_names), ["x-gone"])
         headers.add("X-Gone", "2")
         self.assertEqual(headers.get_list("X-Gone"), ["2"])
-        self.assertEqual(sorted(headers.deleted_names), ["x-gone"])
+        self.assertFalse(headers.deleted_names)
 
 
 class EnvironmentScanTests(unittest.TestCase):

@@ -24,6 +24,7 @@ import asyncio
 import codecs
 import datetime
 import json as _json
+import operator
 import re
 import threading
 import warnings
@@ -253,7 +254,7 @@ def build_url(url, params, encoding="utf-8"):
     else:
         url = str(url)
     url = url.strip()
-    if ":" in url and not url.lower().startswith("http"):
+    if ":" in url and not url.startswith("http") and url[:4].lower() != "http":
         # Opaque schemes (mailto:, data:) are passed through untouched, as
         # requests does, so the Core can reject them with its own message.
         return url
@@ -386,6 +387,8 @@ class PreparedRequest(object):
     """
 
     _cookies = _LazyDefault(RequestsCookieJar)
+    _prepared_profile = None
+    _prepared_platform = None
 
     def __init__(self):
         self.method = None
@@ -426,7 +429,13 @@ class PreparedRequest(object):
         clone.method = self.method
         clone.url = self.url
         clone.headers = self.headers.copy() if self.headers is not None else None
-        clone._cookies = self._cookies.copy() if self._cookies is not None else None
+        cookies = self.__dict__.get("_cookies")
+        if cookies is not None:
+            clone._cookies = cookies.copy()
+        elif "_cookies" not in self.__dict__:
+            del clone._cookies
+        clone._prepared_profile = self._prepared_profile
+        clone._prepared_platform = self._prepared_platform
         clone._cookie_additions = (list(self._cookie_additions)
                                    if self._cookie_additions is not None else None)
         clone.body = self.body
@@ -661,6 +670,8 @@ class PreparedRequest(object):
         for event, hook in (hooks or {}).items():
             if event not in self.hooks:
                 self.hooks[event] = []
+            if type(hook) is list and not hook:
+                continue
             if callable(hook):
                 self.hooks[event].append(hook)
             elif hasattr(hook, "__iter__"):
@@ -721,6 +732,7 @@ class RawStream(object):
     def __init__(self, response):
         self._response = response
         self._buffer = b""
+        self._offset = 0
         self._iterator = None
         self._closed = False
         self.decode_content = True
@@ -733,23 +745,47 @@ class RawStream(object):
     def read(self, amt=None, decode_content=None, cache_content=False):
         if self._closed:
             return b""
+        if amt is not None and type(amt) is not int:
+            # Reject an invalid size before touching the iterator or cursor.
+            amt = operator.index(amt)
         if amt is not None and amt < 0:
             # urllib3 and ordinary file-like objects read a whole body for a
             # negative size. Slicing with -1 instead returned an empty buffer
             # and left the body untouched.
             amt = None
+        buffer, offset = self._buffer, self._offset
         if amt is None:
-            data = self._buffer + b"".join(self._chunks())
-            self._buffer = b""
-            self._closed = True
+            data = b"".join([buffer[offset:], *self._chunks()])
+            self._discard()
             return data
-        while len(self._buffer) < amt:
-            try:
-                self._buffer += next(self._chunks())
-            except StopIteration:
+        if amt <= len(buffer) - offset:
+            self._offset += amt
+            return buffer[offset:self._offset]
+        # Keep an offset into the one partially read block. Re-slicing the
+        # remainder on tiny reads and growing bytes with += on large reads
+        # both copied the same data repeatedly.
+        parts = [buffer[offset:]] if offset < len(buffer) else []
+        needed = amt - (len(buffer) - offset)
+        self._buffer = b""
+        self._offset = 0
+        for block in self._chunks():
+            if len(block) > needed:
+                parts.append(block[:needed])
+                self._buffer = block
+                self._offset = needed
                 break
-        data, self._buffer = self._buffer[:amt], self._buffer[amt:]
-        return data
+            parts.append(block)
+            needed -= len(block)
+            if not needed:
+                break
+        return b"".join(parts)
+
+    def _discard(self):
+        """Invalidate lookahead when the owning response loses its body."""
+        self._buffer = b""
+        self._offset = 0
+        self._iterator = None
+        self._closed = True
 
     def stream(self, amt=CONTENT_CHUNK_SIZE, decode_content=None):
         while True:
@@ -780,8 +816,9 @@ class RawStream(object):
         return self._closed
 
     def close(self):
-        self._closed = True
-        self._response.close()
+        if not self._closed:
+            self._response.close()
+            self._discard()
 
 
 class Response(object):
@@ -941,8 +978,21 @@ class Response(object):
             if self._body_reader is None:
                 self._content = b""
             else:
-                self._content = b"".join(self._body_reader)
-                self._body_reader = None
+                reader, self._body_reader = self._body_reader, None
+                self._claimed_reader = reader
+                self._content_consumed = True
+                try:
+                    body = b"".join(reader)
+                    if self._claimed_reader is not reader:
+                        raise StreamConsumedError("the response body was closed or replaced")
+                    self._content = body
+                except BaseException:
+                    if self._claimed_reader is reader:
+                        reader.release()
+                    raise
+                finally:
+                    if self._claimed_reader is reader:
+                        self._claimed_reader = None
             self._content_consumed = True
         return self._content
 
@@ -963,6 +1013,9 @@ class Response(object):
         if self._claimed_reader is not None:
             reader, self._claimed_reader = self._claimed_reader, None
             reader.release()
+        if self._raw is not None and isinstance(self._raw, RawStream):
+            self._raw._discard()
+            self._raw = None
 
     @property
     def text(self):
@@ -1243,6 +1296,8 @@ class Response(object):
         if self._claimed_reader is not None:
             reader, self._claimed_reader = self._claimed_reader, None
             reader.release()
+        if self._raw is not None and isinstance(self._raw, RawStream):
+            self._raw._discard()
         self._content_consumed = True
 
     def _release_async_body(self):
@@ -1288,17 +1343,19 @@ class AsyncResponse(Response):
             # Warn before releasing: after the release both reader fields are
             # None, and the state that says whether the body was finished is
             # gone with them.
-            live = [reader for reader in (self._async_body_reader,
-                                          self._claimed_async_reader)
-                    if reader is not None and not reader._closed]
-            if live:
-                warnings.warn(
-                    "unclosed async streaming response: an AsyncResponse was "
-                    "collected without aclose(); its body has been cancelled. "
-                    "Use 'async with session.get(url, stream=True) as response:' "
-                    "or await response.aclose().",
-                    ResourceWarning, stacklevel=2)
-            self._release_async_body()
+            reader = self._async_body_reader or self._claimed_async_reader
+            if reader is None:
+                return
+            try:
+                if not reader._closed:
+                    warnings.warn(
+                        "unclosed async streaming response: an AsyncResponse was "
+                        "collected without aclose(); its body has been cancelled. "
+                        "Use 'async with session.get(url, stream=True) as response:' "
+                        "or await response.aclose().",
+                        ResourceWarning, stacklevel=2)
+            finally:
+                self._release_async_body()
         except Exception:
             # A destructor that raises is reported as "Exception ignored in
             # __del__" and the object still leaks, so failure here is swallowed
@@ -1306,14 +1363,26 @@ class AsyncResponse(Response):
             pass
 
     async def acontent(self):
-        if self._async_body_reader is not None:
-            chunks = []
-            async for chunk in self._async_body_reader:
-                chunks.append(chunk)
-            self._async_body_reader = None
+        if self._async_body_reader is None:
+            return self.content
+        # Claim before the first await, just like aiter_content(). Cancellation
+        # consumes the stream too. Never cache a prefix as a complete response.
+        reader, self._async_body_reader = self._async_body_reader, None
+        self._claimed_async_reader = reader
+        self._content_consumed = True
+        try:
+            chunks = [chunk async for chunk in reader]
+            if self._claimed_async_reader is not reader:
+                raise StreamConsumedError("the response body was closed or replaced")
             self._content = b"".join(chunks)
-            self._content_consumed = True
-        return self.content
+            return self._content
+        except BaseException:
+            if self._claimed_async_reader is reader:
+                await reader.aclose(cancel=True)
+            raise
+        finally:
+            if self._claimed_async_reader is reader:
+                self._claimed_async_reader = None
 
     async def atext(self):
         await self.acontent()
@@ -1360,15 +1429,20 @@ class AsyncResponse(Response):
             reader, self._async_body_reader = self._async_body_reader, None
             self._claimed_async_reader = reader
             self._content_consumed = True
-            decoder = self._text_decoder() if decode_unicode else None
+            blocks = self._astream_blocks(reader, chunk_size)
             try:
-                async for block in self._astream_blocks(reader, chunk_size):
+                decoder = self._text_decoder() if decode_unicode else None
+                async for block in blocks:
+                    if self._claimed_async_reader is not reader:
+                        raise StreamConsumedError("the response body was closed or replaced")
                     if decoder is None:
                         yield block
                     else:
                         text = decoder.decode(block)
                         if text:
                             yield text
+                if self._claimed_async_reader is not reader:
+                    raise StreamConsumedError("the response body was closed or replaced")
             finally:
                 # cancel=True: an abandoned generator (the caller broke out of
                 # `async for` or dropped the iterator) runs this block during
@@ -1376,9 +1450,14 @@ class AsyncResponse(Response):
                 # and the Core request keeps its socket in the engine pool.
                 # Measured: 20 abandoned streams over a never-ending body left
                 # 46 file descriptors and 20 server connections open forever.
-                await reader.aclose(cancel=True)
-                if self._claimed_async_reader is reader:
-                    self._claimed_async_reader = None
+                # An early exit from async for leaves the nested generator
+                # suspended with its buffered chunks until the next loop tick.
+                try:
+                    await blocks.aclose()
+                finally:
+                    await reader.aclose(cancel=True)
+                    if self._claimed_async_reader is reader:
+                        self._claimed_async_reader = None
             if decoder is not None:
                 tail = decoder.decode(b"", True)
                 if tail:
@@ -1453,17 +1532,20 @@ class AsyncResponse(Response):
 
     async def aiter_lines(self, chunk_size=None, decode_unicode=False, delimiter=None):
         pending = None
-        async for chunk in self.aiter_content(chunk_size=chunk_size,
-                                             decode_unicode=decode_unicode):
-            if pending is not None:
-                chunk = pending + chunk
-            lines = chunk.split(delimiter) if delimiter else chunk.splitlines()
-            if lines and lines[-1] and chunk and lines[-1][-1] == chunk[-1]:
-                pending = lines.pop()
-            else:
-                pending = None
-            for line in lines:
-                yield line
+        chunks = self.aiter_content(chunk_size=chunk_size, decode_unicode=decode_unicode)
+        try:
+            async for chunk in chunks:
+                if pending is not None:
+                    chunk = pending + chunk
+                lines = chunk.split(delimiter) if delimiter else chunk.splitlines()
+                if lines and lines[-1] and chunk and lines[-1][-1] == chunk[-1]:
+                    pending = lines.pop()
+                else:
+                    pending = None
+                for line in lines:
+                    yield line
+        finally:
+            await chunks.aclose()
         if pending is not None:
             yield pending
 
@@ -1524,7 +1606,7 @@ class AsyncResponse(Response):
         except RuntimeError:
             running = None
         if running is loop:
-            loop.create_task(reader.aclose(cancel=True))
+            reader.release_without_loop(cancel=True)
             return
         if loop.is_running():
             # Another thread owns the loop; hop onto it.

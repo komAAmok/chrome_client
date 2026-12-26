@@ -267,7 +267,8 @@ with open("big.bin", "rb") as handle:
 `await aclose()` 会取消底层请求并立刻断开连接；被丢弃（未 close）的流同样取消，
 并抛 `ResourceWarning` 指向丢弃点。
 
-`cache_max_bytes` 根据最终 URL 的主机名和路径记录最近一次完整、非空的 2xx 响应体大小。
+`cache_max_bytes` 按最终 URL 的协议、主机名、有效端口和路径记录最近一次完整、非空的
+2xx 响应体大小。只改变查询参数会复用记录，切换协议或端口会分开记录。
 流式请求读到 EOF 才更新记录，提前关闭或读取失败会保留原记录。超过阈值后，后续匹配请求
 默认使用 `cache_mode="no_store"`。显式指定的 `cache_mode` 优先。要限制本次响应大小，
 请用 `max_response_bytes`。
@@ -359,7 +360,8 @@ async def main():
 同步与异步都提供 `send`/`send_str`/`send_bytes`/`send_json`/`ping`、
 `recv`/`recv_str`/`recv_bytes`/`recv_json`/`recv_fragment`、`close`、`terminate`；
 同步侧还有 `run_forever(on_message=..., on_error=..., on_open=..., on_close=...)`。
-构造或 `connect()`/`await` 返回时握手已完成。`recv()` 把分帧消息（RFC 6455 5.4）
+构造或 `connect()`/`await` 等到 Core 报告握手成功才返回。握手阶段的 `timeout`
+限制整段等待，提前到达的数据帧不会重置计时。`recv()` 把分帧消息（RFC 6455 5.4）
 拼成一条完整消息，`recv_fragment()` 逐帧返回。
 
 同步 `recv(timeout=...)` 的超时按每次等待计算。随包原生扩展在等待时释放 GIL，

@@ -1424,17 +1424,13 @@ mn_result_t MN_CALL mn_websocket_send(mn_websocket_t *websocket,
        type != MN_WEBSOCKET_MESSAGE_BINARY)) {
     return MN_ERROR_INVALID_ARGUMENT;
   }
-  std::vector<uint8_t> bytes;
-  if (data_length > 0) {
-    auto input = UNSAFE_BUFFERS(base::span(data, data_length));
-    bytes.assign(input.begin(), input.end());
-  }
+  auto input = UNSAFE_BUFFERS(base::span(data, data_length));
   if (type == MN_WEBSOCKET_MESSAGE_TEXT &&
-      !base::StreamingUtf8Validator::Validate(
-          std::string(bytes.begin(), bytes.end()))) {
+      base::StreamingUtf8Validator().AddBytes(input) !=
+          base::StreamingUtf8Validator::VALID_ENDPOINT) {
     return MN_ERROR_INVALID_ARGUMENT;
   }
-  return websocket->impl->Send(type, std::move(bytes));
+  return websocket->impl->Send(type, input);
 }
 
 mn_result_t MN_CALL mn_websocket_close(mn_websocket_t *websocket, uint16_t code,

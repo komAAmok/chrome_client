@@ -667,6 +667,22 @@ class EngineSlot(object):
         #: section, without recursive acquisition.
         self._cert_cond = threading.Condition(self._lock)
 
+    def use_wakeup_batch(self, loop, drain):
+        """Keep the one engine-wide callback bound to its original loop.
+
+        Other loops use per-request notifications. Even a temporarily stopped
+        loop can have a pending batch, so never redirect its callback.
+        """
+        if self._batch_loop is None:
+            register = getattr(self.engine, "set_wakeup_batch", None)
+            if register is None:
+                return False
+            with self._lock:
+                if self._batch_loop is None:
+                    register(loop, drain)
+                    self._batch_loop = loop
+        return self._batch_loop is loop
+
     @property
     def binding(self):
         """The transport context this slot reproduces.

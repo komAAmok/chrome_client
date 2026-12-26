@@ -693,16 +693,16 @@ typedef enum mn_read_disposition {
    * mn_request_release_buffer, which is what lets a binding wrap the bytes
    * without a copy.
    *
-   * The Core allocates a fresh buffer for the next read, so this trades the copy
-   * for one allocation per chunk. Measured on a 64 MiB local stream that trade
+   * An outstanding loan costs one fresh allocation for the next read in
+   * exchange for the copy. Measured on a 64 MiB local stream that trade
    * is worth about 0.7% of the wall clock: the copy is 1.6% of the total and
    * the local transport is 95%. It is offered for bindings that must avoid the
    * copy for another reason -- a very large body, or a callback that cannot
    * afford the extra memcpy -- not as a throughput win.
    *
    * The buffer stays valid until released and is never reused by the Core while
-   * it is outstanding. Releasing is required: the request cannot finish while a
-   * buffer it handed out is still held.
+   * it is outstanding. A loan keeps the request handle alive even after the
+   * terminal callback. Return each loan exactly once.
    */
   MN_READ_TAKE_BUFFER = 2,
 } mn_read_disposition_t;
@@ -744,10 +744,8 @@ typedef void(MN_CALL *mn_request_redirect_fn)(
     const char *headers, size_t headers_length, const char *new_url,
     size_t new_url_length, const char *new_method, size_t new_method_length);
 
-/* Header and body pointers are borrowed only for the callback duration. The
- * body pointer stays valid for the whole call but must not be retained: the
- * buffer is owned by the callback runner and released when the callback
- * returns. */
+/* Header and body pointers are borrowed for the callback duration. Only
+ * MN_READ_TAKE_BUFFER extends the body pointer's lifetime beyond that call. */
 
 typedef struct mn_request_callbacks {
   uint32_t size;
@@ -842,9 +840,10 @@ MN_EXPORT mn_result_t MN_CALL mn_request_resume_read(mn_request_t *request);
 /* Hands back a buffer taken by returning MN_READ_TAKE_BUFFER from on_body.
  *
  * `data` must be the exact pointer the callback received, and it must be
- * released exactly once. Releasing is what lets the request finish: a request
- * whose handed-out buffer is never returned stays alive, because the Core
- * cannot know the caller stopped reading it.
+ * released exactly once. If on_body publishes the buffer to another thread
+ * and will return MN_READ_TAKE_BUFFER, that thread may release the buffer
+ * before on_body returns. The Core waits for the callback before reusing it.
+ * Outstanding loans keep the request alive without delaying on_complete.
  *
  * Safe to call from any thread, including the one that received the callback.
  * Returns MN_ERROR_INVALID_ARGUMENT for a null pointer and
@@ -908,8 +907,7 @@ MN_EXPORT mn_result_t MN_CALL mn_request_ech_status(mn_request_t *request,
                                                     mn_ech_status_t *out_status);
 
 /* The value the Core passes to mn_websocket_message_fn. CONTINUATION is
- * accepted in mn_websocket_send (it is rejected there like any value that is
- * not TEXT or BINARY) and is never delivered to a callback: the Core resolves
+ * rejected by mn_websocket_send and never delivered to a callback. The Core resolves
  * a continuation frame onto the type of the message it continues, because
  * Chromium only rewrites the opcode for the first frame of a fragmented
  * message (net/websockets/websocket_channel.cc:834-841). A binding that wants
@@ -1034,6 +1032,9 @@ MN_EXPORT mn_result_t MN_CALL mn_websocket_start(mn_websocket_t *websocket);
 MN_EXPORT mn_result_t MN_CALL
 mn_websocket_send(mn_websocket_t *websocket, mn_websocket_message_type_t type,
                   const uint8_t *data, size_t data_length);
+/* A successful local close queues the handshake after all accepted sends and
+ * refuses further sends. Acceptance does not confirm delivery. A peer close,
+ * transport failure or explicit cancellation can still interrupt a write. */
 MN_EXPORT mn_result_t MN_CALL mn_websocket_close(mn_websocket_t *websocket,
                                                  uint16_t code,
                                                  const char *reason,

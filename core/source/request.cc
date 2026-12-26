@@ -1097,24 +1097,19 @@ void Request::OnResponseStarted(net::URLRequest *request, int net_error) {
                                      header_fields.size(), headers.data(),
                                      headers.size());
               self->NoteBatchWakeup();
-              self->PostReadMore();
             },
             callback, user_data, base::RetainedRef(this), status_code,
             std::move(reason_phrase), std::move(header_storage),
             std::move(headers)));
-  } else {
-    ReadMore();
   }
+  // Header delivery has no read disposition. The same sequenced runner
+  // delivers the head, body and terminal callbacks in order, so Chromium can
+  // start its first read now. Subsequent reads still wait for on_body.
+  ReadMore();
 }
 
 void Request::ReadMore() {
-  if (completed_.load() || !request_) {
-    return;
-  }
-  if (buffer_held_paused_) {
-    // A pause is in effect: starting a read now would deliver a chunk the
-    // consumer has not asked for. resume_read clears the flag and posts this
-    // function again.
+  if (completed_.load() || !request_ || read_state_.load() != kReadReading) {
     return;
   }
   // The allocation must match the length passed to Read exactly. It did not
@@ -1158,21 +1153,10 @@ void Request::OnReadCompleted(net::URLRequest *request, int bytes_read) {
   if (callbacks_.on_body) {
     auto callback = callbacks_.on_body;
     void *user_data = callbacks_.user_data;
-    // The buffer is lent to the callback and returned afterwards, not moved
-    // out. Moving it out forced ReadMore to allocate a fresh 32 KiB
-    // IOBufferWithSize for every chunk; measured on a 64 MiB stream, 1642 exact
-    // 32 KiB allocations where 512 would do, at one allocation and one 32 KiB
-    // zero-fill every ~43 KiB. Lending costs nothing because the pointer is
-    // only valid for the duration of the call (the ABI says so), and every
-    // binding copies inside the callback anyway.
-    //
-    // The buffer cannot simply stay in read_buffer_: the callback runs on
-    // callback_runner_ while ReadMore runs on the network thread, so reusing it
-    // there would let the next Read overwrite memory the callback is still
-    // reading. It is handed back on the network thread instead, by the same
-    // post that used to be a bare PostReadMore -- so this costs no extra task,
-    // and it is the post that makes the reuse safe.
-    scoped_refptr<net::IOBufferWithSize> buffer = read_buffer_;
+    // Transfer this reference to the callback sequence. A lent buffer comes
+    // back on the network sequence before the next read can use it again.
+    read_state_.store(kReadDelivering);
+    auto buffer = std::move(read_buffer_);
     callback_runner_->PostTask(
         FROM_HERE,
         base::BindOnce(
@@ -1180,31 +1164,22 @@ void Request::OnReadCompleted(net::URLRequest *request, int bytes_read) {
                scoped_refptr<net::IOBufferWithSize> buffer, int bytes_read) {
               const uint8_t *data =
                   reinterpret_cast<const uint8_t *>(buffer->data());
+              self->callback_buffer_.store(data, std::memory_order_release);
               const mn_read_disposition_t disposition = InvokeBodyCallback(
                   callback, user_data, self->public_handle_, data,
                   static_cast<size_t>(bytes_read));
-              self->NoteBatchWakeup();
               if (disposition == MN_READ_TAKE_BUFFER) {
-                // The caller keeps this buffer until it releases it. Handing
-                // the same allocation to the next Read would let a later read
-                // overwrite bytes the caller still owns, so the request drops
-                // its reference here and ReadMore allocates a fresh one.
-                self->engine_->task_runner()->PostTask(
-                    FROM_HERE,
-                    base::BindOnce(
-                        [](Request *self,
-                           scoped_refptr<net::IOBufferWithSize> held,
-                           const uint8_t *data) {
-                          {
-                            base::AutoLock guard(self->taken_buffers_lock_);
-                            self->taken_buffers_[data] = std::move(held);
-                          }
-                          self->read_buffer_ = nullptr;
-                          self->ReadMore();
-                        },
-                        base::RetainedRef(self), std::move(buffer), data));
-                return;
+                // Publish the loan before waking a batch consumer. A direct
+                // consumer may already have returned it from another thread.
+                base::AutoLock guard(self->taken_buffers_lock_);
+                if (self->callback_buffer_.exchange(nullptr)) {
+                  mn_request_retain(self->public_handle_);
+                  self->taken_buffers_.emplace(data, std::move(buffer));
+                }
+              } else {
+                self->callback_buffer_.store(nullptr, std::memory_order_release);
               }
+              self->NoteBatchWakeup();
               self->PostReturnBuffer(std::move(buffer), disposition);
             },
             callback, user_data, base::RetainedRef(this), std::move(buffer),
@@ -1225,9 +1200,12 @@ void Request::PostReturnBuffer(scoped_refptr<net::IOBufferWithSize> buffer,
 void Request::ReturnBufferAndContinue(
     scoped_refptr<net::IOBufferWithSize> buffer,
     mn_read_disposition_t disposition) {
+  if (completed_.load()) {
+    return;
+  }
   // On the network thread: the callback that was reading this memory has
   // returned, so refilling it cannot race with anything.
-  if (!read_buffer_ && buffer->size() == read_buffer_size_) {
+  if (buffer && buffer->size() == read_buffer_size_) {
     read_buffer_ = std::move(buffer);
   }
   // Otherwise this buffer is the old size: drop it (it is refcounted, so the
@@ -1237,6 +1215,7 @@ void Request::ReturnBufferAndContinue(
     PauseRead();
     return;
   }
+  read_state_.store(kReadReading);
   ReadMore();
 }
 
@@ -1246,17 +1225,13 @@ void Request::PostReadMore() {
 }
 
 void Request::PauseRead() {
-  int expected = kReadReading;
-  if (read_state_.compare_exchange_strong(expected, kReadPaused)) {
-    // The buffer that was just consumed came back with the pause, so it is
-    // still owned here; keep it for the read that resume will start.
-    buffer_held_paused_ = true;
-    return;
+  // Publish a pause in one atomic transition. A separate paused-buffer flag
+  // could be set after a concurrent resume had already scheduled the read.
+  int expected = kReadDelivering;
+  if (!read_state_.compare_exchange_strong(expected, kReadPaused)) {
+    read_state_.store(kReadReading);
+    ReadMore();
   }
-  // ResumeRead already ran, so the pause would strand the request. Take the
-  // pending resume and keep reading.
-  read_state_.store(kReadReading);
-  PostReadMore();
 }
 
 mn_result_t Request::NegotiatedProtocol(
@@ -1281,6 +1256,10 @@ mn_result_t Request::ReleaseBuffer(const uint8_t *data) {
   if (!data) {
     return MN_ERROR_INVALID_ARGUMENT;
   }
+  const uint8_t *expected = data;
+  if (callback_buffer_.compare_exchange_strong(expected, nullptr)) {
+    return MN_OK;
+  }
   scoped_refptr<net::IOBufferWithSize> released;
   {
     base::AutoLock guard(taken_buffers_lock_);
@@ -1293,39 +1272,23 @@ mn_result_t Request::ReleaseBuffer(const uint8_t *data) {
     released = std::move(found->second);
     taken_buffers_.erase(found);
   }
+  // Balance the loan's public reference outside the lock. This can be the
+  // last reference if the body outlived its request and terminal callback.
+  mn_request_release(public_handle_);
   return MN_OK;
 }
 
 mn_result_t Request::ResumeRead() {
-  int expected = kReadPaused;
-  if (read_state_.compare_exchange_strong(expected, kReadReading)) {
-    buffer_held_paused_ = false;
-    PostReadMore();
-    return MN_OK;
-  }
-  // The pause has not landed yet. Record the resume so PauseRead consumes it;
-  // one extra read is harmless, a lost resume is not. ReadMore is a no-op once
-  // the request has completed, so a late resume is safe.
-  //
-  // This has to be a compare-exchange, not a plain store. A store can overwrite
-  // the kReadPaused that PauseRead just published, and PauseRead's own CAS
-  // (from kReadReading) then fails, takes its fallback branch and consumes a
-  // resume that was meant for a read which never happened.
-  int observed = kReadReading;
-  while (!read_state_.compare_exchange_weak(observed, kReadResumeRequested)) {
-    if (observed == kReadResumeRequested) {
-      break;  // Already recorded; the pause will consume it.
-    }
-    if (observed == kReadPaused) {
-      // The pause landed between the CAS above and this load, so retry the
-      // primary transition rather than recording a resume for it.
-      int retry = kReadPaused;
-      if (read_state_.compare_exchange_weak(retry, kReadReading)) {
+  int observed = read_state_.load();
+  while (observed == kReadDelivering || observed == kReadPaused) {
+    const bool paused = observed == kReadPaused;
+    if (read_state_.compare_exchange_weak(
+            observed, paused ? kReadReading : kReadResumeRequested)) {
+      if (paused) {
         PostReadMore();
-        return MN_OK;
       }
+      break;
     }
-    observed = kReadReading;
   }
   return MN_OK;
 }

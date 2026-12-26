@@ -280,7 +280,8 @@ with open("big.bin", "rb") as handle:
 ```
 
 `cache_max_bytes` remembers the last complete, nonempty 2xx body size for the
-final URL's hostname and path. A streamed response updates the hint only at EOF.
+final URL's scheme, hostname, effective port and path. Query variations share a
+hint. A streamed response updates the hint only at EOF.
 Closing early or encountering a read error keeps the previous hint. If the size
 exceeds the threshold, later matching requests default to `cache_mode="no_store"`.
 An explicit `cache_mode` wins. Use `max_response_bytes` to bound the current body.
@@ -383,8 +384,9 @@ async def main():
 Both sides provide `send`/`send_str`/`send_bytes`/`send_json`/`ping`,
 `recv`/`recv_str`/`recv_bytes`/`recv_json`/`recv_fragment`, `close` and
 `terminate`; the sync side also has
-`run_forever(on_message=..., on_error=..., on_open=..., on_close=...)`. The handshake is
-already complete when the constructor or `connect()`/`await` returns. `recv()` joins a
+`run_forever(on_message=..., on_error=..., on_open=..., on_close=...)`. The constructor
+and `connect()`/`await` wait for Core to confirm the handshake. The handshake timeout
+covers the whole wait, including any early frames. `recv()` joins a
 fragmented message (RFC 6455 5.4) into one message; `recv_fragment()` returns one frame
 at a time.
 

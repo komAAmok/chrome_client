@@ -32,6 +32,8 @@
 namespace minicronet {
 namespace {
 
+constexpr size_t kMaxFramesPerTask = 64;
+
 DISABLE_CFI_ICALL void InvokeOpenCallback(mn_websocket_open_fn callback,
                                           void* user_data,
                                           mn_websocket_t* websocket,
@@ -123,7 +125,10 @@ class WebSocket::EventHandler final : public net::WebSocketEventInterface {
   }
 
   bool HasPendingDataFrames() override {
-    return owner_->pending_data_.load(std::memory_order_acquire) != 0;
+    // WebSocketChannel asks after each read and before replying to a peer
+    // close. Flush even a single frame here, without waiting for more data.
+    owner_->FlushMessages();
+    return owner_->pending_batches_ != 0;
   }
 
   void OnSendDataFrameDone() override {
@@ -218,10 +223,9 @@ mn_result_t WebSocket::Start() {
 }
 
 mn_result_t WebSocket::Send(mn_websocket_message_type_t type,
-                            std::vector<uint8_t> data) {
-  if (!opened_.load() || closing_.load() || terminal_.load() ||
-      (type != MN_WEBSOCKET_MESSAGE_TEXT &&
-       type != MN_WEBSOCKET_MESSAGE_BINARY)) {
+                            base::span<const uint8_t> data) {
+  base::AutoLock guard(send_lock_);
+  if (!opened_.load() || closing_.load() || terminal_.load()) {
     return MN_ERROR_INVALID_STATE;
   }
   // Reserve before posting so simultaneous callers cannot oversubscribe
@@ -230,14 +234,24 @@ mn_result_t WebSocket::Send(mn_websocket_message_type_t type,
       !send_queue_.TryReserve(data.size(), max_send_queue_bytes_)) {
     return MN_ERROR_BACKPRESSURE;
   }
-  engine_->task_runner()->PostTask(
-      FROM_HERE, base::BindOnce(&WebSocket::SendOnNetworkThread,
-                                base::RetainedRef(this), type,
-                                std::move(data)));
+  // Reject before copying. Only the tail batch can still accept frames.
+  // Its task owns a second reference and takes the same lock to seal it.
+  if (!pending_sends_) {
+    pending_sends_ = base::MakeRefCounted<SendBatch>();
+    engine_->task_runner()->PostTask(
+        FROM_HERE, base::BindOnce(&WebSocket::SendOnNetworkThread,
+                                  base::RetainedRef(this), pending_sends_));
+  }
+  pending_sends_->data.push_back(
+      {type, true, std::vector<uint8_t>(data.begin(), data.end())});
+  if (pending_sends_->data.size() == kMaxFramesPerTask) {
+    pending_sends_.reset();
+  }
   return MN_OK;
 }
 
 mn_result_t WebSocket::Close(uint16_t code, std::string reason) {
+  base::AutoLock guard(send_lock_);
   if (!started_.load() || !opened_.load() || terminal_.load() ||
       closing_.exchange(true)) {
     return MN_ERROR_INVALID_STATE;
@@ -314,24 +328,32 @@ void WebSocket::TimeoutOnNetworkThread() {
   CompleteFailure(MN_ERROR_TIMEOUT, net::ERR_TIMED_OUT, -1, "Timed out");
 }
 
-void WebSocket::SendOnNetworkThread(mn_websocket_message_type_t type,
-                                    std::vector<uint8_t> data) {
-  if (!opened_.load() || closing_.load() || terminal_.load() || !channel_) {
-    // Reservations need not be returned on a dead socket: every later Send
-    // is rejected by the same state flags before checking the byte budget.
-    return;
+void WebSocket::SendOnNetworkThread(scoped_refptr<SendBatch> batch) {
+  {
+    base::AutoLock guard(send_lock_);
+    if (batch == pending_sends_) {
+      pending_sends_.reset();
+    }
   }
-  size_t size = data.size();
-  if (max_send_queue_bytes_ != 0) {
-    send_queue_.Submitted(size);
+  // closing_ prevents new admissions. Checking it here would discard sends
+  // already accepted before CloseOnNetworkThread was queued.
+  for (auto& message : batch->data) {
+    if (terminal_.load() || !channel_) {
+      return;
+    }
+    const size_t size = message.data.size();
+    if (max_send_queue_bytes_ != 0) {
+      send_queue_.Submitted(size);
+    }
+    auto buffer = base::MakeRefCounted<net::VectorIOBuffer>(
+        std::move(message.data));
+    [[maybe_unused]] auto state = channel_->SendFrame(
+        true,
+        message.type == MN_WEBSOCKET_MESSAGE_TEXT
+            ? net::WebSocketFrameHeader::kOpCodeText
+            : net::WebSocketFrameHeader::kOpCodeBinary,
+        std::move(buffer), size);
   }
-  auto buffer = base::MakeRefCounted<net::VectorIOBuffer>(std::move(data));
-  [[maybe_unused]] auto state = channel_->SendFrame(
-      true,
-      type == MN_WEBSOCKET_MESSAGE_TEXT
-          ? net::WebSocketFrameHeader::kOpCodeText
-          : net::WebSocketFrameHeader::kOpCodeBinary,
-      std::move(buffer), size);
 }
 
 void WebSocket::CloseOnNetworkThread(uint16_t code, std::string reason) {
@@ -345,9 +367,10 @@ void WebSocket::CancelOnNetworkThread() {
   if (terminal_.exchange(true)) {
     return;
   }
+  timeout_timer_.Stop();
   opened_.store(false);
   closing_.store(true);
-  pending_data_.store(0, std::memory_order_release);
+  messages_.clear();
   channel_.reset();
   auto callback = callbacks_.on_failure;
   void* user_data = callbacks_.user_data;
@@ -423,40 +446,44 @@ void WebSocket::OnMessage(bool final,
   // a text message "binary" on the other. A leading continuation never
   // reaches this point: Chromium fails the channel first ("Unexpected
   // continuation"), which is why the initial value is unobservable.
-  if (type == MN_WEBSOCKET_MESSAGE_CONTINUATION) {
-    type = current_message_type_;
-  } else {
+  if (type != MN_WEBSOCKET_MESSAGE_CONTINUATION) {
     current_message_type_ = static_cast<mn_websocket_message_type_t>(type);
   }
-  pending_data_.fetch_add(1, std::memory_order_acq_rel);
-  std::vector<uint8_t> data(payload.begin(), payload.end());
-  auto callback = callbacks_.on_message;
-  void* user_data = callbacks_.user_data;
+  messages_.push_back({current_message_type_, final,
+                       std::vector<uint8_t>(payload.begin(), payload.end())});
+  if (messages_.size() == kMaxFramesPerTask) {
+    FlushMessages();
+  }
+}
+
+void WebSocket::FlushMessages() {
+  if (messages_.empty()) {
+    return;
+  }
+  ++pending_batches_;
   callback_runner_->PostTask(
       FROM_HERE,
       base::BindOnce(
-          [](mn_websocket_message_fn callback, void* user_data,
-             WebSocket* self, mn_websocket_message_type_t type, bool final,
-             std::vector<uint8_t> data) {
-            if (callback && !self->terminal_.load()) {
-              InvokeMessageCallback(callback, user_data, self->public_handle_,
-                                    type, final, data);
+          [](WebSocket* self, std::vector<Message> messages) {
+            if (auto callback = self->callbacks_.on_message) {
+              for (const auto& message : messages) {
+                if (self->terminal_.load()) {
+                  return;
+                }
+                InvokeMessageCallback(callback, self->callbacks_.user_data,
+                                      self->public_handle_, message.type,
+                                      message.final, message.data);
+              }
             }
             self->engine_->task_runner()->PostTask(
                 FROM_HERE, base::BindOnce(&WebSocket::ResumeReading,
                                           base::RetainedRef(self)));
           },
-          callback, user_data, base::RetainedRef(this),
-          static_cast<mn_websocket_message_type_t>(type), final,
-          std::move(data)));
+          base::RetainedRef(this), std::exchange(messages_, {})));
 }
 
 void WebSocket::ResumeReading() {
-  if (terminal_.load()) {
-    return;
-  }
-  if (pending_data_.fetch_sub(1, std::memory_order_acq_rel) == 1 &&
-      channel_) {
+  if (!terminal_.load() && --pending_batches_ == 0 && channel_) {
     [[maybe_unused]] auto state = channel_->ReadFrames();
   }
 }
@@ -495,7 +522,7 @@ void WebSocket::OnClosed(bool was_clean,
   timeout_timer_.Stop();
   opened_.store(false);
   closing_.store(true);
-  pending_data_.store(0, std::memory_order_release);
+  messages_.clear();
   channel_.reset();
   auto callback = callbacks_.on_closed;
   void* user_data = callbacks_.user_data;
@@ -534,7 +561,7 @@ void WebSocket::CompleteFailure(mn_result_t result,
   timeout_timer_.Stop();
   opened_.store(false);
   closing_.store(true);
-  pending_data_.store(0, std::memory_order_release);
+  messages_.clear();
   channel_.reset();
   auto callback = callbacks_.on_failure;
   void* user_data = callbacks_.user_data;

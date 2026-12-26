@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
-    Arc, Mutex,
+    Arc, Mutex, OnceLock, Weak,
 };
 use std::time::{Duration, Instant};
 
@@ -26,7 +26,7 @@ use minicronet::{
 };
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyCFunction};
 
 fn native_error(error: impl std::fmt::Display) -> PyErr {
     PyRuntimeError::new_err(error.to_string())
@@ -59,17 +59,25 @@ type PyRedirect = (i32, Vec<u8>, String, String, Vec<(String, String)>);
 /// `(redirect, head)` with exactly one side set, or both `None` on timeout.
 type PyManualWait = (Option<PyRedirect>, Option<PyResponse>);
 
+fn header_pairs(fields: Vec<minicronet::ResponseHeader>) -> Vec<(String, String)> {
+    fields.into_iter().map(|h| (h.name, h.value)).collect()
+}
+
+fn request_headers(headers: Option<Vec<(String, String)>>) -> Vec<Header> {
+    headers
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, value)| Header::new(name, value))
+        .collect()
+}
+
 fn redirect_tuple(redirect: Redirect) -> PyRedirect {
     (
         redirect.status_code,
         redirect.headers,
         redirect.new_url,
         redirect.new_method,
-        redirect
-            .fields
-            .into_iter()
-            .map(|header| (header.name, header.value))
-            .collect(),
+        header_pairs(redirect.fields),
     )
 }
 
@@ -308,11 +316,7 @@ fn response_parts(response: minicronet::Response) -> (PyResponse, ResponseStream
             status_code: response.status_code,
             headers: response.headers,
             reason_phrase: response.reason_phrase,
-            header_fields: response
-                .header_fields
-                .into_iter()
-                .map(|field| (field.name, field.value))
-                .collect(),
+            header_fields: header_pairs(response.header_fields),
             http_version: http_version_name(response.http_version),
             ech_status: ech_status_name(response.ech_status),
         },
@@ -320,31 +324,24 @@ fn response_parts(response: minicronet::Response) -> (PyResponse, ResponseStream
     )
 }
 
-/// ABI 16 batch wakeup state shared by one engine's requests.
-///
-/// The Core reports the tokens of the requests whose callback output is ready.
-/// Entries are added by `install_event_bridge` and removed by `finish`; pending
-/// notifications are coalesced behind one loop callback, so a burst of Core
-/// reports pays at most one `call_soon_threadsafe` while the loop is draining.
+/// Per-engine asyncio bridge. Core reports HTTP tokens in batches. WebSocket
+/// callbacks can share the same loop delivery without registering HTTP tokens.
 #[derive(Default)]
 struct BatchRegistry {
     next_token: AtomicUsize,
-    entries: Mutex<HashMap<usize, BatchEntry>>,
-    target: Mutex<BatchTarget>,
-    pending: Mutex<Vec<Py<PyAny>>>,
-    scheduled: AtomicBool,
+    entries: Mutex<HashMap<usize, Arc<BatchEntry>>>,
+    target: OnceLock<BatchTarget>,
+    http_active: AtomicBool,
+    pending: Mutex<Vec<Weak<BatchEntry>>>,
 }
 
-#[derive(Default)]
 struct BatchTarget {
-    event_loop: Option<Py<PyAny>>,
-    wakeup: Option<Py<PyAny>>,
+    event_loop: Py<PyAny>,
+    wakeup: Py<PyAny>,
 }
 
 struct BatchEntry {
     notify: Py<PyAny>,
-    /// Coalesces later Core batches until poll_events begins draining this
-    /// request, matching the direct per-request bridge's single-flight gate.
     scheduled: Arc<AtomicBool>,
 }
 
@@ -352,19 +349,89 @@ fn claim_wakeup(scheduled: &AtomicBool) -> bool {
     !scheduled.swap(true, Ordering::AcqRel)
 }
 
-impl BatchEntry {
-    fn claim_notification(&self) -> bool {
-        claim_wakeup(&self.scheduled)
-    }
-}
-
 impl BatchRegistry {
-    fn is_active(&self) -> bool {
+    // Never replace a live target: a scheduled callback belongs to its loop.
+    // Other loops can always use the direct per-handle notification bridge.
+    fn bind(self: &Arc<Self>, py: Python<'_>, event_loop: &Py<PyAny>) -> PyResult<bool> {
+        if self.target.get().is_none() {
+            let weak = Arc::downgrade(self);
+            let wakeup =
+                PyCFunction::new_closure(py, Some(c"_drain_batch"), None, move |args, _| {
+                    weak.upgrade()
+                        .map_or(Ok(()), |registry| registry.drain(args.py()))
+                })?;
+            let _ = self.target.set(BatchTarget {
+                event_loop: event_loop.clone_ref(py),
+                wakeup: wakeup.into_any().unbind(),
+            });
+        }
+        Ok(self.matches(event_loop))
+    }
+
+    fn matches(&self, event_loop: &Py<PyAny>) -> bool {
         self.target
+            .get()
+            .is_some_and(|target| target.event_loop.is(event_loop))
+    }
+
+    // The empty-to-nonempty transition and taking a batch share a mutex. No
+    // second scheduled flag can be cleared after a producer has seen it set.
+    // Weak entries let detach release Python state even on a stopped loop.
+    fn ready(&self, tokens: &[usize]) {
+        let entries = self
+            .entries
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .wakeup
-            .is_some()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let was_empty = pending.is_empty();
+        for token in tokens {
+            if let Some(entry) = entries.get(token) {
+                if claim_wakeup(&entry.scheduled) {
+                    pending.push(Arc::downgrade(entry));
+                }
+            }
+        }
+        let post = was_empty && !pending.is_empty();
+        drop(pending);
+        drop(entries);
+        if post {
+            self.post();
+        }
+    }
+
+    fn take_pending(&self) -> Vec<Weak<BatchEntry>> {
+        std::mem::take(
+            &mut *self
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    // Only the first report in a burst enters Python. Never acquire the GIL
+    // while holding a queue/table lock, or invoke a callback under one.
+    fn post(&self) {
+        let Some(target) = self.target.get() else {
+            return;
+        };
+        Python::attach(|py| {
+            if target
+                .event_loop
+                .call_method1(py, "call_soon_threadsafe", (&target.wakeup,))
+                .is_err()
+            {
+                for entry in self
+                    .take_pending()
+                    .into_iter()
+                    .filter_map(|item| item.upgrade())
+                {
+                    entry.scheduled.store(false, Ordering::Release);
+                }
+            }
+        });
     }
 
     fn take_token(&self) -> usize {
@@ -384,41 +451,23 @@ impl BatchRegistry {
         if token == 0 {
             return;
         }
-        self.entries
+        // Destructors may re-enter the bridge. Drop the last reference after
+        // the table lock is released.
+        let removed = self
+            .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&token);
+        drop(removed);
     }
-}
 
-/// One loop callback shared by every batch delivered to an engine.
-///
-/// Core wakeups can arrive faster than the asyncio loop drains them. Keeping a
-/// single pending list and one scheduled flag lets later Core batches append to
-/// the callback that is already in the loop's self-pipe instead of paying a
-/// second ``call_soon_threadsafe`` for each batch.
-#[pyclass]
-struct BatchWakeup {
-    registry: std::sync::Weak<BatchRegistry>,
-}
-
-#[pymethods]
-impl BatchWakeup {
-    fn __call__(&self, py: Python<'_>) -> PyResult<()> {
-        let Some(registry) = self.registry.upgrade() else {
-            return Ok(());
-        };
-        let pending = {
-            let mut pending = registry
-                .pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut *pending)
-        };
-        registry.scheduled.store(false, Ordering::Release);
+    fn drain(&self, py: Python<'_>) -> PyResult<()> {
         let mut first_error = None;
-        for notify in pending {
-            if let Err(error) = notify.call0(py) {
+        for item in self.take_pending() {
+            let Some(entry) = item.upgrade() else {
+                continue;
+            };
+            if let Err(error) = entry.notify.call0(py) {
                 // Every entry has claimed its notification already. Returning
                 // early would drop the remaining callbacks with their flags
                 // still set, so unrelated requests could never be woken again.
@@ -483,9 +532,33 @@ impl Drop for PyRequest {
 
 #[pyclass]
 struct PyWebSocket {
+    batch: Arc<BatchRegistry>,
     inner: minicronet::WebSocket,
     events: Mutex<Option<WebSocketEvents>>,
     notify_scheduled: Arc<AtomicBool>,
+}
+
+// WebSockets and HTTP without batch wakeups use the same one-shot signal.
+// Move the owned references into it and only acquire the GIL on the first
+// pending notification. poll_events re-arms before draining the queue.
+fn loop_notifier(
+    scheduled: Arc<AtomicBool>,
+    loop_: Py<PyAny>,
+    notify: Py<PyAny>,
+) -> Arc<dyn Fn() + Send + Sync> {
+    Arc::new(move || {
+        if scheduled.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        Python::attach(|py| {
+            if loop_
+                .call_method1(py, "call_soon_threadsafe", (&notify,))
+                .is_err()
+            {
+                scheduled.store(false, Ordering::Release);
+            }
+        });
+    })
 }
 
 fn websocket_event(event: WebSocketEvent) -> PyWebSocketEvent {
@@ -551,6 +624,16 @@ impl PyWebSocket {
         timeout: Option<f64>,
     ) -> PyResult<Option<PyWebSocketEvent>> {
         let timeout = duration(timeout)?;
+        // A burst often leaves the next frame ready. Never wait for another
+        // receiver while holding the GIL. A miss uses the usual blocking path.
+        if let Some(event) = self
+            .events
+            .try_lock()
+            .ok()
+            .and_then(|mut guard| guard.as_mut()?.try_next())
+        {
+            return Ok(Some(websocket_event(event)));
+        }
         let event = py.detach(|| {
             let mut guard = self
                 .events
@@ -596,21 +679,28 @@ impl PyWebSocket {
 
     fn start_async(&self, py: Python<'_>, loop_: Py<PyAny>, notify: Py<PyAny>) -> PyResult<()> {
         let scheduled = Arc::clone(&self.notify_scheduled);
-        let loop_ref = loop_.clone_ref(py);
-        let notify_ref = notify.clone_ref(py);
-        self.inner.set_event_callback(Arc::new(move || {
-            if scheduled.swap(true, Ordering::AcqRel) {
-                return;
-            }
-            Python::attach(|py| {
-                if loop_ref
-                    .call_method1(py, "call_soon_threadsafe", (notify_ref.clone_ref(py),))
-                    .is_err()
-                {
-                    scheduled.store(false, Ordering::Release);
+        if self.batch.bind(py, &loop_)? {
+            let registry = Arc::clone(&self.batch);
+            let entry = Arc::new(BatchEntry { notify, scheduled });
+            self.inner.set_event_callback(Arc::new(move || {
+                if !claim_wakeup(&entry.scheduled) {
+                    return;
                 }
-            });
-        }));
+                let mut pending = registry
+                    .pending
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                pending.push(Arc::downgrade(&entry));
+                let post = pending.len() == 1;
+                drop(pending);
+                if post {
+                    registry.post();
+                }
+            }));
+        } else {
+            self.inner
+                .set_event_callback(loop_notifier(scheduled, loop_, notify));
+        }
         self.connect()
     }
 
@@ -619,32 +709,20 @@ impl PyWebSocket {
     #[pyo3(signature = (limit=64))]
     fn poll_events(&self, limit: usize) -> PyResult<Vec<PyWebSocketEvent>> {
         self.notify_scheduled.store(false, Ordering::Release);
-        let mut events = self
+        let batch = self
             .events
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let events = events
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_mut()
-            .ok_or_else(|| native_error("WebSocket is not connected"))?;
-        let mut drained = Vec::new();
-        let mut terminal = false;
-        while drained.len() < limit.max(1) {
-            match events.try_next() {
-                Some(event) => {
-                    let event = websocket_event(event);
-                    terminal = matches!(event.0, "closed" | "error");
-                    drained.push(event);
-                    if terminal {
-                        break;
-                    }
-                }
-                None => break,
-            }
-        }
-        if terminal {
+            .ok_or_else(|| native_error("WebSocket is not connected"))?
+            .drain_ready(limit.max(1));
+        if matches!(
+            batch.last(),
+            Some(WebSocketEvent::Closed(_) | WebSocketEvent::Failure(_))
+        ) {
             self.inner.clear_event_callback();
         }
-        Ok(drained)
+        Ok(batch.into_iter().map(websocket_event).collect())
     }
 }
 
@@ -693,12 +771,9 @@ impl PyRequest {
     }
     /// The parsed header fields of the response head, duplicates preserved.
     fn header_fields(&self) -> Option<Vec<(String, String)>> {
-        self.inner.response_head().map(|head| {
-            head.header_fields
-                .into_iter()
-                .map(|field| (field.name, field.value))
-                .collect()
-        })
+        self.inner
+            .response_head()
+            .map(|head| header_pairs(head.header_fields))
     }
 
     /// The reason phrase the Core extracted, if a response has started.
@@ -756,28 +831,12 @@ impl PyRequest {
                 if let Some(hop) = self.inner.take_redirect() {
                     return Ok((Some(redirect_tuple(hop)), None));
                 }
-                let taken = {
-                    let mut future = self
-                        .response_future
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let response = future.as_mut().and_then(ResponseFuture::try_take);
-                    if response.is_some() {
-                        future.take();
-                    }
-                    response
-                };
-                if let Some(result) = taken {
+                if let Some(result) = self.take_response() {
                     let response = result.map_err(|error| {
                         self.finish();
                         native_error(error)
                     })?;
-                    let (head, body) = response_parts(response);
-                    *self
-                        .body_stream
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(body);
-                    return Ok((None, Some(head)));
+                    return Ok((None, Some(self.open_body(response))));
                 }
                 let now = Instant::now();
                 if now >= deadline {
@@ -795,18 +854,8 @@ impl PyRequest {
 
     fn start_stream(&self, py: Python<'_>) -> PyResult<PyResponse> {
         py.detach(|| {
-            let response = self
-                .inner
-                .start()
-                .map_err(native_error)?
-                .wait()
-                .map_err(native_error)?;
-            let (head, body) = response_parts(response);
-            *self
-                .body_stream
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(body);
-            Ok(head)
+            self.start_response()
+                .map(|response| self.open_body(response))
         })
     }
 
@@ -824,12 +873,7 @@ impl PyRequest {
     /// point is only for a response the caller wants in full.
     fn start_and_read(&self, py: Python<'_>) -> PyResult<(PyResponse, Vec<u8>)> {
         py.detach(|| {
-            let response = self
-                .inner
-                .start()
-                .map_err(native_error)?
-                .wait()
-                .map_err(native_error)?;
+            let response = self.start_response()?;
             let (head, mut stream) = response_parts(response);
             let body = stream.blocking_read_to_end().map_err(native_error)?;
             Ok((head, body))
@@ -856,13 +900,10 @@ impl PyRequest {
             .take()
             .ok_or_else(|| native_error("request is not started"))?;
         py.detach(|| {
-            let response = future.wait().map_err(native_error)?;
-            let (head, body) = response_parts(response);
-            *self
-                .body_stream
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(body);
-            Ok(head)
+            future
+                .wait()
+                .map(|response| self.open_body(response))
+                .map_err(native_error)
         })
     }
 
@@ -906,12 +947,7 @@ impl PyRequest {
         batch: bool,
     ) -> PyResult<()> {
         self.attach_async(py, loop_, notify, batch);
-        let response_future = self.inner.start().map_err(native_error)?;
-        *self
-            .response_future
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(response_future);
-        Ok(())
+        self.start()
     }
 
     /// Registers the asyncio bridge without starting the request, for chunked
@@ -944,6 +980,33 @@ impl PyRequest {
 }
 
 impl PyRequest {
+    fn take_response(&self) -> Option<Result<minicronet::Response, minicronet::RequestError>> {
+        let mut future = self
+            .response_future
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let response = future.as_mut()?.try_take()?;
+        future.take();
+        Some(response)
+    }
+
+    fn open_body(&self, response: minicronet::Response) -> PyResponse {
+        let (head, body) = response_parts(response);
+        *self
+            .body_stream
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(body);
+        head
+    }
+
+    fn start_response(&self) -> PyResult<minicronet::Response> {
+        self.inner
+            .start()
+            .map_err(native_error)?
+            .wait()
+            .map_err(native_error)
+    }
+
     /// Installs the asyncio notification bridge.
     ///
     /// The hook holds strong references to the event loop and to the Python
@@ -963,7 +1026,7 @@ impl PyRequest {
         // exactly the N-wakeups-per-request cost the batch exists to remove, so
         // this request reports a token instead; if the Core refuses the token the
         // direct bridge below still runs, so the request cannot go deaf.
-        if batch && self.batch.is_active() {
+        if batch && self.batch.http_active.load(Ordering::Acquire) && self.batch.matches(&loop_) {
             let token = self.batch.take_token();
             let entry = BatchEntry {
                 notify: notify.clone_ref(py),
@@ -973,7 +1036,7 @@ impl PyRequest {
                 .entries
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(token, entry);
+                .insert(token, Arc::new(entry));
             self.batch_token.store(token, Ordering::Release);
             if self
                 .inner
@@ -985,22 +1048,11 @@ impl PyRequest {
             self.batch.remove(token);
             self.batch_token.store(0, Ordering::Release);
         }
-        let scheduled = Arc::clone(&self.notify_scheduled);
-        let loop_ref = loop_.clone_ref(py);
-        let notify_ref = notify.clone_ref(py);
-        self.inner.set_event_callback(Arc::new(move || {
-            if scheduled.swap(true, Ordering::AcqRel) {
-                return;
-            }
-            Python::attach(|py| {
-                if loop_ref
-                    .call_method1(py, "call_soon_threadsafe", (notify_ref.clone_ref(py),))
-                    .is_err()
-                {
-                    scheduled.store(false, Ordering::Release);
-                }
-            });
-        }));
+        self.inner.set_event_callback(loop_notifier(
+            Arc::clone(&self.notify_scheduled),
+            loop_,
+            notify,
+        ));
     }
 
     fn poll_one(&self, py: Python<'_>) -> PyResult<Option<PyEvent>> {
@@ -1008,11 +1060,7 @@ impl PyRequest {
         // manual mode the response never arrives until `follow_redirect`, so the
         // hop has to reach the caller as an event of its own.
         if let Some(hop) = self.inner.take_redirect() {
-            let fields = hop
-                .fields
-                .into_iter()
-                .map(|header| (header.name, header.value))
-                .collect();
+            let fields = header_pairs(hop.fields);
             return Ok(Some((
                 "redirect",
                 hop.status_code,
@@ -1028,27 +1076,15 @@ impl PyRequest {
         let response = if self.response_metadata.get().is_some() {
             None
         } else {
-            let mut future = self
-                .response_future
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let response = future.as_mut().and_then(ResponseFuture::try_take);
-            if response.is_some() {
-                future.take();
-            }
-            response
+            self.take_response()
         };
         if let Some(response) = response {
             return Ok(Some(match response {
                 Ok(response) => {
-                    let _ = self.response_metadata.set((
-                        http_version_name(response.http_version),
-                        ech_status_name(response.ech_status),
-                    ));
-                    *self
-                        .body_stream
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(response.body);
+                    let response = self.open_body(response);
+                    let _ = self
+                        .response_metadata
+                        .set((response.http_version, response.ech_status));
                     // The reason phrase and the parsed fields ride along in this
                     // event, because the response head they came from is consumed
                     // right here: a facade that read them off the request
@@ -1060,11 +1096,7 @@ impl PyRequest {
                     //
                     // Protocol and ECH metadata are stashed with the consumed
                     // head so the facade can fetch both with one native call.
-                    let fields = response
-                        .header_fields
-                        .into_iter()
-                        .map(|header| (header.name, header.value))
-                        .collect();
+                    let fields = response.header_fields;
                     (
                         "response",
                         response.status_code,
@@ -1171,74 +1203,14 @@ impl PyEngine {
         loop_: Py<PyAny>,
         _notify_batch: Py<PyAny>,
     ) -> PyResult<()> {
-        let wakeup = Py::new(
-            py,
-            BatchWakeup {
-                registry: Arc::downgrade(&self.batch),
-            },
-        )?
-        .into_any();
-        let mut target = self
-            .batch
-            .target
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        target.event_loop = Some(loop_.clone_ref(py));
-        target.wakeup = Some(wakeup);
-        drop(target);
-        let registry = Arc::clone(&self.batch);
-        self.inner
-            .set_wakeup_batch(
-                Arc::new(move |tokens: &[usize]| {
-                    Python::attach(|py| {
-                        let target = registry
-                            .target
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let loop_ref = target.event_loop.as_ref().map(|value| value.clone_ref(py));
-                        let wakeup_ref = target.wakeup.as_ref().map(|value| value.clone_ref(py));
-                        drop(target);
-                        let (Some(loop_ref), Some(wakeup_ref)) = (loop_ref, wakeup_ref) else {
-                            return;
-                        };
-                        let mut queued = false;
-                        if let (Ok(entries), Ok(mut pending)) =
-                            (registry.entries.lock(), registry.pending.lock())
-                        {
-                            for token in tokens {
-                                if let Some(entry) = entries.get(token) {
-                                    if entry.claim_notification() {
-                                        pending.push(entry.notify.clone_ref(py));
-                                        queued = true;
-                                    }
-                                }
-                            }
-                        }
-                        if !queued {
-                            return;
-                        }
-                        if registry.scheduled.swap(true, Ordering::AcqRel) {
-                            return;
-                        }
-                        if loop_ref
-                            .call_method1(py, "call_soon_threadsafe", (wakeup_ref,))
-                            .is_err()
-                        {
-                            registry.scheduled.store(false, Ordering::Release);
-                            if let Ok(mut pending) = registry.pending.lock() {
-                                pending.clear();
-                            }
-                            if let Ok(entries) = registry.entries.lock() {
-                                for entry in entries.values() {
-                                    entry.scheduled.store(false, Ordering::Release);
-                                }
-                            }
-                        }
-                    });
-                }),
-                64,
-            )
-            .map_err(native_error)
+        if self.batch.bind(py, &loop_)? && !self.batch.http_active.load(Ordering::Acquire) {
+            let registry = Arc::clone(&self.batch);
+            self.inner
+                .set_wakeup_batch(Arc::new(move |tokens| registry.ready(tokens)), 64)
+                .map_err(native_error)?;
+            self.batch.http_active.store(true, Ordering::Release);
+        }
+        Ok(())
     }
 
     #[new]
@@ -1549,11 +1521,7 @@ impl PyEngine {
         config.header_policy = header_policy_mode(header_policy)?;
         config.request_context = RequestContext::parse(request_context).map_err(native_error)?;
         config.suppressed_headers = suppressed_headers.unwrap_or_default();
-        config.headers = headers
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(name, value)| Header::new(name, value))
-            .collect();
+        config.headers = request_headers(headers);
         let inner = if chunked {
             config.upload = Upload::Chunked;
             self.inner.request(config)
@@ -1594,16 +1562,13 @@ impl PyEngine {
         close_timeout: Option<f64>,
     ) -> PyResult<PyWebSocket> {
         let mut config = WebSocketConfig::new(url, origin);
-        config.headers = headers
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(name, value)| Header::new(name, value))
-            .collect();
+        config.headers = request_headers(headers);
         config.protocols = protocols.unwrap_or_default();
         config.timeout = duration(timeout)?;
         config.max_send_queue_bytes = max_send_queue_bytes;
         config.close_timeout = duration(close_timeout)?;
         Ok(PyWebSocket {
+            batch: Arc::clone(&self.batch),
             inner: self.inner.websocket(config).map_err(native_error)?,
             events: Mutex::new(None),
             notify_scheduled: Arc::new(AtomicBool::new(false)),

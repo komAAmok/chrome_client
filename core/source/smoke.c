@@ -43,6 +43,11 @@ typedef struct request_state {
   int net_error;
   int redirect_count;
   int follow_redirect;
+  int handoff;
+  int body_calls;
+  const uint8_t *loan;
+  size_t loan_length;
+  atomic_int resume;
   int release_callback_ref;
 } request_state_t;
 
@@ -86,13 +91,40 @@ static mn_read_disposition_t MN_CALL on_body(void *user_data,
                                             size_t data_length) {
   request_state_t *state = user_data;
   CHECK(data || data_length == 0);
+  if (state->handoff) {
+    CHECK(state->status_code == 200);
+    for (size_t i = 0; i < data_length; ++i) {
+      CHECK(data[i] == (state->body_bytes + i) % 251);
+    }
+    ++state->body_calls;
+  }
   state->body_bytes += data_length;
   size_t available = sizeof(state->body) - 1 - state->body_stored;
   size_t copied = data_length < available ? data_length : available;
   memcpy(state->body + state->body_stored, data, copied);
   state->body_stored += copied;
   state->body[state->body_stored] = '\0';
-  /* This smoke consumes the body inline, so reads never need pausing. */
+  if (state->handoff == 1) {
+    /* A fast consumer can release the published bytes before the producing
+     * callback has returned its disposition. Exactly one release wins. */
+    CHECK(mn_request_release_buffer(request, data) == MN_OK);
+    CHECK(mn_request_release_buffer(request, data) == MN_ERROR_INVALID_STATE);
+    return MN_READ_TAKE_BUFFER;
+  }
+  if (state->handoff == 2) {
+    CHECK(mn_request_resume_read(request) == MN_OK);
+    CHECK(mn_request_resume_read(request) == MN_OK);
+    return MN_READ_PAUSE;
+  }
+  if (state->handoff == 3 && !state->loan) {
+    state->loan = data;
+    state->loan_length = data_length;
+    return MN_READ_TAKE_BUFFER;
+  }
+  if (state->handoff == 4) {
+    atomic_store(&state->resume, 1);
+    return MN_READ_PAUSE;
+  }
   return MN_READ_CONTINUE;
 }
 
@@ -213,7 +245,8 @@ static request_state_t run_request(mn_engine_t *engine, const char *url,
                         cancel);
 }
 
-static void run_concurrent(mn_engine_t *engine, const char *url, int count) {
+static void run_concurrent(mn_engine_t *engine, const char *url, int count,
+                           int handoff) {
   request_state_t *states = calloc((size_t)count, sizeof(*states));
   mn_request_t **requests = calloc((size_t)count, sizeof(*requests));
   CHECK(states && requests);
@@ -229,6 +262,7 @@ static void run_concurrent(mn_engine_t *engine, const char *url, int count) {
     config.callbacks.size = sizeof(config.callbacks);
     config.callbacks.version = MN_ABI_VERSION;
     config.callbacks.user_data = &states[i];
+    states[i].handoff = handoff ? 1 + i % 4 : 0;
     config.callbacks.on_response = on_response;
     config.callbacks.on_body = on_body;
     config.callbacks.on_complete = on_complete;
@@ -238,11 +272,16 @@ static void run_concurrent(mn_engine_t *engine, const char *url, int count) {
   }
   for (int i = 0; i < count; ++i) {
     mn_request_release(requests[i]);
-    mn_request_release(requests[i]);
+    if (states[i].handoff != 4) {
+      mn_request_release(requests[i]);
+    }
   }
   for (int tick = 0; tick < 10000; ++tick) {
     int complete = 0;
     for (int i = 0; i < count; ++i) {
+      if (states[i].handoff == 4 && atomic_exchange(&states[i].resume, 0)) {
+        CHECK(mn_request_resume_read(requests[i]) == MN_OK);
+      }
       complete += atomic_load(&states[i].done) != 0;
     }
     if (complete == count) {
@@ -256,6 +295,20 @@ static void run_concurrent(mn_engine_t *engine, const char *url, int count) {
     CHECK(states[i].result == MN_OK);
     CHECK(states[i].status_code == 200);
     CHECK(states[i].body_bytes > 0);
+    if (handoff) {
+      CHECK(states[i].body_bytes == 1048583);
+      CHECK(states[i].body_calls > 1);
+    }
+    if (states[i].handoff == 3) {
+      /* The only outstanding public reference may be this loan. */
+      CHECK(states[i].loan_length > 0);
+      for (size_t j = 0; j < states[i].loan_length; ++j) {
+        CHECK(states[i].loan[j] == j % 251);
+      }
+      CHECK(mn_request_release_buffer(requests[i], states[i].loan) == MN_OK);
+    } else if (states[i].handoff == 4) {
+      mn_request_release(requests[i]);
+    }
   }
   free(requests);
   free(states);
@@ -661,11 +714,11 @@ int main(int argc, char **argv) {
                          MN_CACHE_ONLY_IF_CACHED, MN_REDIRECT_FOLLOW, 5000, 0);
       CHECK(state.result == MN_ERROR_CACHE_MISS);
       CHECK(state.net_error != 0);
-    } else if (strcmp(mode, "concurrent") == 0) {
+    } else if (strcmp(mode, "concurrent") == 0 || strcmp(mode, "handoff") == 0) {
       CHECK(argc > 3);
       int count = atoi(argv[3]);
       CHECK(count > 0 && count <= 128);
-      run_concurrent(engine, url, count);
+      run_concurrent(engine, url, count, strcmp(mode, "handoff") == 0);
     } else {
       int repetitions =
           (strcmp(mode, "protocol") == 0 || strcmp(mode, "header") == 0 ||

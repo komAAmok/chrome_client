@@ -131,6 +131,8 @@ if [[ ${SKIP_SMOKE:-0} != 1 ]]; then
     "$OUT_DIR/minicronet_smoke"
   LD_LIBRARY_PATH="$OUT_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
     python3 "$ROOT_DIR/tools/run-http-smoke.py" "$OUT_DIR/minicronet_smoke"
+  LD_LIBRARY_PATH="$OUT_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    python3 "$ROOT_DIR/tools/run-websocket-smoke.py" "$OUT_DIR/minicronet_websocket_smoke"
 fi
 
 "$ROOT_DIR/tools/audit-core-linux.sh" "$OUT_DIR"

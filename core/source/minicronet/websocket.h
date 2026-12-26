@@ -7,8 +7,10 @@
 #include <utility>
 #include <vector>
 
+#include "base/containers/span.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/synchronization/lock.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/timer/timer.h"
 #include "minicronet.h"
@@ -38,25 +40,31 @@ class WebSocket final : public base::RefCountedThreadSafe<WebSocket> {
 
   mn_result_t Start();
   mn_result_t Send(mn_websocket_message_type_t type,
-                   std::vector<uint8_t> data);
+                   base::span<const uint8_t> data);
   mn_result_t Close(uint16_t code, std::string reason);
   mn_result_t Cancel();
 
  private:
   friend class base::RefCountedThreadSafe<WebSocket>;
   class EventHandler;
+  struct Message {
+    mn_websocket_message_type_t type;
+    bool final;
+    std::vector<uint8_t> data;
+  };
+  using SendBatch = base::RefCountedData<std::vector<Message>>;
 
   ~WebSocket();
 
   void StartOnNetworkThread();
-  void SendOnNetworkThread(mn_websocket_message_type_t type,
-                           std::vector<uint8_t> data);
+  void SendOnNetworkThread(scoped_refptr<SendBatch> batch);
   void CloseOnNetworkThread(uint16_t code, std::string reason);
   void CancelOnNetworkThread();
   void TimeoutOnNetworkThread();
   void OnOpen(const std::string& protocol, const std::string& extensions);
   void StartReading();
   void OnMessage(bool final, int type, base::span<const char> payload);
+  void FlushMessages();
   void ResumeReading();
   void OnClosing();
   void OnClosed(bool was_clean, uint16_t code, const std::string& reason);
@@ -88,7 +96,13 @@ class WebSocket final : public base::RefCountedThreadSafe<WebSocket> {
   std::atomic_bool opened_{false};
   std::atomic_bool closing_{false};
   std::atomic_bool terminal_{false};
-  std::atomic_uint32_t pending_data_{0};
+  // One queued task per bounded batch, in the same order as local Close().
+  base::Lock send_lock_;
+  scoped_refptr<SendBatch> pending_sends_ GUARDED_BY(send_lock_);
+  // Only the network sequence accesses these. Chromium stops reading until
+  // all callbacks from the previous read have returned.
+  std::vector<Message> messages_;
+  size_t pending_batches_ = 0;
   // Which kind of message the frame stream is currently inside. Chromium only
   // rewrites a continuation onto TEXT/BINARY for the FIRST frame of a
   // fragmented message (net/websockets/websocket_channel.cc:834-841); every

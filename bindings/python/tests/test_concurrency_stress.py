@@ -33,6 +33,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 
 import chrome_client
+from chrome_client._python_impl.sessions import _SessionGate
 
 PAYLOAD = b"x" * 4096
 
@@ -52,6 +53,7 @@ class _Fixture(object):
         self.peak = 0
         self.lock = threading.Lock()
         self.served = 0
+        self.release = threading.Event()
         fixture = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -78,6 +80,8 @@ class _Fixture(object):
                 status = 200
                 if path == "/slow":
                     time.sleep(0.2)
+                elif path == "/hold":
+                    fixture.release.wait(8)
                 elif path == "/fail":
                     status = 503
                 elif path == "/mixed":
@@ -159,7 +163,162 @@ class SyncThreadPoolTests(_FixtureCase):
         self.assertLess(elapsed, 60, "400 loopback requests took %.1fs" % elapsed)
 
 
+class SessionGateTests(unittest.TestCase):
+    def test_cancelled_waiter_passes_exactly_one_permit_to_the_next(self):
+        async def run(phase):
+            gate = _SessionGate(1)
+            loop = asyncio.get_event_loop()
+            await gate.acquire(loop)
+            waiters = [asyncio.ensure_future(gate.acquire(loop)) for _ in range(3)]
+            try:
+                await asyncio.sleep(0)
+                if phase == 'queued':
+                    waiters[0].cancel()
+                    gate.release()
+                elif phase == 'in_transit':
+                    # Queue the thread-safe callback without yielding the loop.
+                    thread = threading.Thread(target=gate.release)
+                    thread.start()
+                    thread.join(timeout=2)
+                    self.assertFalse(thread.is_alive())
+                    waiters[0].cancel()
+                else:
+                    # A grant has completed but the task has not yet resumed.
+                    gate.release()
+                    waiters[0].cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await waiters[0]
+                await asyncio.wait_for(waiters[1], 2)
+                self.assertFalse(waiters[2].done())
+                gate.release()
+                await asyncio.wait_for(waiters[2], 2)
+                gate.release()
+                self.assertEqual(gate._value, 1)
+                self.assertFalse(gate._waiters)
+            finally:
+                for task in waiters:
+                    task.cancel()
+                await asyncio.gather(*waiters, return_exceptions=True)
+
+        for phase in ('queued', 'in_transit', 'granted'):
+            with self.subTest(phase=phase):
+                loop = asyncio.new_event_loop()
+                try:
+                    loop.run_until_complete(run(phase))
+                finally:
+                    loop.close()
+
+
 class AsyncFanOutTests(_FixtureCase):
+    def test_concurrent_loop_threads_share_one_session_and_stream_budget(self):
+        barrier = threading.Barrier(3, timeout=8)
+        counter_lock = threading.Lock()
+        active = [0]
+        peak = [0]
+        session = chrome_client.AsyncSession(trust_env=False, max_clients=2,
+                                             max_active_streams=3)
+
+        async def read(n):
+            response = await session.get(self.fixture.url + '/id?n=%d' % n,
+                                         headers={'X-Nonce': str(n)}, stream=True,
+                                         timeout=5)
+            with counter_lock:
+                active[0] += 1
+                peak[0] = max(peak[0], active[0])
+            try:
+                await asyncio.sleep(0.002)
+                self.assertEqual(response.headers['X-Nonce'], str(n))
+            finally:
+                with counter_lock:
+                    active[0] -= 1
+            try:
+                self.assertEqual(await response.acontent(), PAYLOAD)
+            finally:
+                await response.aclose()
+
+        async def fanout(first):
+            barrier.wait()
+            await asyncio.wait_for(asyncio.gather(*(
+                read(first + i) for i in range(24))), timeout=15)
+
+        def run(first):
+            loop = asyncio.new_event_loop()
+            try:
+                loop.run_until_complete(fanout(first))
+            finally:
+                loop.close()
+
+        try:
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                list(pool.map(run, (0, 24, 48)))
+            self.assertLessEqual(peak[0], 3)
+            self.assertEqual(session.stats['inflight'], 0)
+            self.assertEqual(session._gate._value, 2)
+            self.assertEqual(session._stream_gate._value, 3)
+        finally:
+            session.close()
+
+    def test_a_second_loop_cannot_redirect_a_pending_batch(self):
+        # Pause the first server response until the other loop has served a
+        # request and closed. Its self-pipe cannot deliver a late first reply.
+        session = chrome_client.AsyncSession(trust_env=False)
+        first, second = asyncio.new_event_loop(), asyncio.new_event_loop()
+        self.fixture.release.clear()
+        request = first.create_task(session.get(self.fixture.url + "/hold", timeout=4))
+        try:
+            first.run_until_complete(asyncio.sleep(0))
+            self.assertEqual(session.stats["inflight"], 1)
+            response = second.run_until_complete(session.get(
+                self.fixture.url + "/other", timeout=2))
+            self.assertEqual(response.content, PAYLOAD)
+            second.close()
+            self.fixture.release.set()
+            self.assertEqual(first.run_until_complete(request).content, PAYLOAD)
+            self.assertEqual(session.stats["builds"], 1)
+        finally:
+            self.fixture.release.set()
+            self._finish_loop(first, request)
+            second.close()
+            session.close()
+
+    @staticmethod
+    def _finish_loop(loop, task):
+        if not task.done():
+            task.cancel()
+            loop.run_until_complete(asyncio.wait([task]))
+        if not task.cancelled() and task.exception() is None:
+            loop.run_until_complete(task.result().aclose())
+        loop.close()
+
+    def test_admission_and_body_limits_are_shared_across_loops(self):
+        for stream in (True, False):
+            with self.subTest(stream=stream):
+                options = dict(max_active_streams=1) if stream else dict(max_clients=1)
+                session = chrome_client.AsyncSession(trust_env=False, **options)
+                first, second = asyncio.new_event_loop(), asyncio.new_event_loop()
+                self.fixture.release.clear()
+                one = first.create_task(session.get(
+                    self.fixture.url + ("/one" if stream else "/hold"),
+                    stream=stream, timeout=4))
+                two = second.create_task(session.get(
+                    self.fixture.url + "/two", stream=stream, timeout=4))
+                try:
+                    first.run_until_complete(one if stream else asyncio.sleep(0))
+                    second.run_until_complete(asyncio.sleep(0))
+                    self.assertEqual(session.stats["inflight"], 1)
+                    self.assertFalse(two.done())
+                    self.fixture.release.set()
+                    first.run_until_complete(one)
+                    first.run_until_complete(one.result().aclose())
+                    response = second.run_until_complete(two)
+                    self.assertEqual(second.run_until_complete(response.acontent()), PAYLOAD)
+                    self.assertEqual(session.stats["inflight"], 0)
+                finally:
+                    self.fixture.release.set()
+                    self._finish_loop(first, one)
+                    self._finish_loop(second, two)
+                    session.close()
+
     def test_3000_in_flight_are_bounded_by_max_clients(self):
         """3000 coroutines, gate at 128, measured on the server.
 

@@ -178,8 +178,7 @@ class CurlWsFrame(object):
 def _restore_fragments(queue, fragments):
     # A receive can be interrupted after taking several events. Leave their
     # order, Core-provided type and boundaries intact for either receive API.
-    for kind, data, final in reversed(fragments):
-        queue.appendleft((kind, data, None, None, final))
+    queue.extendleft(reversed(fragments))
 
 
 class WebSocket(object):
@@ -276,6 +275,9 @@ class WebSocket(object):
         self._socket = inner._socket
         self._opened = inner._opened
         self._pending = inner._pending
+        # A legacy timed handshake may already have its one reader running.
+        self._reader = inner._reader
+        self._buffer = inner._buffer
         self._subprotocol = inner.subprotocol
         self._closed = False
         self._owned_session = session if owned else None
@@ -303,10 +305,17 @@ class WebSocket(object):
         self._ensure_connected()
         deadline = None if not timeout else time.monotonic() + timeout
         while not self._opened:
-            if deadline is not None and time.monotonic() > deadline:
-                self.terminate()
-                raise WebSocketTimeout("WebSocket handshake timed out")
-            event = _native(self._socket.recv)
+            remaining = None if deadline is None else deadline - time.monotonic()
+            try:
+                if remaining is not None and remaining <= 0:
+                    raise WebSocketTimeout("WebSocket handshake timed out")
+                event = self._read_event(remaining)
+            except WebSocketTimeout:
+                self._closed = True
+                if self._buffer is not None:
+                    self._buffer.close()
+                _cancel_quietly(self._socket)
+                raise WebSocketTimeout("WebSocket handshake timed out") from None
             if event is None:
                 self._closed = True
                 raise WebSocketClosed(
@@ -334,8 +343,6 @@ class WebSocket(object):
         if self._reader is not None:
             return
         self._buffer = _SyncEventBuffer(MAX_QUEUED_EVENTS, MAX_QUEUED_BYTES)
-        while self._pending:
-            self._buffer.put(self._pending.popleft())
         thread = threading.Thread(target=self._read_loop,
                                   name="chrome-client-websocket",
                                   daemon=True)
@@ -379,7 +386,7 @@ class WebSocket(object):
         self._ensure_connected()
         if isinstance(data, str):
             return _native(self._socket.send_text, data)
-        return _native(self._socket.send_bytes, bytes(data))
+        return _native(self._socket.send_bytes, data if type(data) is bytes else bytes(data))
 
     def send_str(self, text):
         self._ensure_connected()
@@ -387,7 +394,7 @@ class WebSocket(object):
 
     def send_bytes(self, data):
         self._ensure_connected()
-        return _native(self._socket.send_bytes, bytes(data))
+        return _native(self._socket.send_bytes, data if type(data) is bytes else bytes(data))
 
     send_binary = send_bytes
 
@@ -434,7 +441,7 @@ class WebSocket(object):
                 # terminal event is what makes close_code/close_reason reliable.
                 self._closed = True
                 continue
-            return kind, data, _final
+            return event
 
     def recv_fragment(self, timeout=None):
         """Returns one frame as ``(payload, kind)``, without reassembling.
@@ -446,8 +453,7 @@ class WebSocket(object):
             result = self._next(timeout)
         if result is None:
             return b"", CurlWsFrame.CLOSE
-        kind, data, _final = result
-        return data, kind
+        return result[1], result[0]
 
     def recv(self, timeout=None):
         """Returns one complete message, joining fragmented frames.
@@ -463,7 +469,7 @@ class WebSocket(object):
                 result = self._next(timeout)
                 if result is None:
                     return None
-                kind, data, final = result
+                kind, data, _code, _error, final = result
                 if kind == "open":
                     continue
                 if final:
@@ -483,7 +489,7 @@ class WebSocket(object):
                         return None
                     if result[0] != "open":
                         parts.append(result)
-                        final = result[2]
+                        final = result[4]
                 joined = b"".join(part[1] for part in parts)
                 return (joined.decode("utf-8", "replace")
                         if kind == "text" else joined)
@@ -680,14 +686,12 @@ class AsyncWebSocket(object):
             if owner is not None:
                 owner._drain()
 
-        socket.start_async(loop, notify)
         try:
+            socket.start_async(loop, notify)
             await instance._await_open(timeout)
         except BaseException:
-            try:
-                socket.cancel()
-            except RuntimeError:
-                pass
+            if not instance._closed or not instance._opened:
+                _cancel_quietly(socket)
             raise
         if not instance._closed:
             instance._finalizer = weakref.finalize(instance, _cancel_quietly, socket)
@@ -768,24 +772,21 @@ class AsyncWebSocket(object):
     async def _await_open(self, timeout):
         deadline = None if not timeout else self._loop.time() + timeout
         while not self._opened:
-            while self._events:
-                kind, data, code, error, _final = self._events[0]
+            if self._events:
+                # Only an explicit open completes the handshake. Data arriving
+                # earlier stays queued, including when it precedes a failure.
+                kind, data, code, error, _final = self._events[-1]
                 if kind == "error":
-                    self._events.popleft()
                     self._mark_closed()
                     raise WebSocketError(
                         name_net_error(error) if error else "WebSocket handshake failed")
                 if kind in ("closed", "closing"):
-                    self._events.popleft()
                     self._mark_closed()
                     if kind == "closed":
                         self._set_close(code, error)
                     raise WebSocketClosed(
                         "WebSocket closed before the handshake completed",
                         code, self._close_reason)
-                # A data frame that raced ahead of the open event stays queued.
-                self._opened = True
-                return
             if self._closed:
                 raise WebSocketClosed("WebSocket closed before the handshake completed")
             remaining = None if deadline is None else deadline - self._loop.time()
@@ -828,6 +829,8 @@ class AsyncWebSocket(object):
         try:
             events = self._socket.poll_events(64)
         except RuntimeError as error:
+            self._mark_closed()
+            _cancel_quietly(self._socket)
             self._events.append(("error", b"", None, str(error), True))
             self._signal()
             return
@@ -841,12 +844,24 @@ class AsyncWebSocket(object):
     def _enqueue(self, event):
         if self._closed:
             return
-        kind, data, _code, _error, _final = event
+        kind, data, code, error, _final = event
         if kind == "open":
             # The handshake has its own waiter. Neither its subprotocol nor
             # its event consumes the queue reserved for incoming messages.
             self._opened = True
             self._subprotocol = _decode_text(data) or None
+            self._signal()
+            return
+        if kind == "closing" and self._opened:
+            # Only the subsequent terminal event carries the close details.
+            return
+        if kind in ("closed", "error"):
+            # One terminal marker after any already accepted messages. No
+            # further polls can append data or repeat the error after this.
+            if kind == "closed":
+                self._set_close(code, error)
+            self._mark_closed()
+            self._events.append(event)
             self._signal()
             return
         was_empty = not self._events
@@ -857,7 +872,9 @@ class AsyncWebSocket(object):
         else:
             self._events.append(event)
             self._queued_bytes += size
-        if was_empty:
+        # An early frame may already occupy the queue when a handshake fails
+        # or overflows. Wake the handshake waiter in both cases.
+        if was_empty or not self._opened:
             self._signal()
 
     def _overflow(self):
@@ -874,8 +891,8 @@ class AsyncWebSocket(object):
                 if self._closed:
                     return None
                 await self._wait()
-            kind, data, code, error, _final = self._events.popleft()
-            self._queued_bytes = max(0, self._queued_bytes - len(data))
+            event = self._events.popleft()
+            kind, data, code, error, _final = event
             if kind == "error":
                 self._mark_closed()
                 raise WebSocketError(
@@ -885,18 +902,18 @@ class AsyncWebSocket(object):
                 self._set_close(code, error)
                 raise WebSocketClosed("WebSocket closed", code,
                                       self._close_reason)
+            self._queued_bytes -= len(data)
             if kind == "closing":
                 # Wait for the terminal event so close metadata is complete.
                 continue
-            return kind, data, _final
+            return event
 
     async def recv_fragment(self):
         """Returns one frame as ``(payload, kind)``, without reassembling."""
         result = await self._next()
         if result is None:
             return b"", CurlWsFrame.CLOSE
-        kind, data, _final = result
-        return data, kind
+        return result[1], result[0]
 
     async def recv(self):
         """Returns one complete message, joining fragmented frames.
@@ -908,7 +925,7 @@ class AsyncWebSocket(object):
             result = await self._next()
             if result is None:
                 return None
-            kind, data, final = result
+            kind, data, _code, _error, final = result
             if kind == "open":
                 continue
             if final:
@@ -922,7 +939,10 @@ class AsyncWebSocket(object):
                     # A wakeup and cancellation can race. Restore ahead of any
                     # newly arrived events, respecting both queue limits.
                     size = sum(len(part[1]) for part in parts)
-                    if (len(self._events) + len(parts) > self._max_queue_events
+                    queued = len(self._events)
+                    if queued and self._events[-1][0] in ("closed", "error"):
+                        queued -= 1
+                    if (queued + len(parts) > self._max_queue_events
                             or self._queued_bytes + size > self._max_queue_bytes):
                         self._events.clear()
                         self._queued_bytes = 0
@@ -934,7 +954,7 @@ class AsyncWebSocket(object):
                 if result is None:
                     return None
                 parts.append(result)
-                final = result[2]
+                final = result[4]
             joined = b"".join(part[1] for part in parts)
             return (joined.decode("utf-8", "replace")
                     if kind == "text" else joined)
@@ -953,13 +973,13 @@ class AsyncWebSocket(object):
     async def send(self, data):
         if isinstance(data, str):
             return _native(self._socket.send_text, data)
-        return _native(self._socket.send_bytes, bytes(data))
+        return _native(self._socket.send_bytes, data if type(data) is bytes else bytes(data))
 
     async def send_str(self, text):
         return _native(self._socket.send_text, text)
 
     async def send_bytes(self, data):
-        return _native(self._socket.send_bytes, bytes(data))
+        return _native(self._socket.send_bytes, data if type(data) is bytes else bytes(data))
 
     send_binary = send_bytes
 
@@ -989,20 +1009,20 @@ class AsyncWebSocket(object):
             else (message or "")
         try:
             result = _native(self._socket.close, code, reason)
+            # Publish the accepted close before session teardown can suspend
+            # or be cancelled. A rejected close must retain its callback.
+            self._mark_closed()
+            self._signal()
+            if self._close_code is None:
+                self._close_code = code
+                self._close_reason = reason or None
+            try:
+                self._socket.detach_callback()
+            except RuntimeError:
+                pass
+            return result
         finally:
             await self._release_owned_session()
-        # A rejected close leaves a usable socket. Detaching before Core
-        # validates it would strand every later receive without notifications.
-        try:
-            self._socket.detach_callback()
-        except RuntimeError:
-            pass
-        self._mark_closed()
-        self._signal()
-        if self._close_code is None:
-            self._close_code = code
-            self._close_reason = reason or None
-        return result
 
     aclose = close
 

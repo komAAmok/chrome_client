@@ -320,6 +320,132 @@ class StabilityTests(unittest.TestCase):
         self.assertEqual(len(response.content), 7)
         self.assertEqual(response.headers["Content-Length"], "7")
 
+    def test_async_close_or_replacement_stops_buffered_stream_slices(self):
+        async def run():
+            async with chrome_client.AsyncSession(trust_env=False) as session:
+                for replace in (False, True):
+                    response = await session.get(self.url, stream=True)
+                    iterator = response.aiter_content(1)
+                    self.assertEqual(await iterator.__anext__(), b'x')
+                    if replace:
+                        response.content = b'replacement'
+                    else:
+                        await response.aclose()
+                    try:
+                        with self.assertRaises(chrome_client.StreamConsumedError):
+                            await iterator.__anext__()
+                    finally:
+                        await iterator.aclose()
+                    if replace:
+                        self.assertEqual(await response.acontent(), b'replacement')
+
+        self.run_async(run())
+
+    def test_async_stream_iterators_close_their_inner_generators(self):
+        async def run():
+            async with chrome_client.AsyncSession(trust_env=False) as session:
+                response = await session.get(self.url, stream=True)
+                # Keep a reference so GC cannot close the inner iterator for us.
+                blocks = response._astream_blocks(response._async_body_reader, 1)
+                response._astream_blocks = lambda reader, size: blocks
+                chunks = response.aiter_content(1)
+                try:
+                    self.assertEqual(await chunks.__anext__(), b'x')
+                    await chunks.aclose()
+                    with self.assertRaises(StopAsyncIteration):
+                        await blocks.__anext__()
+                finally:
+                    await blocks.aclose()
+                    await response.aclose()
+
+                response = await session.get(self.url + 'infinite', stream=True)
+                lines = response.aiter_lines(chunk_size=1, delimiter=b'x')
+                try:
+                    self.assertEqual(await lines.__anext__(), b'')
+                    await lines.aclose()
+                    self.assertIsNone(response._claimed_async_reader)
+                finally:
+                    await response.aclose()
+
+        self.run_async(run())
+
+    def test_raw_read_discards_lookahead_after_close_or_replacement(self):
+        with chrome_client.Session(trust_env=False) as session:
+            for replace in (False, True):
+                response = session.get(self.url, stream=True)
+                raw = response.raw
+                self.assertEqual(raw.read(1), b'x')
+                if replace:
+                    response.content = b'new'
+                else:
+                    response.close()
+                self.assertEqual(raw.read(1), b'')
+                self.assertTrue(raw.closed)
+                self.assertEqual(session.stats['inflight'], 0)
+                if replace:
+                    fresh = response.raw
+                    raw.close()
+                    self.assertEqual(fresh.read(), b'new')
+
+    def test_invalid_read_amount_does_not_advance_the_cursor(self):
+        response = chrome_client.Response()
+        response.content = b'0123456789'
+        raw = response.raw
+        for expected in (b'0', b'1'):
+            with self.assertRaises(TypeError):
+                raw.read(1.5)
+            self.assertEqual(raw.read(1), expected)
+        self.assertEqual(raw.read(-1), b'23456789')
+
+    def test_raw_mixed_read_sizes_preserve_boundaries_and_short_eof(self):
+        payload = bytes(range(251)) * 1300
+        response = chrome_client.Response()
+        response.content = payload
+        raw = response.raw
+        offset = 0
+        for size in (0, 1, 2, 4096, 6141, 0, 111777, 500000):
+            data = raw.read(size)
+            self.assertEqual(data, payload[offset:offset + size])
+            offset += len(data)
+        self.assertEqual(offset, len(payload))
+        self.assertEqual(raw.read(), b'')
+        self.assertTrue(raw.closed)
+
+    def test_acontent_has_exclusive_ownership_and_never_caches_partial_data(self):
+        async def run():
+            async with chrome_client.AsyncSession(
+                    trust_env=False, max_active_streams=1) as session:
+                response = await session.get(self.url + 'infinite', stream=True)
+                first = asyncio.ensure_future(response.acontent())
+                await asyncio.sleep(0)
+                try:
+                    with self.assertRaises(chrome_client.StreamConsumedError):
+                        await asyncio.wait_for(response.acontent(), 1)
+                finally:
+                    await response.aclose()
+                    outcome, = await asyncio.gather(first, return_exceptions=True)
+                self.assertIsInstance(outcome, chrome_client.StreamConsumedError)
+                with self.assertRaises(chrome_client.StreamConsumedError):
+                    await response.acontent()
+                self.assertEqual(session.stats['inflight'], 0)
+
+        self.run_async(run())
+
+    def test_cancelled_acontent_cannot_turn_into_an_empty_success(self):
+        async def run():
+            async with chrome_client.AsyncSession(trust_env=False) as session:
+                response = await session.get(self.url + 'infinite', stream=True)
+                read = asyncio.ensure_future(response.acontent())
+                await asyncio.sleep(0)
+                read.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await read
+                with self.assertRaises(chrome_client.StreamConsumedError):
+                    await response.acontent()
+                self.assertEqual(session.stats['inflight'], 0)
+
+        self.run_async(run())
+
     def test_session_cookies_get_dict_and_request_merge(self):
         with chrome_client.Session(cookies={"session": "abc"}) as session:
             self.assertIsInstance(session.cookies, chrome_client.CookieJar)
@@ -719,6 +845,225 @@ class StabilityTests(unittest.TestCase):
             self.assertEqual(await asyncio.wait_for(ws.recv(), 1), b'data')
         self.run_async(run())
 
+    def test_websocket_delete_only_headers_override_the_session(self):
+        server = self.ws_server
+        server.handshakes[:] = []
+        options = dict(headers={'X-Client': 'default'}, trust_env=False)
+        removals = chrome_client.Headers({'X-Client': None})
+        with chrome_client.Session(**options) as session:
+            with session.websocket(server.url, headers=removals):
+                pass
+
+        async def run():
+            async with chrome_client.AsyncSession(**options) as session:
+                async with session.websocket(server.url, headers=removals):
+                    pass
+
+        self.run_async(run())
+        self.assertEqual(len(server.handshakes), 2)
+        for headers in server.handshakes:
+            self.assertNotIn(b'x-client', headers)
+
+    def test_graceful_close_follows_already_accepted_sends(self):
+        # No echo/read between the burst and close. Verify ordering at the
+        # peer, since send() only means the Core has accepted the message.
+        class RecordingServer(WebSocketEchoServer):
+            def _send_frame(self, client, opcode, payload):
+                if opcode == 8:
+                    self.finished.set()
+                    super()._send_frame(client, opcode, payload)
+                else:
+                    self.received.append((opcode, payload))
+
+        frames = [(1, ('text-%d' % i).encode()) if i % 2 else
+                  (2, i.to_bytes(4, 'big')) for i in range(512)]
+        server = RecordingServer()
+        server.finished = threading.Event()
+        server.received = []
+
+        def messages():
+            for opcode, data in frames:
+                yield data.decode() if opcode == 1 else data
+
+        async def run():
+            async with chrome_client.AsyncSession(trust_env=False) as session:
+                async with session.websocket(server.url, timeout=5) as ws:
+                    for item in messages():
+                        await ws.send(item)
+
+        try:
+            for mode in ('sync', 'async'):
+                with self.subTest(mode=mode):
+                    server.finished.clear()
+                    server.received.clear()
+                    if mode == 'sync':
+                        with chrome_client.Session(trust_env=False) as session:
+                            with session.websocket(server.url, timeout=5) as ws:
+                                for item in messages():
+                                    ws.send(item)
+                    else:
+                        self.run_async(run())
+                    self.assertTrue(server.finished.wait(5), 'no close frame')
+                    self.assertEqual(len(server.received), len(frames))
+                    self.assertEqual(server.received, frames)
+        finally:
+            server.close()
+
+    def test_native_websocket_overflow_closes_the_transport(self):
+        # Do not consume until the Rust queue reports the overflow. The peer
+        # stays open so EOF can only come from the client cancelling its Core.
+        disconnected = threading.Event()
+
+        class BurstServer(WebSocketEchoServer):
+            def _session(self, client):
+                try:
+                    super()._session(client)
+                finally:
+                    disconnected.set()
+
+            def _send_frame(self, client, opcode, payload):
+                if opcode == 2:
+                    client.sendall(b'\x82\x01x' * 1025)
+                else:
+                    super()._send_frame(client, opcode, payload)
+
+        server = BurstServer()
+        try:
+            with chrome_client.Session(trust_env=False) as session:
+                ws = session.websocket(server.url, timeout=10)
+                try:
+                    ws.send(b'go')
+                    deadline = time.monotonic() + 2
+                    while not ws._socket.is_finished() and time.monotonic() < deadline:
+                        time.sleep(0.005)
+                    self.assertTrue(ws._socket.is_finished())
+                    with self.assertRaises(chrome_client.WebSocketError):
+                        ws.recv(timeout=1)
+                    self.assertTrue(disconnected.wait(1), 'peer is still connected')
+                finally:
+                    if not disconnected.is_set():
+                        ws._socket.cancel()
+        finally:
+            server.close()
+
+    def test_async_terminal_event_does_not_overflow_the_receive_queue(self):
+        # Force a complete message and the closing handshake into one poll.
+        class Socket:
+            def start_async(self, loop, notify):
+                loop.call_soon(notify)
+
+            def poll_events(self, limit):
+                return [('open', b'', None, None, True),
+                        ('binary', b'last', None, None, True),
+                        ('closing', b'', None, None, True),
+                        ('closed', b'', 1000, 'done', True)]
+
+            def cancel(self):
+                pass
+
+        async def run():
+            ws = await chrome_client.AsyncWebSocket.open(
+                Socket(), timeout=1, max_queue_events=1, max_queue_bytes=4)
+            self.assertTrue(ws.closed)
+            self.assertEqual((ws.close_code, ws.close_reason), (1000, 'done'))
+            self.assertEqual(await ws.recv(), b'last')
+            with self.assertRaises(chrome_client.WebSocketClosed) as caught:
+                await ws.recv()
+            self.assertEqual(caught.exception.code, 1000)
+            self.assertEqual(ws.close_reason, 'done')
+            self.assertIsNone(await ws.recv())
+
+        self.run_async(run())
+
+    def test_async_poll_failure_terminates_once(self):
+        class Socket:
+            cancellations = 0
+
+            def poll_events(self, limit):
+                raise RuntimeError('failed poll')
+
+            def cancel(self):
+                self.cancellations += 1
+
+        async def run():
+            native = Socket()
+            ws = chrome_client.AsyncWebSocket(native, asyncio.get_event_loop())
+            for _ in range(32):
+                ws._drain()
+            self.assertEqual(len(ws._events), 1)
+            self.assertEqual(native.cancellations, 1)
+            with self.assertRaisesRegex(chrome_client.WebSocketError, 'failed poll'):
+                await ws.recv()
+            self.assertIsNone(await ws.recv())
+
+        self.run_async(run())
+
+    def test_async_close_wakes_receiver_before_owned_session_cleanup(self):
+        class Socket:
+            def close(self, code, reason):
+                pass
+
+            def detach_callback(self):
+                pass
+
+        class Session:
+            async def aclose(self):
+                raise asyncio.CancelledError()
+
+        async def run():
+            ws = chrome_client.AsyncWebSocket(Socket(), asyncio.get_event_loop())
+            ws._owned_session = Session()
+            pending = asyncio.ensure_future(ws.recv())
+            await asyncio.sleep(0)
+            try:
+                with self.assertRaises(asyncio.CancelledError):
+                    await ws.close(message=b'done')
+                self.assertTrue(ws.closed)
+                self.assertEqual((ws.close_code, ws.close_reason), (1000, 'done'))
+                self.assertIsNone(await asyncio.wait_for(pending, 1))
+            finally:
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+
+        self.run_async(run())
+
+    def test_async_early_data_waits_for_open_close_or_overflow(self):
+        class Socket:
+            def __init__(self, second):
+                self.second = second
+                self.cancelled = False
+
+            def start_async(self, loop, notify):
+                self.loop, self.notify = loop, notify
+                loop.call_soon(notify)
+
+            def poll_events(self, limit):
+                if self.notify is not None:
+                    self.loop.call_soon(self.notify)
+                    self.notify = None
+                    return [('binary', b'early', None, None, True)]
+                return [self.second]
+
+            def cancel(self):
+                self.cancelled = True
+
+        async def run():
+            native = Socket(('closed', b'', 1001, 'gone', True))
+            with self.assertRaises(chrome_client.WebSocketClosed) as caught:
+                await chrome_client.AsyncWebSocket.open(native, timeout=1)
+            self.assertEqual(caught.exception.code, 1001)
+            self.assertTrue(native.cancelled)
+            ws = await chrome_client.AsyncWebSocket.open(
+                Socket(('open', b'chat', None, None, True)), timeout=1)
+            self.assertEqual(ws.subprotocol, 'chat')
+            self.assertEqual(await asyncio.wait_for(ws.recv(), 1), b'early')
+            await ws.terminate()
+            with self.assertRaisesRegex(chrome_client.WebSocketError, 'buffer limit'):
+                await chrome_client.AsyncWebSocket.open(
+                    Socket(('binary', b'extra', None, None, True)),
+                    max_queue_events=1, timeout=1)
+        self.run_async(run())
+
     def test_streaming_cache_hint_waits_for_body_eof(self):
         with chrome_client.Session(cache_max_bytes=8, trust_env=False) as session:
             with session.get(self.url, stream=True) as response:
@@ -799,6 +1144,30 @@ class StabilityTests(unittest.TestCase):
                     await ws.send(b'after cancellation')
                     self.assertEqual(await asyncio.wait_for(ws.recv(), 2), b'after cancellation')
         self.run_async(run())
+
+    def test_sync_handshake_uses_the_remaining_read_timeout(self):
+        class Native:
+            cancelled = False
+            limits = []
+
+            def recv(self):
+                raise AssertionError('unbounded handshake read')
+
+            def recv_timeout(self, timeout):
+                self.limits.append(timeout)
+                if len(self.limits) == 1:
+                    return ('binary', b'early', None, None, True)
+                raise TimeoutError('timed out')
+
+            def cancel(self):
+                self.cancelled = True
+
+        native = Native()
+        with self.assertRaisesRegex(chrome_client.WebSocketTimeout, 'handshake'):
+            chrome_client.WebSocket(socket=native, await_open=True, timeout=1)
+        self.assertTrue(native.cancelled)
+        self.assertEqual(len(native.limits), 2)
+        self.assertTrue(0 < native.limits[1] <= native.limits[0] <= 1)
 
     def test_sync_timeout_keeps_fragments_for_the_next_receive(self):
         class Native:

@@ -52,6 +52,30 @@ class HeaderCacheTests(unittest.TestCase):
         self.assertNotIn("X-Local", second.headers)
         self.assertNotIn("X-Local", self.session.headers)
 
+    def test_cached_wire_pairs_do_not_escape_or_survive_mutation(self):
+        original = self.prepared().wire_headers()
+        request = self.prepared()
+        request.wire_headers().clear()
+        self.assertEqual(request.wire_headers(), original)
+        request.headers.add("X-Extra", "one")
+        request.headers.add("x-extra", "two")
+        self.assertEqual(request.wire_headers()[-2:],
+                         [("X-Extra", "one"), ("x-extra", "two")])
+        request.headers["x-extra"] = "three"
+        self.assertEqual(request.wire_headers(), original + [("x-extra", "three")])
+        del request.headers["x-extra"]
+        self.assertEqual(request.wire_headers(), original)
+        self.assertEqual(self.prepared().wire_headers(), original)
+
+    def test_add_restores_a_removed_header(self):
+        headers = Headers({"X-Field": None})
+        headers.add("X-FIELD", "present")
+        self.assertNotIn("x-field", headers.deleted_names)
+        self.assertEqual(headers.copy()["X-Field"], "present")
+        request = chrome_client.Request("GET", "https://example.com/", headers=headers)
+        prepared = self.session.prepare_request(request)
+        self.assertIn(("X-FIELD", "present"), prepared.wire_headers())
+
     def test_ownership_marker_is_consumed_when_preparing(self):
         first = self.prepared()
         reused = chrome_client.PreparedRequest()
@@ -342,6 +366,15 @@ class CacheCeilingTests(unittest.TestCase):
                 session._effective_cache_mode("https://example.com/big?page=2", None),
                 "no_store")
 
+    def test_size_hints_are_scoped_to_the_serving_origin(self):
+        with chrome_client.Session(cache_max_bytes=1024) as session:
+            session._note_body_size("https://example.com/big", 4096)
+            for url in ("http://example.com/big", "https://example.com:8443/big"):
+                with self.subTest(url=url):
+                    self.assertIsNone(session._effective_cache_mode(url, None))
+            self.assertEqual(session._effective_cache_mode(
+                "https://EXAMPLE.com:443/big?q=1", None), "no_store")
+
     def test_a_small_endpoint_keeps_its_mode(self):
         with chrome_client.Session(cache_max_bytes=1024) as session:
             session._note_body_size("https://example.com/small", 512)
@@ -408,8 +441,8 @@ class RedirectCeilingTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(len(response.content), 100000)
             hints = dict(session._body_size_hint)
-            self.assertIn(("127.0.0.1", "/big"), hints)
-            self.assertNotIn(("127.0.0.1", "/jump"), hints)
+            self.assertEqual(hints, {session._cache_hint_key(self.base + "/big"): 100000})
+            self.assertIsNone(session._effective_cache_mode(self.base + "/jump", None))
             self.assertEqual(
                 session._effective_cache_mode(self.base + "/big", None),
                 "no_store")

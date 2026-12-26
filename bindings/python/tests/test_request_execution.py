@@ -141,6 +141,72 @@ class ExecutionLayerRoutingTests(unittest.TestCase):
         async with chrome_client.AsyncSession(trust_env=False) as session:
             self.assertEqual((await session.get(self.base + "/ok")).content, b"")
 
+    def test_failed_stream_finalization_releases_the_lease_before_reraising(self):
+        # Keep the traceback (and its response) alive. GC must not be needed
+        # to let the next request through max_active_streams=1.
+        with chrome_client.Session(trust_env=False) as session:
+            with mock.patch.object(session, '_finalize', side_effect=ValueError('head')):
+                try:
+                    session.get(self.base + '/sync', stream=True)
+                except ValueError as error:
+                    self.assertEqual(str(error), 'head')
+                    self.assertEqual(session.stats['inflight'], 0)
+                else:
+                    self.fail('the finalizer error was lost')
+
+    def test_async_failed_stream_finalization_releases_the_body_budget(self):
+        async def run():
+            async with chrome_client.AsyncSession(
+                    trust_env=False, max_active_streams=1) as session:
+                try:
+                    with mock.patch.object(session, '_finalize', side_effect=ValueError('head')):
+                        await session.get(self.base + '/async', stream=True)
+                except ValueError as error:
+                    self.assertEqual(str(error), 'head')
+                    self.assertEqual(session.stats['inflight'], 0)
+                    response = await asyncio.wait_for(
+                        session.get(self.base + '/next', stream=True), 2)
+                    await response.aclose()
+                    self.assertEqual(session._stream_gate._value, 1)
+                else:
+                    self.fail('the finalizer error was lost')
+
+        self.run_async(run())
+
+    def test_a_streaming_constructor_failure_detaches_the_native_bridge(self):
+        def reject():
+            raise ValueError('constructor')
+
+        async def run():
+            async with chrome_client.AsyncSession(
+                    trust_env=False, response_class=reject) as session:
+                with mock.patch.object(sessions_module._AsyncState, 'finish',
+                                       autospec=True, side_effect=finish) as cleanup:
+                    with self.assertRaisesRegex(ValueError, 'constructor'):
+                        await session.get(self.base + '/async', stream=True)
+                    cleanup.assert_called_once_with(mock.ANY, cancel=True)
+
+        finish = sessions_module._AsyncState.finish
+        self.run_async(run())
+
+    def test_hook_failure_gives_the_stream_budget_back_immediately(self):
+        def reject(response):
+            raise ValueError('response hook')
+
+        async def run():
+            async with chrome_client.AsyncSession(
+                    trust_env=False, max_active_streams=1) as session:
+                try:
+                    await session.get(self.base, stream=True, hooks={'response': reject})
+                except ValueError as error:
+                    self.assertEqual(str(error), 'response hook')
+                    self.assertEqual(session.stats['inflight'], 0)
+                    self.assertEqual(session._stream_gate._value, 1)
+                else:
+                    self.fail('the hook error was lost')
+
+        self.run_async(run())
+
     def test_discard_cookies_still_retires_the_request_scoped_engine(self):
         """The layer retires the one-shot engine once, on both drivers."""
         with chrome_client.Session(trust_env=False) as session:

@@ -151,8 +151,10 @@ def sync_sequential(url, count, max_sockets_per_group):
 
 
 def concurrent_requests(url, count, concurrency, share_cache_key=False, *,
-                        asynchronous, max_sockets_per_group, engines):
+                        asynchronous, max_sockets_per_group, engines,
+                        verify=True, protocol=None):
     latencies = [0.0] * count
+    expected = b"x" * 1024
     workers = min(concurrency, count)
     engine_count = min(engines, workers)
 
@@ -160,9 +162,13 @@ def concurrent_requests(url, count, concurrency, share_cache_key=False, *,
         return url if share_cache_key else "%s&n=%d" % (url, index)
 
     def record(index, started, response):
-        if response.status_code != 200 or len(response.content) != 1024:
+        if response.status_code != 200 or response.content != expected:
             raise RuntimeError("unexpected benchmark response: %s, %d bytes"
                                % (response.status_code, len(response.content)))
+        if protocol is not None and response.http_version != protocol:
+            raise RuntimeError("expected %s, got %s" % (protocol, response.http_version))
+        if protocol == "HTTP/2" and response.headers.get("X-Bench-Index") != str(index):
+            raise RuntimeError("HTTP/2 response did not match its stream")
         latencies[index] = (time.perf_counter() - started) * 1000
 
     async def run_async():
@@ -170,7 +176,7 @@ def concurrent_requests(url, count, concurrency, share_cache_key=False, *,
         try:
             for _ in range(engine_count):
                 client = chrome_client.AsyncSession(
-                    trust_env=False,
+                    trust_env=False, verify=verify,
                     max_sockets_per_group=max_sockets_per_group)
                 await client.__aenter__()
                 clients.append(client)
@@ -194,7 +200,7 @@ def concurrent_requests(url, count, concurrency, share_cache_key=False, *,
         with ExitStack() as stack, \
                 ThreadPoolExecutor(max_workers=workers) as pool:
             clients = [stack.enter_context(chrome_client.Session(
-                trust_env=False,
+                trust_env=False, verify=verify,
                 max_sockets_per_group=max_sockets_per_group))
                        for _ in range(engine_count)]
             for client in clients:

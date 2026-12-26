@@ -87,7 +87,7 @@ private:
                         mn_read_disposition_t disposition);
   void ReturnBufferAndContinue(scoped_refptr<net::IOBufferWithSize> buffer,
                                mn_read_disposition_t disposition);
-  // Runs on the callback runner once on_body has returned MN_READ_PAUSE.
+  // Runs on the network sequence once on_body has returned MN_READ_PAUSE.
   void PauseRead();
 
   scoped_refptr<Engine> engine_;
@@ -124,11 +124,10 @@ private:
   // Guards taken_buffers_: the callback task runs on callback_runner_ while
   // release may arrive from any thread.
   base::Lock taken_buffers_lock_;
-  // Set when a chunk was delivered with MN_READ_PAUSE and the buffer came back:
-  // that chunk is consumed but the next read must not start until resume_read,
-  // so the buffer waits here. Without it the pause would either drop the buffer
-  // (back to one allocation per chunk) or lose the pause.
-  bool buffer_held_paused_ = false;
+  // A consumer can return a published buffer before on_body itself returns.
+  // Only one callback runs per request. Clearing this slot acknowledges that
+  // early release without putting the hot lending path under a mutex.
+  std::atomic<const uint8_t *> callback_buffer_{nullptr};
   base::OneShotTimer timeout_timer_;
   scoped_refptr<Request> keep_alive_;
   std::atomic_bool started_{false};
@@ -142,13 +141,13 @@ private:
   base::Lock upload_lock_;
   bool upload_finished_ = false;
   std::atomic_bool redirect_deferred_{false};
-  // Read flow control. PauseRead and ResumeRead run on different threads, so
-  // the third state records a resume that arrived before the pause landed;
-  // without it that resume would be dropped and the request would stall.
+  // Resume can race the callback deciding to pause. Associate early resumes
+  // with that callback only, so duplicates cannot skip a later pause.
   enum ReadState : int {
     kReadReading = 0,
-    kReadPaused = 1,
-    kReadResumeRequested = 2,
+    kReadDelivering = 1,
+    kReadPaused = 2,
+    kReadResumeRequested = 3,
   };
   std::atomic<int> read_state_{kReadReading};
 

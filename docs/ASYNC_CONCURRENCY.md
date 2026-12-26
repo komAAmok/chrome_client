@@ -26,7 +26,16 @@ one-shot retire 走同一段代码；等待、取消、`_AsyncState`、body read
 只有非流式请求创建完整响应的 Future。`stream=True` 使用流读取器，读到 EOF 时才发布
 `cache_max_bytes` 所需的响应大小。
 
+提前结束流式读取时，调用方可以对迭代器执行 `await iterator.aclose()`。
+`aiter_lines()` 会关闭底层的 `aiter_content()`，后者会关闭分块迭代器并释放读取器，
+不依赖下一轮事件循环回收缓冲区。回归测试见
+`test_async_stream_iterators_close_their_inner_generators`。
+
 ### WebSocket 的单接收者与取消
+
+握手等待 Core 的 `open` 事件。提前到达的数据留在队列，关闭、失败或超限仍会唤醒握手等待者。
+每次 `poll_events(64)` 在同一把 Rust 队列锁下按序取出最多 64 个事件，逐个扣减字节计数，
+解锁后才转换成 Python 对象。每条连接仍单独通知事件循环。
 
 每条异步连接同时只允许一个等待接收的任务，第二个会收到 `WebSocketError`。已有事件
 直接出队，队列空时才创建 Future。握手协商的子协议不计入默认的 1,024 个事件和 4 MiB

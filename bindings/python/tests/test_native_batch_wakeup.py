@@ -16,6 +16,29 @@ class _QueuedLoop(object):
 
 
 class BatchWakeupTests(unittest.TestCase):
+    def test_detach_releases_a_queued_callback_before_the_loop_resumes(self):
+        import weakref
+
+        engine = EngineConfig().build()
+        if not hasattr(engine, "set_wakeup_batch"):
+            self.skipTest("this extension uses direct per-request notifications")
+        loop = _QueuedLoop()
+        engine.set_wakeup_batch(loop, lambda *_args: None)
+        request = engine.request("GET", "http://127.0.0.1:1/", timeout=2)
+
+        def notify():
+            self.fail("detached notification ran")
+
+        observer = weakref.ref(notify)
+        request.start_async(loop, notify)
+        del notify
+        try:
+            callback, args = loop.callbacks.get(timeout=5)
+        finally:
+            request.detach_callback()
+        self.assertIsNone(observer())
+        callback(*args)
+
     def test_callback_failure_does_not_skip_other_pending_requests(self):
         engine = EngineConfig().build()
         if not hasattr(engine, "set_wakeup_batch"):

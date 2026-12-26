@@ -7,12 +7,18 @@ a subclass so ``isinstance(response.headers, CaseInsensitiveDict)`` holds for
 requests-shaped code.
 """
 
+import sys
 from collections import OrderedDict
 
 try:
     from collections.abc import Mapping, MutableMapping
 except ImportError:  # Python 3.6 still re-exports these from `collections`
     from collections import Mapping, MutableMapping
+
+
+# 3.7 guarantees insertion order. The header index needs neither reordering
+# nor a linked list, including when an ordered block is cloned from the cache.
+_HEADER_INDEX = dict if sys.version_info >= (3, 7) else OrderedDict
 
 
 def _text(value, encoding="utf-8"):
@@ -31,7 +37,7 @@ def _key(value):
 
 class CaseInsensitiveDict(MutableMapping):
     def __init__(self, data=None, **kwargs):
-        self._store = OrderedDict()
+        self._store = _HEADER_INDEX()
         if data is not None:
             self.update(data)
         if kwargs:
@@ -83,6 +89,9 @@ class Headers(CaseInsensitiveDict):
     while ``get_list("set-cookie")`` returns each field separately -- which is
     what cookie parsing needs, since ``Expires`` values contain commas.
     """
+
+    # Cache hits can reuse the immutable wire pairs until the first mutation.
+    _cached_pairs = None
 
     def __init__(self, headers=None, encoding=None):
         self._list = []
@@ -180,7 +189,7 @@ class Headers(CaseInsensitiveDict):
             # shared with the Session or another request.  PreparedRequest can
             # take ownership without replaying every header through add().
             clone._isolated = True
-        clone._store = OrderedDict()
+        clone._store = _HEADER_INDEX()
         append = clone._list.append
         store = clone._store
         for name, value in pairs:
@@ -198,16 +207,15 @@ class Headers(CaseInsensitiveDict):
         return clone
 
     @classmethod
-    def _from_cached(cls, entries, store_items, encoding=None, deleted=(),
+    def _from_cached(cls, entries, store, pairs, encoding=None, deleted=(),
                      isolated=False, policy_clean_for=None):
         """Clones an internal header snapshot without re-normalizing fields.
 
         The session header cache stores the already-normalized list and joined
         values produced by :meth:`_from_pairs`.  Replaying those strings through
         ``lower`` and duplicate joining on every cache hit spent a measurable
-        part of the concurrent request prefix.  Both snapshots contain only
-        immutable strings and tuples, so shallow container copies preserve the
-        normal mutable ``Headers`` semantics without sharing state.
+        part of the concurrent request prefix. Each request owns the mutable
+        containers. Only immutable strings and tuples are shared.
         """
         clone = cls.__new__(cls)
         clone._list = list(entries)
@@ -219,7 +227,8 @@ class Headers(CaseInsensitiveDict):
         clone._policy_clean_for = policy_clean_for
         if isolated:
             clone._isolated = True
-        clone._store = OrderedDict(store_items)
+        clone._store = store.copy()
+        clone._cached_pairs = pairs
         return clone
 
     def _store_add(self, lowered, name, value):
@@ -240,6 +249,10 @@ class Headers(CaseInsensitiveDict):
         """
         existing = self._store.get(lowered)
         if existing is None:
+            # A subsequent add() restores the field just like assignment.
+            # Otherwise a merge replays its old deletion after its new value.
+            if self._deleted and lowered in self._deleted:
+                self._deleted.remove(lowered)
             self._store[lowered] = (name, value)
         else:
             self._store[lowered] = (existing[0], existing[1] + ", " + value)
@@ -259,6 +272,7 @@ class Headers(CaseInsensitiveDict):
         """
         self._validated = False
         self._policy_clean_for = None
+        self._cached_pairs = None
         self._version += 1
         name = _text(key)
         lowered = name.lower()
@@ -283,15 +297,15 @@ class Headers(CaseInsensitiveDict):
         """
         self._validated = False
         self._policy_clean_for = None
+        self._cached_pairs = None
         self._version += 1
         name = _text(key)
         lowered = name.lower()
-        self._deleted = [recorded for recorded in self._deleted
-                         if recorded != lowered]
         if value is None:
             self._remove(lowered)
             return
-        self._discard(lowered)
+        if lowered in self._store:
+            self._discard(lowered)
         text = _text(value, self.encoding)
         self._list.append((lowered, name, text))
         self._store_add(lowered, name, text)
@@ -316,6 +330,7 @@ class Headers(CaseInsensitiveDict):
         """
         self._validated = False
         self._policy_clean_for = None
+        self._cached_pairs = None
         self._version += 1
         self._discard(lowered)
         if lowered not in self._deleted:
@@ -337,6 +352,8 @@ class Headers(CaseInsensitiveDict):
         self._remove(lowered)
 
     def multi_items(self):
+        if self._cached_pairs is not None:
+            return list(self._cached_pairs)
         return [(name, value) for _key, name, value in self._list]
 
     def get_list(self, key, split_commas=False):
@@ -357,19 +374,9 @@ class Headers(CaseInsensitiveDict):
                 for _key, name, value in self._list]
 
     def copy(self):
-        """Returns an independent copy, deletions included.
-
-        The constructor replays every surviving field through :meth:`add`, which
-        records no deletion, so the record is carried over explicitly. Losing it
-        made a caller's deletion vanish when the facade copied the headers on
-        its way to the wire (measured: the header was sent anyway).
-
-        Returns:
-            A new :class:`Headers`.
-        """
-        clone = Headers(self, encoding=self.encoding)
-        clone._deleted = list(self._deleted)
-        return clone
+        """Copy fields and removals without replaying every field through add()."""
+        return Headers._from_cached(self._list, self._store, self._cached_pairs,
+                                    encoding=self.encoding, deleted=self._deleted)
 
     def update(self, headers=None, **kwargs):
         """Merges another mapping in, replacing field by field.

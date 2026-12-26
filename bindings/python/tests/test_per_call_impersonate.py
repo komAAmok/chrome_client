@@ -115,6 +115,125 @@ class Base(unittest.TestCase):
 
 
 class PerCallProfileHeaders(Base):
+    def test_auth_cannot_change_engine_after_headers_are_prepared(self):
+        def change_default(session):
+            def apply(request):
+                session.impersonate = 'edge_159'
+                return request
+            return apply
+
+        async def run():
+            async with chrome_client.AsyncSession(
+                    impersonate='chrome_97', trust_env=False) as session:
+                expected = wire(await session.get(self.url))
+                result = await session.get(self.url, auth=change_default(session))
+                self.assertEqual(wire(result), expected)
+                self.assertEqual(session.stats['builds'], 1)
+                self.assertNotEqual(wire(await session.get(self.url)), expected)
+
+        self.run_async(run())
+        with chrome_client.Session(impersonate='chrome_97', trust_env=False) as session:
+            expected = wire(session.get(self.url))
+            result = session.get(self.url, auth=change_default(session))
+            self.assertEqual(wire(result), expected)
+            self.assertEqual(session.stats['builds'], 1)
+            self.assertNotEqual(wire(session.get(self.url)), expected)
+
+    def test_conflicting_prepared_identity_is_refused_before_io(self):
+        with chrome_client.Session(impersonate='chrome_97', trust_env=False) as source:
+            prepared = source.prepare_request(chrome_client.Request('GET', self.url))
+            expected = wire(source.get(self.url))
+            self.assertEqual(wire(source.send(prepared.copy(), impersonate='CHROME-97')),
+                             expected)
+            before = Handler.hits
+            with self.assertRaises(chrome_client.ImpersonateError):
+                source.send(prepared.copy(), impersonate='edge_159')
+            self.assertEqual(Handler.hits, before)
+
+        async def run():
+            async with chrome_client.AsyncSession(trust_env=False, platform='linux') as session:
+                with self.assertRaises(chrome_client.ImpersonateError):
+                    await session.send(prepared.copy())
+                self.assertEqual(session.stats['inflight'], 0)
+
+        self.run_async(run())
+        self.assertEqual(Handler.hits, before)
+
+    def test_session_removal_survives_unrelated_headers_and_cache_hits(self):
+        profiles = ('chrome_159', 'chrome_158', 'edge_159', 'brave_121')
+
+        def check(response, restored):
+            fields = [(k.lower(), v) for k, v in wire(response)]
+            self.assertEqual([v for k, v in fields if k == 'sec-fetch-user'],
+                             ['?1'] if restored else [])
+            self.assertIn(('x-client', 'test'), fields)
+
+        def cases():
+            for profile in profiles * 2:
+                for restored in (False, True):
+                    headers = {'X-Client': 'test'}
+                    if restored:
+                        headers['Sec-Fetch-User'] = '?1'
+                    yield profile, headers, restored
+
+        options = dict(trust_env=False, headers={'Sec-Fetch-User': None})
+        with chrome_client.Session(**options) as session:
+            for profile, headers, restored in cases():
+                with self.subTest(mode='sync', profile=profile, restored=restored):
+                    check(session.get(self.url, impersonate=profile, headers=headers),
+                          restored)
+
+        async def run():
+            async with chrome_client.AsyncSession(**options) as session:
+                async def one(index, profile, headers, restored):
+                    result = await session.get(self.url + '?n=%d' % index,
+                                               impersonate=profile, headers=headers)
+                    check(result, restored)
+
+                await asyncio.gather(*(one(i, *case) for i, case in enumerate(cases())))
+
+        self.run_async(run())
+
+    def test_resending_a_prepared_override_keeps_the_engine_identity(self):
+        # A legacy Chrome block already contains a UA, which can hide a
+        # different engine under apparently correct HTTP/1.1 headers. Check
+        # the actual selected engine too. The family UA comes from Core.
+        profiles = ('chrome_97', 'edge_159', '')
+
+        def check(session, first, again):
+            self.assertEqual(wire(again), wire(first))
+            self.assertEqual(session.stats['builds'], 1)
+
+        async def run(profile):
+            async with chrome_client.AsyncSession(trust_env=False) as session:
+                first = await session.get(self.url, impersonate=profile)
+                again = await session.send(first.request.copy())
+                check(session, first, again)
+
+        for profile in profiles:
+            with self.subTest(mode='sync', profile=profile), \
+                    chrome_client.Session(trust_env=False) as session:
+                first = session.get(self.url, impersonate=profile)
+                check(session, first, session.send(first.request.copy()))
+            with self.subTest(mode='async', profile=profile):
+                self.run_async(run(profile))
+
+    def test_one_profile_resolution_for_the_headers_and_engine(self):
+        class Profile:
+            reads = 0
+
+            @property
+            def profile(self):
+                self.reads += 1
+                return 'edge_159' if self.reads == 1 else 'chrome_97'
+
+        with chrome_client.Session(trust_env=False) as session:
+            target = Profile()
+            result = session.get(self.url, impersonate=target)
+            self.assertEqual(target.reads, 1)
+            self.assertEqual(wire(result), wire(session.get(self.url, impersonate='edge_159')))
+            self.assertEqual(session.stats['builds'], 1)
+
     def test_per_call_profile_on_a_plain_session_sends_the_captured_set(self):
         """The whole point: per-call impersonate= must inject the captured set.
 
