@@ -408,6 +408,17 @@ class EngineSlot:
         """
         ...
 
+    def use_wakeup_batch(self, loop: Any, drain: Any) -> bool:
+        """Keep the engine-wide wakeup callback bound to its original loop.
+
+        Args:
+            loop: The event loop to bind to this engine.
+            drain: The callback that drains batched request notifications.
+
+        Returns:
+            Whether this is the event loop already bound to the engine.
+        """
+        ...
 
     @property
     def single_use(self) -> bool:
