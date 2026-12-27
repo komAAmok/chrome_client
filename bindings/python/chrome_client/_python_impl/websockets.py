@@ -102,25 +102,64 @@ class _AsyncWebSocketConnector(object):
 
     Connection is lazy: constructing the connector only records the call, so a
     coroutine that is never awaited does not create an engine.
+    The first await binds this connector and its socket to that event loop.
+    Another loop must create its own connector from the shared session.
     """
 
     def __init__(self, opener):
         self._opener = opener
         self._socket = None
-        self._lock = None
+        self._lock = threading.Lock()
+        self._opening = None
+        self._loop = None
 
     def __await__(self):
         return self._open().__await__()
 
     async def _open(self):
-        if self._socket is not None:
-            return self._socket
-        if self._lock is None:
-            self._lock = asyncio.Lock()
-        async with self._lock:
-            if self._socket is None:
-                self._socket = await self._opener()
-        return self._socket
+        get_running_loop = getattr(asyncio, "get_running_loop", None)
+        loop = get_running_loop() if get_running_loop is not None \
+            else asyncio.get_event_loop()
+        with self._lock:
+            if self._loop is None:
+                self._loop = loop
+            elif self._loop is not loop:
+                raise RuntimeError(
+                    "AsyncWebSocketConnector is bound to the event loop where "
+                    "it was first awaited; create a new connector for another loop")
+            if self._socket is not None:
+                return self._socket
+            opening = self._opening
+            owner = opening is None
+            if owner:
+                # The opener and resulting AsyncWebSocket own loop-specific
+                # Futures and native wakeups; other loops are rejected above.
+                opening = loop.create_future()
+                self._opening = opening
+
+        if not owner:
+            return await asyncio.shield(opening)
+
+        try:
+            socket = await self._opener()
+        except BaseException as error:
+            with self._lock:
+                if self._opening is opening:
+                    self._opening = None
+                if isinstance(error, asyncio.CancelledError):
+                    opening.cancel()
+                else:
+                    opening.set_exception(error)
+                    # An owner may have no followers. Mark the exception read
+                    # while preserving it for every awaiting follower.
+                    opening.exception()
+            raise
+
+        with self._lock:
+            self._socket = socket
+            self._opening = None
+            opening.set_result(socket)
+            return socket
 
     async def __aenter__(self):
         return await self._open()

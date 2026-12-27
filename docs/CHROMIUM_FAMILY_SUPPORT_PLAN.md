@@ -1,6 +1,8 @@
 # Chromium 系浏览器多家族、多平台 profile 规划
 
-记录日期：2026-12-25。状态：**Edge Windows 95–159、Brave Windows 97–159已登记 capture-only 单元；其它平台仍未登记**。
+记录日期：2026-12-27。状态：**保留 Edge Windows 95–159 的 65 个采集证据单元，其中 95–104、114–159 共 56 个可运行；Brave Windows 97–159、Opera Windows 76–142 可运行。其它平台仍未登记**。
+
+运行准入复核：Edge 105–113 的每条 H1/H2 捕获均重复列出 cipher ID 4866，Core 实际会去重，因此这九个单元仅保留证据，`runtime_supported=false`，由 Core 拒绝所有协议的 Engine 创建。Edge 可运行范围为 95–104、114–159；catalog 保留 65 个 Edge 证据单元，`available_profiles()` 仅列 56 个可运行 Edge ID。Opera 76 的 H2 没有 ALPS，生成的 feature flag 也必须为零；不能从其它 family 的默认值继承。
 
 ## Brave 输入与语言权重
 
@@ -127,9 +129,9 @@ Chrome 与新 family 的 gate 分开报告，不合并成一个模糊的“profi
 | 阶段 | 工作 | 完成判据 |
 | --- | --- | --- |
 | P0：定数据契约 | **完成**：定义 family/major/platform key、schema 1 与 unobserved 语义，并写入 AGENTS | Chrome §9 原样保留；缺失平台不继承其它数据 |
-| P1：reader/gate | **完成**：Edge Windows 95–159 全部通过独立 gate；mutation gate 覆盖 13 类损坏，包括 H1/H2 头块漂移 | 65 cells 按抓包事实分类，无外部 L1/L3 声明；Chrome 输入/输出路径独立 |
-| P2：平台拓展 | **Brave Windows 已登记 63 个单元**；Edge/Brave Linux/macOS 待各自采集三协议各六条 | 每个有证据 cell 独立通过；无数据平台明确不可用 |
-| P3：Core/ABI/绑定 | **Edge/Brave Windows 已接入**：ABI v20 Core catalog，按 family id 与平台选行，Python 只读取元数据 | 未登记平台由 Core 拒绝；请求头/协议数据由 Core 所有 |
+| P1：reader/gate | **完成**：保留 Edge Windows 95–159 的 65 个证据单元，并分别报告 capture 与 runtime 准入；105–113 仅保留证据 | 抓包字段与 Core 可表达性分别检查，无外部 L1/L3 声明；Chrome 输入/输出路径独立 |
+| P2：平台拓展 | **Brave Windows 已登记 63 个单元；Opera Windows 已登记 67 个单元**；Edge/Brave/Opera Linux/macOS 待各自采集三协议各六条 | 每个有证据 cell 独立通过；无数据平台明确不可用 |
+| P3：Core/ABI/绑定 | **Edge/Brave/Opera Windows 已接入**：ABI v20 Core catalog 保留证据与 runtime 状态，Python 只读取元数据；Edge 可运行 56 个 ID | 未登记平台与 `runtime_supported=false` 单元由 Core 拒绝所有协议；请求头/协议数据由 Core 所有 |
 | P4：构建与支持声明 | **九个平台已完成**：Linux、macOS、Windows 的全部九个 target 均从当前 Core 源码重建并安装 | ABI、payload、source fingerprint、build args 与尺寸门禁全过；文档只声明已登记矩阵 |
 
 基础 capture gate 不要求 Core→真实浏览器 L3。Core 的普通请求、ABI 错误、构建和回归仍需验证，是项目通用正确性要求，而非新 family 的额外抓包证据级别。
@@ -140,4 +142,4 @@ Chrome 与新 family 的 gate 分开报告，不合并成一个模糊的“profi
 
 性能验收若执行，分冷建/缓存命中、sync/async、H1/H2/H3、并发度及独立 URL，记录 CPU/request、吞吐、p95/p99、RSS 和 builds/hits。设计目标是增加浏览器/平台矩阵不增加每请求解析开销；没有实测不声称零开销或吞吐提升。
 
-当前实现登记 Edge Windows 95–159：65 个 family/platform cell、每个 cell 的 H1/H2/H3 各六条，共 1,170 条输入；独立 capture-only gate 已通过。它只声明 capture-derived 行为，不声明官方源码、官方二进制或真实 Edge 的 L3 对照。另登记 Brave Windows 97–159 的 63 个单元。Edge/Brave Linux/macOS 和其它尚无数据的 family 组合由 Core 拒绝。本规划没有降低 Chrome profile 或任何 Chrome 门禁。
+当前实现保留 Edge Windows 95–159 的 65 个 family/platform 证据单元，每个单元的 H1/H2/H3 各六条，共 1,170 条输入。Edge 105–113 因重复 cipher ID 4866 无法由 Core 原样发送，仅保留证据并拒绝所有协议；95–104、114–159 共 56 个 ID 可运行。Brave Windows 97–159 有 63 个可运行单元；Opera Windows 76–142 有 67 个可运行单元、共 1,206 条输入。Opera id 按 `OPR/` 产品版本 major 编号，不假设与 UA 中的 Chromium `Chrome/` major 相同。Opera 76–85 的 H3 捕获含 Core 尚不能表达的历史 QUIC `user_agent` 参数；Opera 136–142 的 H3 捕获只报告 trust-anchor 扩展 ID、不报告 payload。因此这些 cell 的 H3 运行准入关闭，H3 可用范围为 86–135。Opera 42–75 缺 H3 样本，未登记。三家族只声明 capture-derived 行为，不声明官方源码、官方二进制或真实浏览器到 Core 的 L3 对照。Edge/Brave/Opera Linux/macOS 和其它尚无数据的 family 组合由 Core 拒绝。本规划没有降低 Chrome profile 或任何 Chrome 门禁。

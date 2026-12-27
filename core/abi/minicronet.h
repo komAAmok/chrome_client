@@ -293,7 +293,11 @@ typedef struct mn_engine_config {
 
 /* ABI 20: immutable UTF-8 JSON array describing capture-derived non-Chrome
  * family/platform cells. Entries carry id, platform, ordered header names,
- * priority, h3_supported and h3_unavailable_reasons. Header values and network
+ * priority, h3_supported and h3_unavailable_reasons. The runtime_supported
+ * flag and runtime_unavailable_reasons describe cells retained as evidence
+ * whose TLS data cannot be emitted faithfully; when false, all Engine
+ * creation attempts for that cell return MN_ERROR_PROFILE_UNSUPPORTED.
+ * Header values and network
  * profile data remain Core-owned and are not returned through this metadata
  * interface. Chrome retains its existing gates
  * and is intentionally not returned here. The pointer lives for the library's
@@ -643,6 +647,9 @@ typedef enum mn_redirect_mode {
 } mn_redirect_mode_t;
 
 typedef enum mn_request_priority {
+  /* Named profiles default to their captured navigation priority (HIGHEST,
+   * HTTP/2 HEADERS weight 256); bare transport retains LOWEST. Explicit values
+   * below override that default independently of the HTTP Priority header. */
   MN_REQUEST_PRIORITY_DEFAULT = 0,
   MN_REQUEST_PRIORITY_HIGHEST = 1,
   MN_REQUEST_PRIORITY_MEDIUM = 2,

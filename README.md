@@ -4,9 +4,9 @@
 [![Python 版本](https://img.shields.io/badge/python-3.6%20%7C%203.7%20%7C%203.8%20%7C%203.9%20%7C%203.10%20%7C%203.11%20%7C%203.12%20%7C%203.13%20%7C%203.14%20%7C%203.15-blue)](https://pypi.org/project/chrome-client/)
 [![许可证：MIT](https://img.shields.io/pypi/l/chrome-client)](https://pypi.org/project/chrome-client/)
 
-**把 Chromium 网络栈直接编译成库的 HTTP/HTTPS/WebSocket 客户端。** Chrome profile 使用由 Chromium Core 发出的网络行为；另支持 Edge 95–159 和 Brave 97–159的 Windows capture-derived profile。两家族支持范围按已登记的平台单元限定，不借用同版本 Chrome 数据，也不把抓包派生结果说成真实 Edge 二进制验证。
+**把 Chromium 网络栈直接编译成库的 HTTP/HTTPS/WebSocket 客户端。** Chrome profile 使用由 Chromium Core 发出的网络行为；另支持 Edge 95–104、114–159，Brave 97–159 和 Opera 76–142 的 Windows capture-derived profile。家族支持范围按已登记的平台单元限定，不借用同版本 Chrome 数据，也不把抓包派生结果说成真实浏览器二进制验证。
 
-- **Chrome 86–159，Edge 95–159、Brave 97–159（Windows）**：`impersonate="chrome_155"` 使用对应 Chrome profile；`impersonate="edge_159"`、`impersonate="brave_159"` 使用各自的 capture-derived profile。
+- **Chrome 86–159，Edge 95–104、114–159，Brave 97–159、Opera 76–142（Windows）**：`impersonate="chrome_155"` 使用对应 Chrome profile；`impersonate="edge_159"`、`impersonate="brave_159"`、`impersonate="opera_142"` 使用各自的 capture-derived profile。
 - **两套 API、同一个引擎**：`requests` 风格的 `Session`/`Response`/异常层次，加 `curl_cffi` 风格的 `impersonate`/`http_version`/`AsyncSession`/WebSocket。
 - **同步与 asyncio 都是一等公民**：同步调用释放 GIL 可直接进线程池；asyncio 路径不建请求线程池。
 - **失败可见**：无法用 Chromium 忠实实现的选项抛 `UnsupportedFeature` 或 `TypeError`，不静默降级。
@@ -41,7 +41,7 @@ Core 产物随包发布（九个目标，ABI 当前 v20）；扩展启动时按�
 | HTTP/1.1、HTTP/2、HTTP/3/QUIC | 默认由 Chromium 协商；`http_version="v1"/"v2"/"v3"` 强制 |
 | HTTPS/TLS、证书校验 | `verify=False` 跳过，`verify="/path/ca.pem"` 指定 CA |
 | mTLS 客户端证书 | `cert=("c.pem", "k.pem")` 或单个合并 PEM；只在服务端要求时出示 |
-| 浏览器 profile | Chrome `chrome_86`–`chrome_159`；Edge `edge_95`–`edge_159`、Brave `brave_97`–`brave_159`（Windows capture-derived） |
+| 浏览器 profile | Chrome `chrome_86`–`chrome_159`；Edge `edge_95`–`edge_104`、`edge_114`–`edge_159`，Brave `brave_97`–`brave_159`、Opera `opera_76`–`opera_142`（Windows capture-derived） |
 | 平台身份 | `platform="windows"/"linux"`：默认 Windows；`platform="linux"` 用该版本 Linux 抓包身份（UA 组、`sec-ch-ua`、`Accept-Language`、`SETTINGS_ENABLE_PUSH`） |
 | 会话与 Cookie | `session.cookies` 是 `RequestsCookieJar`，读写都生效 |
 | 代理 | `proxies`、单次 `proxy`、`proxy_chain`、`trust_env`/`NO_PROXY` |
@@ -158,15 +158,17 @@ Session(impersonate="chrome_155", platform="linux")   # 同一版本的 Linux �
 Session(impersonate="chrome_155", platform="auto")    # 跟随宿主（旧默认行为）
 Session(impersonate="edge_159")            # Edge 159 Windows capture-derived cell
 Session(impersonate="brave_159")           # Brave，按抓包的 Chromium major 编号
+Session(impersonate="opera_142")           # Opera 142 Windows capture-derived cell
 ```
 
 `impersonate` 必须写明确的大版本：裸的 `chrome`/`chromium` 会解析到"本构建最后
 收录的 profile"，一旦新增 profile 调用方的指纹就会在无人要求的情况下改变，因此抛
 `ImpersonateError`。范围外的版本、以及 Safari/Firefox 等未登记目标同样
-抛错。`available_profiles()` 返回 74 个 Chrome id、65 个 Edge id 和 63 个 Brave id。
+抛错。`available_profiles()` 返回 74 个 Chrome id、56 个 Edge id、63 个 Brave id 和 67 个 Opera id。Edge 105–113 仅保留采集证据：每条 H1/H2 抓包都重复列出 cipher ID 4866，Core 无法原样发送，因此 `runtime_supported=false`，所有协议的 Engine 创建均拒绝；可运行范围为 Edge 95–104、114–159。
 Brave 按 Chromium major 编号，产品版本单独记录；`brave_121` 使用补充文件中的完整 H3 观测。
+Opera id 按 Opera 产品大版本编号，并对应 UA 中的 `OPR/` token；它与 UA 里的 `Chrome/` Chromium major 不必相同。
 
-`platform` 是 profile 之上的第二轴。不传时默认 Windows——Chrome 的 74 个 profile 以及 Edge 95–159 的抓包都来自
+`platform` 是 profile 之上的第二轴。不传时默认 Windows——Chrome 的 74 个 profile 以及 Edge 95–159、Brave 97–159、Opera 76–142 的抓包都来自
 Windows 桌面，所以不传就与抓包逐字节一致；`platform="linux"` 换成该版本有头 Linux
 抓包的 exact 身份：UA 组 `X11; Linux x86_64`、两品牌 `sec-ch-ua`（没有 `Google Chrome`）、
 `Accept-Language: en-US,en;q=0.9`。HTTP/2 帧层唯一的平台差异是 `chrome_106`：Windows
@@ -370,6 +372,8 @@ async def main():
 同步超时或异步取消发生在消息中途时，下次接收会从已读的首个分片继续。若恢复分片使
 异步队列超限，连接会取消，后续接收报告 `WebSocketError`。
 
+`AsyncSession.websocket(...)` 返回的连接发起对象绑定首次 `await` 所在的事件循环；同一循环中的并发等待复用这次握手。后续从另一循环等待同一个对象会明确抛错。跨循环共享 `AsyncSession` 时，每个循环应分别调用 `session.websocket(...)` 创建自己的连接发起对象，已连接的异步 socket 也不跨循环交接。
+
 - **元数据**：`close_code`、`close_reason`、`subprotocol`；被对端关闭时 `recv()`
   抛 `WebSocketClosed`，异常上也带 `.code`/`.reason`。
 - **发送队列上限**：`max_send_queue_bytes=...` 限制"已接受但还没写进 socket"的字节数，
@@ -438,10 +442,7 @@ with Session(impersonate="chrome_155") as session:
 
 ### Chromium 系浏览器
 
-Edge 95–159 的 Windows 单元来自每版 H1/H2/H3 各六条抓包，通过独立 capture-only gate 登记。
-这条声明只覆盖 edge_<major> + platform="windows"；Linux/macOS 没有对应抓包时会由 Core 拒绝，
-不会回退到 Chrome 或另一平台。Edge profile 是 capture-derived，不代表官方源码、官方二进制或真实 Edge
-向 Core 的 L3 对照；未观察到的字段不会被补造。
+Edge 95–159 的 Windows 采集证据包含 65 个单元，每版 H1/H2/H3 各六条抓包；独立 capture-only gate 保留这些输入，运行准入另由 Core 判断。Edge 105–113 的 H1/H2 样本均重复列出 cipher ID 4866，Core 会去重，无法忠实复现，因此九个单元仅保留证据、所有协议的 Engine 创建均拒绝。可运行范围为 `edge_95`–`edge_104`、`edge_114`–`edge_159`，共 56 个 Windows profile。Linux/macOS 没有对应抓包时由 Core 拒绝，不回退到 Chrome 或另一平台。Edge profile 是 capture-derived，不代表官方源码、官方二进制或真实 Edge 向 Core 的 L3 对照；未观察到的字段不会被补造。
 
 Brave Windows 的 `brave_97`–`brave_159` 使用同一独立轨道，121 使用补充采集的六条 H3，
 共 63 个单元、1,134 条观测。Linux/macOS Brave 尚无单元，选择时拒绝。
@@ -450,3 +451,5 @@ Brave Windows 的 `brave_97`–`brave_159` 使用同一独立轨道，121 使用
 相同目标主机命中一个有界 memo，无每请求哈希、随机数或新锁。显式语言头可覆盖该值；删除 Accept-Language 仍按 ABI 契约明确抛错。
 这只定义抓包导航场景的目标站点作用域，不宣称复现浏览器子资源的顶层站点、Shields 设置、
 站点例外或原始 PRNG 状态，也没有新增真实 Brave 到 Core 的 L3 对照。
+
+Opera Windows 的 `opera_76`–`opera_142` 由同一 capture-only gate 登记，共 67 个单元、1,206 条观测。H1/H2 使用捕获的 trust-anchor ID 集合；Opera 136–142 的 H3 抓包没有暴露该 payload，因此这些版本的 H3 选择会 fail-closed。`opera_76`–`opera_85` 的 H3 还包含 Core 尚不能表达的历史 QUIC `user_agent` 参数；H3 可用范围为 `opera_86`–`opera_135`。Opera 42–75 没有 H3 样本，未登记。只有 Windows 单元有证据，Linux/macOS 选择时拒绝。以上仅声明 capture-derived 行为，不声明官方源码或真实 Opera 到 Core 的 L3 对照。

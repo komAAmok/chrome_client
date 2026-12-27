@@ -1405,21 +1405,27 @@ class CurlCffiSurfaceTests(Base):
             self.assertIn("exact major", str(caught.exception))
             with self.assertRaises(chrome_client.ImpersonateError):
                 chrome_client.Session(impersonate=target)
+        with self.assertRaises(chrome_client.ImpersonateError):
+            chrome_client.normalize_impersonate("opera")
         self.assertFalse(hasattr(chrome_client.impersonate, "ALIASES"),
                          "the family alias table is gone; nothing may resolve it")
 
-    def test_available_profiles_has_chrome_and_capture_derived_edge_cells(self):
+    def test_available_profiles_has_chrome_and_capture_derived_family_cells(self):
         profiles = chrome_client.available_profiles()
         chrome = [name for name in profiles if name.startswith("chrome_")]
         edge = [name for name in profiles if name.startswith("edge_")]
+        opera = [name for name in profiles if name.startswith("opera_")]
         self.assertEqual(chrome[0], "chrome_%d" % OLDEST_CHROME)
         self.assertEqual(chrome[-1], "chrome_%d" % LATEST_CHROME)
         self.assertEqual(len(chrome), LATEST_CHROME - OLDEST_CHROME + 1)
         self.assertEqual(edge[0], "edge_95")
         self.assertEqual(edge[-1], "edge_159")
-        self.assertEqual(len(edge), 65)
+        self.assertEqual(edge, ['edge_%d' % m for m in range(95, 160)
+                                if not 105 <= m <= 113])
         self.assertEqual([name for name in profiles if name.startswith('brave_')],
                          ['brave_%d' % m for m in range(97, 160)])
+        self.assertEqual(opera, ['opera_%d' % m for m in range(76, 143)])
+        self.assertEqual(chrome_client.normalize_impersonate('opera142'), 'opera_142')
 
     def test_brave_numbering_uses_the_captured_chromium_major(self):
         for major in (97, 121):
@@ -1437,7 +1443,7 @@ class CurlCffiSurfaceTests(Base):
                         session.get('http://127.0.0.1:1/')
 
     def test_unavailable_profiles_fail_closed(self):
-        for target in ("safari17", "firefox133", "tor145", "chrome_9"):
+        for target in ("safari17", "firefox133", "tor145", "chrome_9", "opera_75", "opera_143"):
             with self.assertRaises(chrome_client.ImpersonateError):
                 chrome_client.Session(impersonate=target)
         self.assertEqual(chrome_client.normalize_impersonate("edge101"), "edge_101")
@@ -1449,6 +1455,31 @@ class CurlCffiSurfaceTests(Base):
         # back to HTTP/2.
         for options in ({"impersonate": "edge_159", "platform": "linux"},
                         {"impersonate": "edge_105", "http_version": "v3"}):
+            with chrome_client.Session(**options) as session:
+                with self.assertRaises(chrome_client.ImpersonateError) as caught:
+                    session.get("http://127.0.0.1:1/")
+                self.assertIn("ProfileUnsupported", str(caught.exception))
+
+    def test_edge_duplicate_cipher_cells_are_evidence_only(self):
+        from chrome_client._python_impl.impersonate import _family_profile
+        for major in range(105, 114):
+            profile = 'edge_%d' % major
+            self.assertFalse(_family_profile(profile)['runtime_supported'])
+            self.assertNotIn(profile, chrome_client.available_profiles())
+            for protocol in ('v1', 'v2', 'v3'):
+                with self.subTest(profile=profile, protocol=protocol):
+                    with chrome_client.Session(impersonate=profile,
+                                               http_version=protocol) as session:
+                        with self.assertRaises(chrome_client.ImpersonateError):
+                            session.get('http://127.0.0.1:1/')
+
+    def test_opera_uncaptured_platform_and_unrepresentable_h3_fail_closed(self):
+        # Opera is registered only for Windows. The captured H3 transport
+        # parameter in Opera 77 and unobserved trust-anchor payload in Opera
+        # 142 both require H3 to be rejected.
+        for options in ({"impersonate": "opera_142", "platform": "linux"},
+                        {"impersonate": "opera_77", "http_version": "v3"},
+                        {"impersonate": "opera_142", "http_version": "v3"}):
             with chrome_client.Session(**options) as session:
                 with self.assertRaises(chrome_client.ImpersonateError) as caught:
                     session.get("http://127.0.0.1:1/")
@@ -4122,11 +4153,12 @@ class SilentLossRegressionTests(unittest.TestCase):
     def test_default_priority_follows_the_profile_version(self):
         """Chrome 124+ must ask for "highest", earlier profiles for nothing.
 
-        The wire value is what matters: net::LOWEST (the Core default)
+        The wire value is what matters: net::LOWEST (the bare transport default)
         serialises as "priority: i" because urgency 3 is the protocol default
         and gets omitted, so a navigation-claiming header set would advertise
         a subresource hint.  Chrome itself sends "u=0, i" from 124 on, and no
-        priority header at all before that.
+        priority header at all before that. Earlier facade values stay None;
+        Core still selects captured navigation weight 256 for those profiles.
         """
         from chrome_client._python_impl.impersonate import default_priority
 
@@ -4137,8 +4169,13 @@ class SilentLossRegressionTests(unittest.TestCase):
         self.assertIsNone(default_priority(None))
         # An unparseable name must not be pre-empted here: the Core owns that
         # rejection, and returning a priority first would mask it.
-        for bogus in ("garbage", "chrome_x", "chrome_"):
+        for bogus in ("garbage", "garbage_999", "chrome_x", "chrome_"):
             self.assertIsNone(default_priority(bogus), bogus)
+
+        # Opera's product major is not the captured Chromium major. The
+        # catalog, rather than the Chrome numeric threshold, owns this flag.
+        self.assertIsNone(default_priority('opera_109'))
+        self.assertEqual(default_priority('opera_110'), 'highest')
 
     def test_profile_spelling_does_not_change_the_default_priority(self):
         """A normalized per-call alias must still cross the 124 boundary.

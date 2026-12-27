@@ -21,8 +21,9 @@ So: take the arrays out of the generated header (the definition), then require
 every artifact to embed each of them byte for byte. A platform whose build
 disagrees with the header, or with the other platforms, fails here.
 
-The complete Core-owned family catalog is checked too, so a new family cannot
-exist only in the host artifact while the cross-built libraries stay stale.
+The complete Core-owned family catalog and its uint8_t trust-anchor arrays are
+checked too. The catalog records admission and header metadata, not TLS payload
+bytes, so checking it alone cannot attest the new family trust-anchor ID lists.
 
 This is a static check and deliberately so. Only linux-x86_64 can be executed
 on the build host; the other eight cannot be loaded at all without qemu or a
@@ -56,7 +57,7 @@ TARGETS = (
 # Header array prefixes whose byte payload must be identical across platforms.
 PAYLOAD_PREFIXES = (('trust_anchor_ids_', 'trust_anchors (0xca34) ID list'),)
 
-ARRAY_RE = re.compile(r'inline constexpr uint8_t (\w+)\[\] = \{(.*?)\n\};',
+ARRAY_RE = re.compile(r'inline constexpr uint8_t (\w+)\[\] = \{(.*?)\};',
                       re.DOTALL)
 
 
@@ -106,7 +107,8 @@ def main(argv):
     # elsewhere in the image, its complete ordered bytes attest that every
     # target embeds the newly admitted family/platform cells.
     family_text = FAMILY_HEADER.read_text(encoding='utf-8')
-    require(family_text == generate(load_cells()), 'family generated header is stale')
+    family_cells = load_cells()
+    require(family_text == generate(family_cells), 'family generated header is stale')
     catalog = re.search(r'kFamilyProfileCatalog\[\] = (".*");', family_text)
     require(catalog is not None, 'missing Core family catalog')
     family_payload = json.loads(catalog.group(1)).encode('utf-8')
@@ -131,6 +133,21 @@ def main(argv):
                       f'generated table is stale', file=sys.stderr)
                 return 1
 
+    family_arrays = {name: payload for name, payload in
+                     header_arrays(family_text).items()
+                     if name.startswith('family_anchor_ids_') and payload}
+    if (any(cell['protocols']['h1']['stable'].get('trust_anchor_ids')
+            for cell in family_cells) and not family_arrays):
+        print('audit-core-payloads: family captures contain trust-anchor IDs '
+              'but the generated header defines no family_anchor_ids_* array',
+              file=sys.stderr)
+        return 1
+    if family_arrays:
+        # generate(family_cells) above ties these arrays to the family's own
+        # captures. They must not be compared with Chrome's normalized table:
+        # a family payload may legitimately carry a different captured ID set.
+        wanted['family trust_anchors (0xca34) ID list'] = family_arrays
+
     failures = []
     checked = 0
     for target in TARGETS:
@@ -149,7 +166,9 @@ def main(argv):
                     failures.append(
                         f'{target}: does not embed {name} ({len(payload)} bytes, '
                         f'{description}); this artifact was built from a '
-                        f'different table than {HEADER.name}, so its payload '
+                        f'different table than '
+                        f'{FAMILY_HEADER.name if name.startswith("family_anchor_ids_") else HEADER.name}, '
+                        f'so its payload '
                         f'differs from the other platforms')
                 elif args.verbose:
                     print(f'  {target:16} {name:26} {len(payload):>4} bytes ok')

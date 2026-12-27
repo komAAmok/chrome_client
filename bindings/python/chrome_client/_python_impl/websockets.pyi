@@ -531,6 +531,8 @@ class AsyncWebSocketConnector:
     same object supports ``socket = await session.websocket(url)`` and
     ``async with session.websocket(url) as socket``.  The connector is
     single-use: after one successful open it returns that same socket.
+    The first await binds it to that event loop. Reuse from another loop
+    raises RuntimeError; create another connector from the shared session.
     """
 
     def __await__(self) -> Generator[Any, None, "AsyncWebSocket"]:

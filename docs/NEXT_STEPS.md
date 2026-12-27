@@ -4,28 +4,43 @@
 “已存在的文件”与“已验证的能力”之间的区别；没有通过对应命令或真实目标机
 测试的项目不能标记为完成。
 
-**当前状态快照（2026-12-25）**：主线 ABI 为 v20，包含 36 个导出符号；九个平台 Core
-产物按当前源码构建并通过 ABI、payload、源码指纹和尺寸门禁。Edge Windows 95–159 已接入
-capture-only family catalog；该范围不代表 Linux/macOS Edge 或真实 Edge 到 Core 的 L3 对照。版本号从根
+**当前状态快照（2026-12-27）**：主线 ABI 为 v20，包含 36 个导出符号；九个平台 Core
+产物按当前源码构建并通过 ABI、payload、源码指纹和尺寸门禁。Edge Windows 95–159 的 65 个证据单元已接入
+capture-only family catalog，其中可运行范围为 95–104、114–159；该范围不代表 Linux/macOS Edge 或真实 Edge 到 Core 的 L3 对照。版本号从根
 `Cargo.toml` 读取，本文不重复当前发布号。下文中按旧版本命名的章节保留当时的实测记录；
 当前待办以“当前可执行顺序”和本快照为准。
+
+本次审查验证记录见 [`workspace-review-20261227.json`](perf/workspace-review-20261227.json)：
+完整 Python 1,014 项（1 项解析器环境跳过），40 条通用审计、family 92 项变异和真实
+profile 状态隔离通过；本机可运行 profile 的 TLS/H1/H2 读回无差异。后续仍需 H3 活体、
+非宿主 target 运行、实际旧版 Python 解释器及真实官方浏览器 L3 对照，不能把静态产物
+一致性或 capture-derived 轨道当成这些项目已经完成。
+
+运行准入复核后 Edge 105–113 仅保留证据：它们的每条 H1/H2 捕获均重复列出 cipher ID 4866，Core 无法原样发送，因此 Core 拒绝所有协议的 Engine 创建。Edge 实际可运行范围为 Windows 95–104、114–159，共 56 个 ID；其余九个证据单元不计入 `available_profiles()`。
 
 Brave Windows 已登记 Chromium 97–159 全部 63 个 capture-derived 单元。121 的 H3
 使用补充文件中的六条完整样本，已与原始 H1/H2 一起通过 capture gate。
 语言权重的官方源码依据与实现作用域见 `docs/BRAVE_ACCEPT_LANGUAGE.md`。
 Brave Linux/macOS 仍待各自三协议六条采集；浏览器子资源顶层站点、Shields 设置和站点例外不在当前声明内。
+Opera Windows `opera_76`–`opera_142` 已登记 67 个 capture-derived 单元；H3 仅 `opera_86`–`opera_135` 可用。`opera_76`–`opera_85` 有 Core 不支持的历史 QUIC `user_agent` 参数，`opera_136`–`opera_142` 的 H3 payload 未被采集；`opera_42`–`opera_75` 缺 H3 样本，因此没有登记。Opera Linux/macOS 仍待各自三协议六条采集。
 
-## 并发后续验证（2026-12-25）
+## 并发后续验证（2026-12-27）
 
-已完成原生 WS 限时接收、分片恢复、流式缓存提示修复和两套扩展的二进制发送优化。
-[实测与命令](PERF_TEST_AND_LEAK.md)记录了 `4afbcf9` 至本轮的变化。后续按以下顺序验证。
+已完成原生 WS 限时接收、分片恢复、流式缓存提示修复、两套扩展的二进制发送优化，及
+2026-12-26 的接收回调合批与 request preparation 热路径复测。
+[实测与命令](PERF_TEST_AND_LEAK.md)记录了各轮比较和局限。
 
-1. 分开测量异步 WS 的回调、队列和消息转换成本。当前客户端 CPU 每次回显增加 0.5%，
-   先增加重复轮次，确认变化能否稳定复现。保留取消、队列超限和关闭失败后的接收回归。
-2. 用独立缓存键复测 1 KiB GET 的吞吐及 p99，并单列同键请求。分别报告单 Engine
-   和多个 Engine，避免将分片收益归给单连接或单个会话。
-3. 在目标平台和实际旧版 Python 解释器复测。补充 WSS、HTTP/2 和 HTTP/3 负载后，
-   再判断本地 HTTP/1.1 与 WS 的结果能否推广。保留 RSS、fd 和慢消费者隔离检查。
+1. 普通 WS 回显的相邻对照约持平，64 帧 push 窗口有明显收益。继续用旧版 Python
+   解释器和 WSS 复测批量接收，并保留取消、队列超限和关闭失败后的接收回归。
+2. 独立缓存键的 1 KiB GET 已做六轮相邻对照，吞吐约持平、p99 约持平。后续分别报告
+   单 Engine 与多个 Engine，并用 H2/H3 负载确认协议差异，不把分片收益归给单连接。
+3. 在目标平台和实际旧版 Python 解释器复测。HTTP/3 活体和其他平台仍缺证据；继续保留
+   RSS、fd 与慢消费者隔离检查。
+4. AsyncSession 配额通知已按 loop 分组；等待者恢复后在共享计数中认领许可，停止或关闭的 loop
+   不阻塞另一活跃 loop，也不触发同 loop 全队列惊群。异步 WS connector 绑定首次 await 的 loop；
+   跨 loop 共享 Session 时分别创建 connector，不交接已连接 socket。继续在实际部署的 loop
+   管理方式下复测 teardown 与取消顺序。历史 25.17% 的 gate 测量只描述初版实现；审查版与两条冻结
+   基线的当前单 loop 数据见 `perf/session-gate-review-20261227.json`，不作为 HTTP/WS 吞吐结论。
 
 ## 约束
 
@@ -1697,6 +1712,6 @@ split（含预热请求），没有发现每请求重复解析；要继续削减
 requests 兼容的 URL 校验和编码语义。
 
 
-## Chromium 系多家族、多平台 profile：Edge Windows 已实现，其他矩阵待采集
+## Chromium 系多家族、多平台 profile：Edge、Brave、Opera Windows 已实现
 
-新 Chromium family 的 capture-only 轨道见 [CHROMIUM_FAMILY_SUPPORT_PLAN.md](CHROMIUM_FAMILY_SUPPORT_PLAN.md)。Edge Windows 95–159 的 65 个矩阵单元已通过 H1/H2/H3 各六条 gate，并接入 ABI v20 的 Core family catalog；capture-only 行保持 wire_verified=false，运行许可由 Core 的独立 runtime admission 判断。Chrome §9 及其门禁未放宽。九个平台 Core 产物已从本次源码重建、安装并通过 ABI、payload、source fingerprint、build args 与尺寸门禁。当前未完成项是为 Edge 收集 Linux/macOS 证据，以及接入未来 Chromium family 数据。
+新 Chromium family 的 capture-only 轨道见 [CHROMIUM_FAMILY_SUPPORT_PLAN.md](CHROMIUM_FAMILY_SUPPORT_PLAN.md)。Edge Windows 95–159 的 65 个采集证据单元、Brave Windows 97–159 的 63 个单元、Opera Windows 76–142 的 67 个单元均接入 ABI v20 的 Core family catalog；capture-only 行保持 wire_verified=false，运行许可由 Core 的独立 runtime admission 判断。Edge 105–113 因每条 H1/H2 捕获均含重复 cipher ID 4866，标为 runtime_supported=false 并拒绝所有协议；可运行 Edge 为 95–104、114–159，共 56 个 ID。Opera 76–85 的 H3 因 Core 不支持捕获到的历史 QUIC `user_agent` 参数而关闭；136–142 的 H3 因采集端未暴露 trust-anchor ID payload 而关闭；Opera 86–135 的 H3 可用。Opera H1/H2 的捕获 trust-anchor ID 集合由 Core 既有字段表达；42–75 因缺 H3 样本未登记。Chrome §9 及其门禁未放宽。九个平台 Core 产物已从本次源码重建、安装并通过 ABI、payload、source fingerprint、build args 与尺寸门禁。当前未完成项是为 Edge/Brave/Opera 收集 Linux/macOS 证据，以及扩展未来 family 数据。

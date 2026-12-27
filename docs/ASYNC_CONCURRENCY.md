@@ -52,9 +52,11 @@ one-shot retire 走同一段代码；等待、取消、`_AsyncState`、body read
 | `ASYNC_POLL_BATCH` | 64 | 每次唤醒最多取 64 个事件，打满则立刻重新排队 |
 | `STREAM_BUFFER_LIMIT` | 1 MiB | 异步流式 body 的 Python 侧**水位**，不是硬上限：`notify()` 达到水位就停止 `poll_events`；距离水位不足一个批次时按 `STREAM_POLL_CHUNK_BUDGET` 收窄批次，但仍可能因当前 chunk 越界。2026-12-05 修复后 64 KiB 块实测 Python 峰值 1,179,648 B（1.125 MiB），Rust 侧 `BODY_BUFFER_LIMIT` 峰值 1,114,112 B；不能把两层相加当成每条流的严格上界 |
 | `BODY_BUFFER_LIMIT` | 1 MiB | Rust 队列的暂停水位；暂停判定在 Rust 层，队列已经加入当前 chunk 后才检查，因此允许一个 chunk 的超出 |
-| `max_clients` | 可选 | `asyncio.Semaphore`。**配额覆盖到哪一步取决于 `stream`**：`stream=True` 在响应头放行，`stream=False` 一直占到 body 收完（`sessions.py` 的 `gate.release()` 在 `_perform` 返回之后）。见 `test_max_clients_gate.py` |
+| `max_clients` | 可选 | `_SessionGate` 在同一 Session 的多个事件循环之间共享配额；不竞争时不创建 Future。**配额覆盖到哪一步取决于 `stream`**：`stream=True` 在响应头放行，`stream=False` 一直占到 body 收完（`sessions.py` 的 `gate.release()` 在 `_perform` 返回之后）。唤醒只是通知，等待者在锁内认领；一个暂停或关闭的 loop 不会把剩余配额挡在队首。见 `test_max_clients_gate.py` 与 `test_concurrency_stress.py::SessionGateTests` |
 | `max_active_streams` | 可选 | 独立于 `max_clients` 的流式 body 预算，从准入持有到 EOF/`aclose()`/取消；只影响 `stream=True`。见 `test_stream_active_budget.py` |
 | 固定 worker + 有界 `Queue` | 调用方 | 不是库参数；把 Task 创建也纳入背压。16 workers + queue 32 的 wait/reject、排队取消、下一批可用、许可与 inflight 归零见 `test_stream_queue_contract.py` |
+
+`AsyncWebSocketConnector` 与其 `AsyncWebSocket` 绑定到第一次 await 它的 event loop，因为 Core 的通知回调和 asyncio Future 都由该 loop 驱动。同一 loop 内多个协程可以共享一次连接尝试；跨 loop 复用同一个 connector 会抛 `RuntimeError`，需要在目标 loop 上新建 connector。跨 loop 共享 `AsyncSession` 仍可创建独立 WebSocket connector。取消跟随等待者不会取消握手；取消发起者会取消该次握手并通知其余等待者，同一 loop 可以重新尝试。
 
 **没有自带事件循环，也没有内部线程池**：协程跑在调用方给的 loop 上，网络 IO 在
 Chromium 的网络线程上。所以「线程池调度饥饿」在这个库里同样没有对应结构。

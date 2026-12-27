@@ -37,7 +37,8 @@ bool ProfileContext::Create(std::string profile_id,
             return std::pair(std::string_view(row.runtime.id), row.platform) < value;
           });
       if (found == std::end(kFamilyProfiles) ||
-          profile_id != found->runtime.id || platform != found->platform) {
+          profile_id != found->runtime.id || platform != found->platform ||
+          !found->runtime_supported) {
         return false;
       }
       family = found;

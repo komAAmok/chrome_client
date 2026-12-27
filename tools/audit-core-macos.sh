@@ -13,10 +13,10 @@ CHROMIUM_SRC=$(resolve_chromium_src)
 # two plus 2% so a regression on either architecture fails here rather than in a
 # release.
 #
-# Re-baselined for the ABI v20 family catalog, language policy and WebSocket reservations.
-# Current artifact sizes: 7,625,680, 8,279,576 bytes.
-# Largest plus 2%, rounded up to 10,000, gives 8,450,000 bytes.
-MAX_BYTES=${MAX_BYTES:-8450000}
+# Re-baselined for Opera profiles, captured trust-anchor IDs, and runtime
+# family admission: 7,691,728 and 8,361,512 bytes across macOS targets. Largest
+# plus 2%, rounded up to 10,000, gives 8,530,000 bytes.
+MAX_BYTES=${MAX_BYTES:-8530000}
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # require_rg also installs the rg() wrapper, which turns a ripgrep *error*
 # (status 2: unreadable path, bad pattern) into a failure instead of the "no

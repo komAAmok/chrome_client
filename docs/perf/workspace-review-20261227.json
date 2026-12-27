@@ -1,0 +1,492 @@
+{
+  "date": "2026-12-27",
+  "scope": "Review of current uncommitted workspace; host execution on linux-x86_64; Core compiled for all nine targets",
+  "python": {
+    "command": "LD_LIBRARY_PATH=<repo>/core/binaries/linux-x86_64 PYTHONPATH=bindings/python python3 -m unittest discover -s bindings/python/tests -p test_*.py",
+    "tests": 1014,
+    "skipped": 1,
+    "elapsed_seconds": 240.092,
+    "status": "pass",
+    "skip_reason": "test_compat.LifecycleTests.test_unreachable_host_is_a_connection_error: the resolver answers for .invalid names"
+  },
+  "python36_artifact": {
+    "status": "pass",
+    "scope": "abi3 artifact loading and sync/redirect/async/websocket shared facade on host CPython; not execution on actual Python 3.6 interpreter"
+  },
+  "audit_commands": [
+    {
+      "command": [
+        "tools/audit-abi.sh"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.54
+    },
+    {
+      "command": [
+        "python3",
+        "tools/audit-abi-layout.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.212
+    },
+    {
+      "command": [
+        "python3",
+        "tools/audit-layer-ownership.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.283
+    },
+    {
+      "command": [
+        "tools/audit-readme.sh"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.128
+    },
+    {
+      "command": [
+        "tools/audit-pypi-metadata.sh"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.193
+    },
+    {
+      "command": [
+        "python3",
+        "tools/audit-python-stubs.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 2.609
+    },
+    {
+      "command": [
+        "python3",
+        "tools/audit-doctests.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.309
+    },
+    {
+      "command": [
+        "python3",
+        "tools/audit-extra-fp.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.047
+    },
+    {
+      "command": [
+        "python3",
+        "tools/audit-compat-surface.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.126
+    },
+    {
+      "command": [
+        "python3",
+        "tools/audit-session-parity.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.14
+    },
+    {
+      "command": [
+        "python3",
+        "tools/audit-frozen-headers.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.225
+    },
+    {
+      "command": [
+        "python3",
+        "tools/audit-discard-fingerprint.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 1.284
+    },
+    {
+      "command": [
+        "tools/mutation-fingerprint-gates.sh"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 7.032
+    },
+    {
+      "command": [
+        "python3",
+        "tools/audit-client-hints.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.114
+    },
+    {
+      "command": [
+        "python3",
+        "tools/audit-header-table-parity.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.084
+    },
+    {
+      "command": [
+        "python3",
+        "tools/audit-python-typing.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 3.542
+    },
+    {
+      "command": [
+        "python3",
+        "tools/audit-binding-surface.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.183
+    },
+    {
+      "command": [
+        "tools/audit-core-binaries.sh"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 4.921
+    },
+    {
+      "command": [
+        "tools/audit-core-inputs.sh"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.753
+    },
+    {
+      "command": [
+        "python3",
+        "tools/check-cross-toolchains.py",
+        "--lock-only"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.078
+    },
+    {
+      "command": [
+        "python3",
+        "tools/audit-core-source-fingerprint.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.058
+    },
+    {
+      "command": [
+        "python3",
+        "tools/audit-core-size-ceilings.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.038
+    },
+    {
+      "command": [
+        "python3",
+        "tools/audit-binding-size.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.6
+    },
+    {
+      "command": [
+        "python3",
+        "tools/audit-core-payloads.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 1.224
+    },
+    {
+      "command": [
+        "python3",
+        "tools/record-core-build-args.py",
+        "--check"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.072
+    },
+    {
+      "command": [
+        "python3",
+        "tools/audit-padding-rule.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.164
+    },
+    {
+      "command": [
+        "python3",
+        "tools/audit-tls-version-range.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.135
+    },
+    {
+      "command": [
+        "python3",
+        "tools/audit-h1-alps-absence.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.171
+    },
+    {
+      "command": [
+        "python3",
+        "tools/audit-h3-profile-support.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.05
+    },
+    {
+      "command": [
+        "python3",
+        "tools/audit-h2-framing.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.09
+    },
+    {
+      "command": [
+        "python3",
+        "tools/audit-family-profiles.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 1.128
+    },
+    {
+      "command": [
+        "python3",
+        "tools/mutation-family-profile-gates.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 12.303
+    },
+    {
+      "command": [
+        "python3",
+        "tools/audit-net-error-names.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.047
+    },
+    {
+      "command": [
+        "cargo",
+        "fmt",
+        "--all",
+        "--",
+        "--check"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.321
+    },
+    {
+      "command": [
+        "cargo",
+        "check",
+        "--workspace",
+        "--all-targets"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.766
+    },
+    {
+      "command": [
+        "cargo",
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.945
+    },
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--workspace",
+        "--all-targets"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 1.645
+    },
+    {
+      "command": [
+        "cargo",
+        "clippy",
+        "--manifest-path",
+        "bindings/python36/Cargo.toml",
+        "--offline",
+        "--locked",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.761
+    },
+    {
+      "command": [
+        "python3",
+        "tools/generate-python-stubs.py",
+        "--check"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 1.948
+    },
+    {
+      "command": [
+        "git",
+        "diff",
+        "--check"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.599
+    }
+  ],
+  "profile_probes": {
+    "status": "pass",
+    "checks": [
+      "network feature snapshot isolation",
+      "Chrome 86-159 profile isolation",
+      "real cache",
+      "cookie",
+      "Alt-Svc expiry",
+      "TLS session and pool isolation"
+    ]
+  },
+  "regressions": [
+    "loop-affine async WebSocket connector",
+    "owner/follower handshake cancellation and retry",
+    "stopped/restarted event-loop gate waiter",
+    "bounded notifications per loop",
+    "multi-loop cancellation and permit restoration",
+    "Opera76 no H2 ALPS",
+    "Edge105-113 all-protocol refusal",
+    "cross-protocol trust-anchor mismatch and missing payload",
+    "family trust-anchor bytes across all nine targets",
+    "captured H2 default weight256 independent of HTTP Priority header",
+    "family priority hint selected from Core metadata rather than product-major threshold",
+    "sync/async mixed Chrome/Edge/Brave/Opera headers and WS/WSS echo isolation"
+  ],
+  "limits": [
+    "Non-Chrome families remain capture-derived; no official-browser binary provenance or real-browser L3 proof",
+    "H3 live wire behavior is not covered by local TLS ClientHello readback",
+    "Actual legacy Python interpreter and nonhost target runtime concurrency are unexecuted"
+  ],
+  "fingerprint_readback": {
+    "report": "docs/perf/fingerprint-review-20261227.json",
+    "counts": {
+      "tls": {
+        "checks": 520,
+        "failed": 0
+      },
+      "headers": {
+        "checks": 260,
+        "failed": 0
+      },
+      "admission": {
+        "checks": 27,
+        "failed": 0
+      },
+      "h2_frames": {
+        "checks": 260,
+        "failed": 0
+      },
+      "h2_caller_priority_overrides": {
+        "checks": 8,
+        "failed": 0
+      }
+    },
+    "status": "pass"
+  },
+  "family_mutations": {
+    "count": 92,
+    "status": "pass",
+    "scope": "Includes per-family attribution, Opera76 ALPS, duplicate-cipher admission, all-six H2 priority and trust-anchor failures"
+  },
+  "concurrency_benchmark": {
+    "report": "docs/perf/concurrency-review-20261227.json",
+    "status": "pass",
+    "scope": "Three adjacent alternating pairs; local loopback; no universal throughput guarantee"
+  },
+  "gate_benchmark": {
+    "report": "docs/perf/session-gate-review-20261227.json",
+    "status": "pass",
+    "measured_acquisitions": 1382400,
+    "invariants": "Capacity never exceeded; all permits restored; all workers completed"
+  },
+  "core_manifest": {
+    "project": "chrome_client",
+    "core": "minicronet",
+    "abi_version": 20,
+    "chromium_revision": "58bcc148f76b8975bbe59f1a6012d4ae409d62a9",
+    "target": "linux-x86_64",
+    "triple": "x86_64-unknown-linux-gnu",
+    "library": "libminicronet.so",
+    "sha256": "4b6e19f83c095aaa0e9efdca34177e3241c47bf86b0a87a2a4dcc3b743f2594c",
+    "size_bytes": 9039064,
+    "runtime_dependencies": [
+      "libc.so.6",
+      "libdl.so.2",
+      "libgcc_s.so.1",
+      "libm.so.6",
+      "libnspr4.so",
+      "libnss3.so",
+      "libnssutil3.so",
+      "libpthread.so.0",
+      "ld-linux-x86-64.so.2"
+    ],
+    "core_sources_sha256": "f34ec7f9f9b5a4c0ff2854f4c28be828a6d9a6e5be3f017363ec83edbe11b84d"
+  },
+  "findings_fixed": [
+    {
+      "severity": "P1",
+      "finding": "Stopped event loop blocked other loops from using free Session permits",
+      "fix": "Loop-bucketed bounded notifications; permit claimed under shared lock"
+    },
+    {
+      "severity": "P1",
+      "finding": "One connector returned a socket bound to a different loop",
+      "fix": "First-await loop affinity; shielded followers; cancellation and retry covered"
+    },
+    {
+      "severity": "P1",
+      "finding": "Opera76 H2 emitted uncaptured ALPS",
+      "fix": "Derive feature flag from captured extension IDs"
+    },
+    {
+      "severity": "P1",
+      "finding": "Edge105-113 cipher duplicates were silently removed by Core",
+      "fix": "Retain evidence; Core rejects all Engine creation for these cells; exclude from runnable list"
+    },
+    {
+      "severity": "P1",
+      "finding": "133 old profile H2 requests used HEADERS weight147 instead of captured256",
+      "fix": "Core chooses captured default; explicit caller priority remains override; family hint comes from Core catalog"
+    },
+    {
+      "severity": "P2",
+      "finding": "Family trust-anchor bytes were not checked in cross-built binaries",
+      "fix": "Attest family arrays across nine artifacts; modified/removed unique payload mutations rejected"
+    },
+    {
+      "severity": "P2",
+      "finding": "Trust-anchor mutations only exercised within-protocol stability",
+      "fix": "Mutate all six H2 captures and assert specific cross-protocol rejection"
+    }
+  ],
+  "core_payloads": {
+    "artifact_payload_pairs": 54,
+    "targets": 9,
+    "status": "pass"
+  }
+}

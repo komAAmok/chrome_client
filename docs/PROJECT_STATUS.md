@@ -1,7 +1,56 @@
 # chrome_client 项目状态
 
-记录时间：2026-12-25。本文覆盖已完成、进行中、已知缺陷和后续计划。数字都来自本机
+记录时间：2026-12-27。本文覆盖已完成、进行中、已知缺陷和后续计划。数字都来自本机
 实测，可用 `tools/` 下的脚本复现。
+
+## 本次审查边界修正（2026-12-27）
+
+实际 ClientHello 读回发现 Edge 105–113 的每条 H1/H2 参考捕获均重复列出 cipher ID 4866，Core 发出的列表已去重。九个单元继续保留原始证据，但 `runtime_supported=false`，Core 拒绝所有协议的 Engine 创建；Edge 可运行范围收紧为 Windows 95–104、114–159，`available_profiles()` 列出 56 个 Edge ID。Opera 76 H2 的 ALPS 开关改为由捕获的扩展集合推导，保持无 ALPS。
+
+并发审查修复了单个异步 WS connector 跨 loop 返回失效 socket 的问题，并为暂停的 loop 与活跃 loop 之间的配额通知增加独立队列。同一个 connector 绑定首次 await 的 loop，跨 loop 共享 Session 时应各建 connector。配额计数在认领时减少，每个 loop 的通知数不超过可用许可，避免同 loop 全队列惊群。
+
+真实 H2 读回还发现默认请求优先级把早期 profile 的 HEADERS weight 写成 147，而所有
+参考捕获都是 256。Core 的命名 profile 默认改为捕获的 HIGHEST，裸传输仍为 LOWEST，
+显式调用方 priority 保持覆盖；HTTP Priority 字段的有无仍由 profile 决定。Opera 的
+facade hint 从 Core catalog 读取，不再把产品 major 与 Chrome 124 的阈值比较。
+独立 TLS/H1/H2 字节读回、变异记录和范围见 `perf/fingerprint-review-20261227.json`；
+这不升级为真实官方浏览器 L3 或 H3 活体结论。
+
+最终验证：完整 Python 套件 1,014 项，1 项环境跳过（系统解析器对 `.invalid` 返回地址）；
+40 条通用审计全部通过，family 92 项变异全部检出，Python 3.6 artifact audit 与 profile
+隔离 probes 通过。九平台 Core 已重建，ABI v20 / 36 符号保持不变，完整 catalog 与
+family trust-anchor 数组的 54 个 artifact/payload 对通过。260 个可运行 profile 完成
+520 项初始 TLS 对比（每项两个新 Engine）、260 项 H1 头块和 260 项真实 H2 帧/解码头块
+对比，均无差异；27 项被关闭的 Edge 协议组合均在 TCP 前拒绝。汇总与未执行范围见
+[`workspace-review-20261227.json`](perf/workspace-review-20261227.json)。WS/WSS 的三轮
+本机相邻对照见 [`PERF_TEST_AND_LEAK.md`](PERF_TEST_AND_LEAK.md)，不承诺公网或其它平台吞吐。
+
+## AsyncSession 跨事件循环许可修复（2026-12-27）
+
+复查时发现 `_SessionGate` 在一个等待者所属 loop 关闭、且已排队的
+`call_soon_threadsafe` 回调未执行时，会先移除等待项并遗失许可。此后同一
+`AsyncSession` 的其他 loop 请求可能永久等待。现在唤醒只表示重新检查，配额仍留在
+共享计数中，由恢复的等待者在锁内认领；关闭或取消的队首不会减少配额。
+
+回归位于 `test_concurrency_stress.py::SessionGateTests`。关闭 loop 用例使用真实 asyncio
+loop 和真实 Future，先排入尚未执行的线程安全回调，再关闭 loop 并验证新 loop 可以取得
+仍保留的许可；queued / in-transit / 已通知后的取消竞争也有覆盖。该修复只改 Python
+facade，不改 ABI、Core 或公开参数。进一步把状态变更和唤醒排程放在同一锁区，减少竞争
+路径的一次释放/重取锁。以下是本节初版、审查修复之前的历史测量：单 loop 强竞争微基准中位用时
+由 2,465.992 ms 降至 1,845.416 ms（低 25.17%），不作为网络吞吐结论。验证：并发压力
+专项 11 项通过；真实 loop 关闭回归从独立线程排入待执行唤醒后重复 100 次均通过。完整
+Python 套件 1,000 项全部通过，本次 `.invalid` 解析失败测试没有因环境跳过。
+
+后续审查版将通知队列按 loop 分组，补齐停止/重启 loop 与取消连接发起者的回归。当前
+`tools/bench-session-gate.py` 独立冻结两条历史基线；128 worker/容量 8 的六轮相邻对照中，
+reviewed gate 对历史 combined-lock 用时低 13.465%，512 worker 短循环低 14.489%；
+1,382,400 次计时 acquire 的峰值占用均未超过 8，结尾无剩余等待者或丢失许可。
+测量见 `perf/session-gate-review-20261227.json`，仍只描述单 loop gate，不代表网络吞吐。
+
+12 月 26 日的普通 HTTP/单消息 WS 对照没有确认稳定吞吐变化；64 帧 push 压力的 WS 接收
+批处理有显著收益。样本、换序差异及适用边界见
+[`PERF_TEST_AND_LEAK.md`](PERF_TEST_AND_LEAK.md) 与
+[`concurrent-io-20261226.json`](perf/concurrent-io-20261226.json)。
 
 ## HTTP 与 WebSocket 并发复测（2026-12-25，基线 `4afbcf9`）
 
@@ -89,9 +138,10 @@ cp36 clippy/artifact、binding size 及 27 项静态/行为审计通过。
 ## 项目定位
 
 用 Chromium 网络栈实现的 HTTP/WebSocket 客户端，提供 requests / curl-cffi 风格的
-Python API。Chrome profile 与既有证据对应；Edge 95–159 Windows 通过独立 capture-only
-轨道提供 capture-derived profile；Brave Windows 登记 Chromium 97–159 全部 63 个单元，
-121 使用补充文件的六条完整 H3 样本。两家族均不声称真实浏览器二进制对照。
+Python API。Chrome profile 与既有证据对应；Edge Windows 保留 95–159 的 65 个 capture-only 证据单元，
+其中 105–113 仅保留证据并拒绝所有协议，可运行范围为 95–104、114–159，共 56 个 ID。Brave Windows 登记 Chromium 97–159 全部 63 个单元，
+121 使用补充文件的六条完整 H3 样本；Opera Windows 登记产品 major 76–142 共 67 个单元。
+Opera H3 仅 86–135 可用，136–142 的 trust-anchor payload 未观察到。三个家族均不声称真实浏览器二进制对照。
 
 Brave 的产品 `1.x` 版本与 Chromium major 分开存储。Accept-Language 的权重按历史源码
 作为有限域随机字段校验，Core 在 Engine / 目标站点作用域内保持稳定；具体边界见
@@ -2009,8 +2059,10 @@ cp36 artifact audit 也通过。测试 fixture 现于 shutdown 后关闭监听 s
 只触发一次环境扫描，且 WS/WSS 的代理优先级保持一致。该局部结果不代表端到端吞吐提升。
 
 
-### Chromium 系多家族、多平台 profile：Edge Windows 已实现（2026-12-22）
+### Chromium 系多家族、多平台 profile：Edge、Brave、Opera Windows 已实现（2026-12-27）
 
-Edge Windows 95–159 已接入独立 capture-only 轨道：65 个 family/platform cell，每个 cell 的 H1/H2/H3 各六条，共 1,170 条记录。tools/audit-family-profiles.py --json 通过，生成的 Core family 表由 ABI v20 的 mn_family_profiles 提供只读元数据；请求头和协议参数仍由 Core 统一注入，Python 绑定不复制 Edge 头表。
+Edge Windows 95–159 已接入独立 capture-only 轨道：65 个 family/platform 证据单元，每个单元的 H1/H2/H3 各六条，共 1,170 条记录。105–113 的每条 H1/H2 捕获均重复列出 cipher ID 4866，Core 无法原样发送，故仅保留证据、runtime_supported=false、拒绝所有协议的 Engine 创建；可运行 Edge 为 95–104、114–159，共 56 个 ID。tools/audit-family-profiles.py --json 通过，生成的 Core family 表由 ABI v20 的 mn_family_profiles 提供只读元数据；请求头和协议参数仍由 Core 统一注入，Python 绑定不复制 Edge 头表。
 
-当前只登记 edge_<major> + platform=windows。其中 H1/H2 具备 capture-derived 支持；H3 的可用性按每个 cell 的实际捕获和 Core 能力记录，无法表达的历史 QUIC 字段会 fail-closed。Linux/macOS Edge 与其它 Chromium family 没有抓包，因此没有登记，也不会回退到 Chrome 或另一平台。该轨道不声称官方源码、官方 Edge 二进制或真实 Edge 到 Core 的 L3 对照。Chrome §9 三级证据链和 Chrome 相关门禁保持不变。
+当前 catalog 保留 edge_95–edge_159、brave_97–brave_159 与 opera_76–opera_142 的 Windows capture-derived 证据单元。每个单元的 H1/H2/H3 都有六条输入；运行准入由 Core 按协议字段的可表达性决定，`available_profiles()` 列出 74 个 Chrome、56 个 Edge、63 个 Brave 和 67 个 Opera ID。Linux/macOS 没有这些 family 的采集单元，选择时拒绝，不回退到 Chrome 或另一平台。Family track 不声称官方源码、官方浏览器二进制或真实浏览器到 Core 的 L3 对照。Chrome §9 三级证据链和 Chrome 相关门禁保持不变。
+
+Edge Windows 保留 95–159 共 65 个证据单元，其中 56 个可运行；Brave Windows 97–159 有 63 个可运行单元。Opera Windows 76–142 登记 67 个 cell，共 1,206 条观测；H1/H2 的 trust-anchor ID 集合由 Core 既有运行时字段表达。Opera 76–85 的 H3 因历史 QUIC `user_agent` transport parameter 超出 Core 能力而 fail-closed；Opera 136–142 的 H3 因抓包没有暴露 trust-anchor ID payload 而 fail-closed；Opera 86–135 的 H3 可用。Opera 42–75 因缺少 H3 样本未登记。新增 Opera 后 family gate 与变异门禁通过。

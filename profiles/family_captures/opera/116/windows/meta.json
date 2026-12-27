@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "family": "opera",
+  "major": 116,
+  "platform": "windows",
+  "product_ua_token": "OPR/",
+  "product_version": "116.0.5366.127",
+  "input_sha256": {
+    "h1": "e18a5d427136fae89f556224182ce74251316b5a2f04b4b695453eac7dc30241",
+    "h2": "460ccac07decb86eee5112bb1ea89945690bdb02d2cdea3ee6efb2c90885ec91",
+    "h3": "962e8b1d3ace3be29af88b955bd7767c045e3e089a078946bd2a7718196a0861"
+  },
+  "captures_sha256": {
+    "h1": "fb77f6253df233b5e2a1fc3aac3e58d201bc36fa2865bda0bf5b4f446501fc3a",
+    "h2": "3e0944feeb6fe3d7abf80103d1855219eaa7e659de2895844217ab7933bfb2bb",
+    "h3": "e811086732a7fa3d68c2e39db1b22cc37bb84c7d12f94e3c67ff07cd3eab43bb"
+  }
+}

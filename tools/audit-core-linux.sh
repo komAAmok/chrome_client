@@ -21,9 +21,10 @@ CHROMIUM_SRC=$(resolve_chromium_src)
 # silently skipped authentication.
 #
 # Re-baselined for the ABI v20 family catalog, language policy and WebSocket reservations.
-# Current artifact sizes: 6,397,456, 8,421,040, 8,557,512, 8,912,088 bytes.
-# Largest plus 2%, rounded up to 10,000, gives 9,100,000 bytes.
-MAX_BYTES=${MAX_BYTES:-9100000}
+# Re-baselined for Opera profiles, captured trust-anchor IDs, and runtime
+# family admission: 6,479,280, 8,503,120, 8,684,424, and 9,039,064 bytes across
+# Linux targets. Largest plus 2%, rounded up to 10,000, gives 9,220,000 bytes.
+MAX_BYTES=${MAX_BYTES:-9220000}
 LIB=$OUT_DIR/libminicronet.so
 READELF=$CHROMIUM_SRC/third_party/llvm-build/Release+Asserts/bin/llvm-readelf
 NM=$CHROMIUM_SRC/third_party/llvm-build/Release+Asserts/bin/llvm-nm

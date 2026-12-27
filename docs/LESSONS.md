@@ -3604,3 +3604,45 @@ Cookie 时过早发布完成标记，还会让后来的请求跳过未完成的�
 
 **门禁**：`test_session_binding.py` 在不读取统计信息的情况下验证对象释放，并在最后一次
 Cookie 写入前验证标记仍不可见。
+
+## 117. 跨事件循环的唤醒不是许可交接
+
+**现象**：共享 `AsyncSession(max_clients=1)` 的一个等待者所属 loop 在
+`call_soon_threadsafe` 已排队、回调尚未运行时关闭。等待项已经从 gate 移除，许可也没有
+回到计数；随后另一个 loop 的请求永久等待。最小复现是先占用唯一许可，排入第一条 loop
+的等待，再从另一线程释放并关闭第一条 loop；第二条 loop 的 acquire 超时，gate 为
+`value=0, waiters=0`。
+
+**根因**：旧实现把许可所有权先交给 Future，再等待它所在的 loop 执行唤醒。loop 关闭会
+丢弃待执行回调，但不会替 gate 完成回收。仅测试 task cancellation 不够，因为那条路径
+仍能运行取消清理。
+
+**规则**：跨 loop 的 Future 只传递“可以重新检查”的通知。可用许可保留在共享计数中，
+等待者恢复后才在锁内认领；按 loop 保留队列并分别限量通知，暂停的 loop 不会挡住其他
+活跃 loop，同一 loop 也不会因一个许可唤醒所有等待者。取消或关闭的等待项可移除而不减少计数。保持单一所有权点，
+避免唤醒、取消和 loop teardown 之间遗失或重复发放配额。
+
+**门禁**：`test_concurrency_stress.py::SessionGateTests::test_closed_loop_cannot_lose_a_notified_permit`
+用真实 asyncio loop 和 Future 排入尚未执行的回调，关闭目标 loop，再要求新 loop 立即取得
+许可；旧实现的直接复现让后续 acquire 超时。现有跨 loop gate 测试继续覆盖 queued、
+in-transit 和已通知后的取消。
+
+审查补充：connector 的跨 loop single-flight 不能靠“返回同一对象”证明正确。
+`AsyncWebSocket.open()` 将 Core 唤醒和接收 Future 绑定到创建 loop；另一个 loop 即使
+成功 await 到同一对象，接收时仍会访问原 loop。现在 connector 记录首次 await 的 loop，
+跨 loop 复用明确拒绝；同 loop 重复 await 共享一次握手。取消跟随者不取消握手，取消
+发起者清理握手并通知其余等待者，同 loop 可重试。
+
+## 118. 抓包表一致，不等于编译产物实际发出一致
+
+本轮直接读回 ClientHello 与 H2 帧，发现三种静态表无法单独证明的问题：Opera 76 的
+H2 捕获没有 ALPS，但统一的 feature flag 仍打开它；Edge 105–113 捕获的重复 cipher
+ID 被 Core 去重；早期 profile 的 H2 HEADERS weight 为 147，参考捕获却为 256。
+HTTP Priority 字段的版本边界不能替代 stream priority 的默认值，Opera 产品 major
+也不能套用 Chromium major 的阈值。
+
+现在 ALPS 从捕获扩展集合生成；不能原样发出的重复 cipher 单元保留证据并由 Core
+拒绝；命名 profile 的 DEFAULT priority 由 Core 设为捕获的导航优先级，显式调用方值
+仍覆盖。Family trust-anchor 数组除 catalog 外还单独逐字节核对全部九个平台产物，
+破坏独有的 Opera 136 payload 必须让门禁失败。`test_h2_profile_priority.py` 使用
+真实 TLS/H2 连接验证同步、异步、显式 low 与裸传输默认，避免只检查 facade 的 options。

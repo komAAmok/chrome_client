@@ -26,6 +26,7 @@ loopback); they exist to catch a hang, not to grade throughput.
 """
 
 import asyncio
+from collections import OrderedDict
 import os
 import threading
 import time
@@ -34,6 +35,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import chrome_client
 from chrome_client._python_impl.sessions import _SessionGate
+from chrome_client._python_impl.websockets import _AsyncWebSocketConnector
 
 PAYLOAD = b"x" * 4096
 
@@ -164,6 +166,201 @@ class SyncThreadPoolTests(_FixtureCase):
 
 
 class SessionGateTests(unittest.TestCase):
+    def test_multi_loop_cancellation_restores_the_shared_budget(self):
+        capacity = 5
+        for trial in range(3):
+            with self.subTest(trial=trial):
+                gate = _SessionGate(capacity)
+                barrier = threading.Barrier(4, timeout=3)
+                state_lock = threading.Lock()
+                state = {"active": 0, "peak": 0,
+                         "cancelled_queued": 0, "cancelled_held": 0}
+                errors = []
+
+                def run_loop(loop_index):
+                    async def run():
+                        loop = asyncio.get_event_loop()
+                        for batch in range(3):
+                            async def worker(index):
+                                held = False
+                                try:
+                                    await gate.acquire(loop)
+                                    held = True
+                                    with state_lock:
+                                        state["active"] += 1
+                                        state["peak"] = max(state["peak"], state["active"])
+                                    # Exercise cancellation after an actual
+                                    # permit claim as well as queued cancellation.
+                                    if (index + loop_index + batch + trial) % 7 == 0:
+                                        asyncio.current_task().cancel()
+                                    for _ in range(1 + index % 3):
+                                        await asyncio.sleep(0)
+                                except asyncio.CancelledError:
+                                    with state_lock:
+                                        key = "cancelled_held" if held else "cancelled_queued"
+                                        state[key] += 1
+                                    raise
+                                finally:
+                                    if held:
+                                        with state_lock:
+                                            state["active"] -= 1
+                                        gate.release()
+
+                            tasks = [loop.create_task(worker(index)) for index in range(45)]
+                            # The tail cannot own any of the five permits on
+                            # this first loop turn, even with three loops racing.
+                            await asyncio.sleep(0)
+                            for index in range(30, 45):
+                                if (index + batch + trial) % 3 == 0:
+                                    tasks[index].cancel()
+                            results = await asyncio.gather(*tasks, return_exceptions=True)
+                            with state_lock:
+                                errors.extend(result for result in results
+                                              if isinstance(result, BaseException)
+                                              and not isinstance(result, asyncio.CancelledError))
+
+                    loop = asyncio.new_event_loop()
+                    try:
+                        barrier.wait()
+                        loop.run_until_complete(asyncio.wait_for(run(), 5))
+                    except BaseException as error:
+                        with state_lock:
+                            errors.append(error)
+                    finally:
+                        loop.close()
+
+                threads = [threading.Thread(target=run_loop, args=(index,), daemon=True)
+                           for index in range(3)]
+                for thread in threads:
+                    thread.start()
+                barrier.wait()
+                for thread in threads:
+                    thread.join(timeout=6)
+
+                self.assertFalse(any(thread.is_alive() for thread in threads))
+                self.assertEqual(errors, [])
+                self.assertGreater(state["cancelled_queued"], 0)
+                self.assertGreater(state["cancelled_held"], 0)
+                self.assertLessEqual(state["peak"], capacity)
+                self.assertEqual(state["active"], 0)
+                self.assertEqual(gate._value, capacity)
+                self.assertFalse(gate._waiters)
+
+    def test_release_bounds_notifications_on_a_busy_loop(self):
+        async def run():
+            loop = asyncio.get_event_loop()
+            gate = _SessionGate(0)
+            tasks = [loop.create_task(gate.acquire(loop)) for _ in range(256)]
+            try:
+                await asyncio.sleep(0)
+                self.assertEqual(len(gate._waiters[loop]), 256)
+                gate.release()
+                self.assertEqual(sum(waiter.done() for waiter in gate._waiters[loop]), 1)
+                gate.release()
+                self.assertEqual(sum(waiter.done() for waiter in gate._waiters[loop]), 2)
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+            self.assertEqual(gate._value, 2)
+            self.assertFalse(gate._waiters)
+
+        loop = asyncio.new_event_loop()
+        try:
+            loop.run_until_complete(run())
+        finally:
+            loop.close()
+
+    def test_stopped_loop_head_does_not_block_active_loop_waiter(self):
+        gate = _SessionGate(0)
+        stopped_loop = asyncio.new_event_loop()
+        stopped_task = stopped_loop.create_task(gate.acquire(stopped_loop))
+        stopped_loop.run_until_complete(asyncio.sleep(0))
+
+        active_loop = asyncio.new_event_loop()
+        entered = threading.Event()
+        acquired = threading.Event()
+        errors = []
+        active_tasks = []
+
+        async def acquire_on_active_loop():
+            entered.set()
+            try:
+                await gate.acquire(active_loop)
+                acquired.set()
+            except BaseException as error:
+                errors.append(error)
+
+        def run_active_loop():
+            task = active_loop.create_task(acquire_on_active_loop())
+            active_tasks.append(task)
+            active_loop.run_until_complete(task)
+
+        worker = threading.Thread(target=run_active_loop)
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            deadline = time.time() + 1
+            while time.time() < deadline:
+                with gate._lock:
+                    if len(gate._waiters) == 2:
+                        break
+                time.sleep(0.001)
+            else:
+                self.fail("active loop did not join the gate")
+
+            # The first loop is stopped and cannot run its queued callback.
+            # A later active loop waiter still receives the notification and
+            # claims the permit from the shared count.
+            gate.release()
+            self.assertTrue(acquired.wait(1))
+            # Restarting the stopped loop must requeue rather than spend the
+            # permit already claimed by the active loop, then a later release
+            # must let its original coroutine finish normally.
+            stopped_loop.run_until_complete(asyncio.sleep(0))
+            self.assertFalse(stopped_task.done())
+            gate.release()
+            stopped_loop.run_until_complete(asyncio.wait_for(stopped_task, 1))
+        finally:
+            worker.join(timeout=2)
+            if worker.is_alive():
+                active_loop.call_soon_threadsafe(active_tasks[0].cancel)
+                worker.join(timeout=2)
+            if not stopped_task.done():
+                stopped_task.cancel()
+                stopped_loop.run_until_complete(asyncio.gather(stopped_task, return_exceptions=True))
+            active_loop.close()
+            stopped_loop.close()
+
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(gate._value, 0)
+
+    def test_closed_loop_cannot_lose_a_notified_permit(self):
+        gate = _SessionGate(0)
+        abandoned_loop = asyncio.new_event_loop()
+        abandoned_waiter = abandoned_loop.create_future()
+        gate._waiters[abandoned_loop] = OrderedDict([(abandoned_waiter, False)])
+
+        # The permit is available, but the callback is still queued on a loop
+        # that shuts down before it can run. A later loop must still acquire.
+        try:
+            releaser = threading.Thread(target=gate.release)
+            releaser.start()
+            releaser.join(timeout=1)
+            self.assertFalse(releaser.is_alive())
+            self.assertTrue(gate._waiters[abandoned_loop][abandoned_waiter])
+        finally:
+            abandoned_loop.close()
+
+        loop = asyncio.new_event_loop()
+        try:
+            loop.run_until_complete(gate.acquire(loop))
+            self.assertEqual(gate._value, 0)
+            self.assertFalse(gate._waiters)
+        finally:
+            loop.close()
+
     def test_cancelled_waiter_passes_exactly_one_permit_to_the_next(self):
         async def run(phase):
             gate = _SessionGate(1)
@@ -207,6 +404,162 @@ class SessionGateTests(unittest.TestCase):
                     loop.run_until_complete(run(phase))
                 finally:
                     loop.close()
+
+
+class AsyncConnectorTests(unittest.TestCase):
+    def test_cancelling_the_owner_cancels_handshake_and_allows_retry(self):
+        async def run():
+            started = asyncio.Event()
+            cancelled = asyncio.Event()
+            calls = []
+            expected = object()
+
+            async def opener():
+                calls.append(1)
+                if len(calls) == 1:
+                    started.set()
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        cancelled.set()
+                return expected
+
+            connector = _AsyncWebSocketConnector(opener)
+            loop = asyncio.get_event_loop()
+            owner = loop.create_task(connector._open())
+            await started.wait()
+            follower = loop.create_task(connector._open())
+            await asyncio.sleep(0)
+            owner.cancel()
+            for task in (owner, follower):
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+            self.assertTrue(cancelled.is_set())
+            self.assertIsNone(connector._socket)
+            self.assertIsNone(connector._opening)
+            self.assertIs(await connector._open(), expected)
+            self.assertEqual(len(calls), 2)
+
+        loop = asyncio.new_event_loop()
+        try:
+            loop.run_until_complete(run())
+        finally:
+            loop.close()
+
+    def test_one_connector_opens_once_within_its_event_loop(self):
+        expected = object()
+
+        async def run():
+            opener_started = asyncio.Event()
+            follower_started = asyncio.Event()
+            release_opener = asyncio.Event()
+            calls = []
+
+            async def opener():
+                calls.append(1)
+                opener_started.set()
+                await release_opener.wait()
+                return expected
+
+            connector = _AsyncWebSocketConnector(opener)
+
+            async def join_open():
+                follower_started.set()
+                return await connector._open()
+
+            owner = asyncio.create_task(connector._open())
+            await opener_started.wait()
+            follower = asyncio.create_task(join_open())
+            await follower_started.wait()
+            await asyncio.sleep(0)
+            release_opener.set()
+            result = await asyncio.gather(owner, follower)
+            return result, calls
+
+        loop = asyncio.new_event_loop()
+        try:
+            results, calls = loop.run_until_complete(run())
+        finally:
+            loop.close()
+        self.assertEqual(calls, [1])
+        self.assertIs(results[0], expected)
+        self.assertIs(results[1], expected)
+
+    def test_connector_rejects_cross_loop_socket_handoff(self):
+        opener_started = threading.Event()
+        release_opener = threading.Event()
+        expected = object()
+        owner_result = []
+        owner_error = []
+
+        async def opener():
+            opener_started.set()
+            while not release_opener.is_set():
+                await asyncio.sleep(0.001)
+            return expected
+
+        connector = _AsyncWebSocketConnector(opener)
+
+        def run_owner():
+            loop = asyncio.new_event_loop()
+            try:
+                owner_result.append(loop.run_until_complete(connector._open()))
+            except BaseException as error:
+                owner_error.append(error)
+            finally:
+                loop.close()
+
+        owner = threading.Thread(target=run_owner)
+        owner.start()
+        try:
+            self.assertTrue(opener_started.wait(1))
+            loop = asyncio.new_event_loop()
+            try:
+                with self.assertRaisesRegex(RuntimeError, "bound to the event loop"):
+                    loop.run_until_complete(connector._open())
+            finally:
+                loop.close()
+        finally:
+            release_opener.set()
+            owner.join(timeout=2)
+
+        self.assertFalse(owner.is_alive())
+        self.assertEqual(owner_error, [])
+        self.assertEqual(owner_result, [expected])
+        self.assertIs(connector._socket, expected)
+
+    def test_cancelling_one_same_loop_waiter_does_not_cancel_open(self):
+        expected = object()
+
+        async def run():
+            opener_started = asyncio.Event()
+            release_opener = asyncio.Event()
+            calls = []
+
+            async def opener():
+                calls.append(1)
+                opener_started.set()
+                await release_opener.wait()
+                return expected
+
+            connector = _AsyncWebSocketConnector(opener)
+            owner = asyncio.create_task(connector._open())
+            await opener_started.wait()
+            waiter = asyncio.create_task(connector._open())
+            await asyncio.sleep(0)
+            waiter.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await waiter
+            release_opener.set()
+            self.assertIs(await owner, expected)
+            return calls
+
+        loop = asyncio.new_event_loop()
+        try:
+            calls = loop.run_until_complete(run())
+        finally:
+            loop.close()
+        self.assertEqual(calls, [1])
 
 
 class AsyncFanOutTests(_FixtureCase):

@@ -2197,11 +2197,15 @@ class _SyncBodyReader(object):
 
 
 class _SessionGate(object):
-    """A session-wide permit count with FIFO waiters on their own loops.
+    """A session-wide permit count with waiters on their own event loops.
 
     A fresh asyncio.Semaphore for each loop lets both loops spend the entire
     budget. Only the waiting Futures are loop-specific. No loop needs to be
     running on behalf of another, and the uncontended path creates no Future.
+    Wakeups are notifications, not permit transfers: a resumed waiter claims
+    under the lock. Waiters are grouped by loop, with at most the available
+    permit count notified per loop. A stopped loop cannot block another loop,
+    and one release does not wake every request waiting on the same loop.
     """
 
     __slots__ = ("_value", "_waiters", "_lock")
@@ -2214,55 +2218,94 @@ class _SessionGate(object):
         self._lock = threading.Lock()
 
     async def acquire(self, loop):
-        with self._lock:
-            if self._value:
-                self._value -= 1
-                return
-            waiter = loop.create_future()
-            self._waiters[waiter] = loop
-        try:
-            await waiter
-        except BaseException:
-            with self._lock:
-                self._waiters.pop(waiter, None)
-            # A cancelled Future was never granted a permit. If delivery
-            # already succeeded but this task did not resume, pass it on.
-            if not waiter.done():
-                waiter.cancel()
-            elif not waiter.cancelled():
-                self.release()
-            raise
-
-    def _deliver(self, waiter):
-        if waiter.cancelled():
-            self.release()
-        else:
-            waiter.set_result(None)
-
-    def release(self):
+        waiter = None
         while True:
             with self._lock:
-                if not self._waiters:
-                    self._value += 1
+                resumed = waiter is not None
+                if resumed:
+                    self._remove_waiter_locked(loop, waiter)
+                self._prune_waiters_locked()
+                if self._value and (resumed or loop not in self._waiters):
+                    self._value -= 1
+                    self._notify_waiters_locked()
                     return
-                waiter, loop = self._waiters.popitem(last=False)
-            if waiter.cancelled() or loop.is_closed():
-                continue
+                waiter = loop.create_future()
+                self._waiters.setdefault(loop, OrderedDict())[waiter] = False
+                self._notify_waiters_locked()
             try:
-                running = getattr(asyncio, "get_running_loop", None)
-                current = running() if running is not None else None
-            except RuntimeError:  # e.g. release from a GC thread
-                current = None
-            if current is loop:
-                waiter.set_result(None)
-            else:
-                try:
-                    loop.call_soon_threadsafe(self._deliver, waiter)
-                except RuntimeError:
-                    if loop.is_closed():
-                        continue
-                    raise
+                await waiter
+            except BaseException:
+                with self._lock:
+                    self._remove_waiter_locked(loop, waiter)
+                    self._notify_waiters_locked()
+                raise
+
+    def _remove_waiter_locked(self, loop, waiter):
+        waiters = self._waiters.get(loop)
+        if waiters is not None:
+            waiters.pop(waiter, None)
+            if not waiters:
+                self._waiters.pop(loop, None)
+
+    def _prune_waiters_locked(self):
+        if not self._waiters:
             return
+        for loop, waiters in list(self._waiters.items()):
+            if loop.is_closed():
+                self._waiters.pop(loop, None)
+                continue
+            while waiters and next(iter(waiters)).cancelled():
+                waiters.popitem(last=False)
+            if not waiters:
+                self._waiters.pop(loop, None)
+
+    def _deliver(self, loop, waiter):
+        with self._lock:
+            waiters = self._waiters.get(loop)
+            if waiters is None or waiter not in waiters:
+                return
+            if waiter.cancelled():
+                self._remove_waiter_locked(loop, waiter)
+            elif not waiter.done():
+                waiter.set_result(None)
+                return
+            self._notify_waiters_locked()
+
+    def _notify_waiters_locked(self):
+        """Wake queued waiters without assigning permits to their loops."""
+        if self._value <= 0:
+            return
+        self._prune_waiters_locked()
+        if not self._waiters:
+            return
+        try:
+            running = getattr(asyncio, "get_running_loop", None)
+            current = running() if running is not None else None
+        except RuntimeError:  # e.g. release from a GC thread
+            current = None
+        for loop, waiters in list(self._waiters.items()):
+            for index, (waiter, notified) in enumerate(waiters.items()):
+                if index >= self._value:
+                    break
+                if notified or waiter.done():
+                    continue
+                waiters[waiter] = True
+                if current is loop:
+                    waiter.set_result(None)
+                    continue
+                try:
+                    loop.call_soon_threadsafe(self._deliver, loop, waiter)
+                except RuntimeError:
+                    waiters[waiter] = False
+                    if loop.is_closed():
+                        self._waiters.pop(loop, None)
+                        break
+                    raise
+
+    def release(self):
+        with self._lock:
+            self._value += 1
+            self._notify_waiters_locked()
 
 
 class _StreamPermit(object):
@@ -5822,9 +5865,9 @@ class BaseSession(object):
             "max_response_bytes": limit,
             "cache_mode": cache_mode,
             # A caller-supplied priority always wins. When it does not, a
-            # Chrome 124+ profile defaults to "highest", because that is what
-            # the browser itself sends. Profiles before 124 send no priority
-            # header, so their default is left untouched.
+            # Chrome 124+ facade hint requests "highest". Earlier profiles
+            # pass DEFAULT; Core independently selects captured H2 weight 256.
+            # The HTTP Priority header is controlled by the Core profile.
             "priority": priority if priority is not None
             else default_priority(priority_profile),
             "allow_redirects": allow_redirects_value,

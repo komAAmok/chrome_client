@@ -123,8 +123,8 @@ def expected_literals():
     return {
         "ChromeProfileName": ["chrome_%d" % n for n in range(oldest, latest + 1)],
         "ChromeProfileAlias": ["chrome%d" % n for n in range(oldest, latest + 1)],
-        "FamilyProfileName": sorted(row["id"] for row in load_cells()),
-        "FamilyProfileAlias": sorted(row["id"].replace("_", "") for row in load_cells()),
+        "FamilyProfileName": sorted(row["id"] for row in load_cells() if row["runtime_supported"]),
+        "FamilyProfileAlias": sorted(row["id"].replace("_", "") for row in load_cells() if row["runtime_supported"]),
         "HttpVersion": http_versions,
         "HttpVersionNormalized": normalized,
     }

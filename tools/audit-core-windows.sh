@@ -16,9 +16,10 @@ CHROMIUM_SRC=$(resolve_chromium_src)
 # (-12.36%), x86_64 -1,203,200 (-10.56%), arm64 -630,272 (-6.71%).
 #
 # Re-baselined for the ABI v20 family catalog, language policy and WebSocket reservations.
-# Current artifact sizes: 7,791,616, 8,481,280, 9,790,976 bytes.
-# Largest plus 2%, rounded up to 10,000, gives 9,990,000 bytes.
-MAX_BYTES=${MAX_BYTES:-9990000}
+# Re-baselined for Opera profiles, captured trust-anchor IDs, and runtime
+# family admission: 7,861,248, 8,564,736, and 9,874,432 bytes across Windows
+# targets. Largest plus 2%, rounded up to 10,000, gives 10,080,000 bytes.
+MAX_BYTES=${MAX_BYTES:-10080000}
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # require_rg also installs the rg() wrapper, which turns a ripgrep *error*
 # (status 2: unreadable path, bad pattern) into a failure instead of the "no

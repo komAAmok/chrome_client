@@ -1,0 +1,1113 @@
+{
+  "status": "pass",
+  "baseline_commit": "44e00f935dbb036a2d4d8700c83c3fb308710feb",
+  "baseline_scope": "HEAD sessions.py and websockets.py; all other facade files and native/Core binaries match reviewed arm",
+  "source_sha256": {
+    "bindings/python/chrome_client/_python_impl/sessions.py": "d2c88a485f6f7977c4035e4f679483c0200511582920d67000ea215a36f6c14a",
+    "bindings/python/chrome_client/_python_impl/websockets.py": "ace0e1a47d4ff5c4d897bbe60ac823dc84d85880e8c588044a6b33c4e76dfc0d",
+    "tools/bench-binary-io.py": "7930055e0fffb838315ca2924ce5aadfd9e25d807f34c6f4af904af5cd9c80e4"
+  },
+  "core_sha256": "e5b7df320a11a17f9d07072c4be391dafcc5340245cf83e7a9ed8f6d3751e72c",
+  "environment": {
+    "python": "3.12.3",
+    "platform": "Linux-7.0.0-38-generic-x86_64-with-glibc2.39",
+    "logical_cpus": 8
+  },
+  "pairs": 3,
+  "samples": {
+    "ws_echo_64": {
+      "command": [
+        "python3",
+        "tools/bench-binary-io.py",
+        "--workers",
+        "64",
+        "--post-rounds",
+        "4",
+        "--ws-rounds",
+        "64"
+      ],
+      "baseline": [
+        {
+          "workers": 64,
+          "ws_window": 1,
+          "ws_push": false,
+          "wss": false,
+          "sync_post": {
+            "operations": 256,
+            "payload_bytes": 262144,
+            "ops_per_second": 1124.4,
+            "cpu_us_per_op": 1551.28,
+            "reader_threads": 0,
+            "round_ms_p50": 42.428,
+            "round_ms_p95": 50.208,
+            "round_ms_p99": 50.619
+          },
+          "async_post": {
+            "operations": 256,
+            "payload_bytes": 262144,
+            "ops_per_second": 1226.8,
+            "cpu_us_per_op": 1556.32,
+            "reader_threads": 0,
+            "round_ms_p50": 47.568,
+            "round_ms_p95": 52.446,
+            "round_ms_p99": 53.378
+          },
+          "sync_ws": {
+            "operations": 4096,
+            "payload_bytes": 256,
+            "ops_per_second": 1597.7,
+            "cpu_us_per_op": 369.26,
+            "reader_threads": 0,
+            "round_ms_p50": 35.635,
+            "round_ms_p95": 78.118,
+            "round_ms_p99": 99.848
+          },
+          "async_ws": {
+            "operations": 4096,
+            "payload_bytes": 256,
+            "ops_per_second": 1566.8,
+            "cpu_us_per_op": 464.55,
+            "reader_threads": 0,
+            "round_ms_p50": 36.215,
+            "round_ms_p95": 80.999,
+            "round_ms_p99": 104.403
+          }
+        },
+        {
+          "workers": 64,
+          "ws_window": 1,
+          "ws_push": false,
+          "wss": false,
+          "sync_post": {
+            "operations": 256,
+            "payload_bytes": 262144,
+            "ops_per_second": 1137.8,
+            "cpu_us_per_op": 1589.25,
+            "reader_threads": 0,
+            "round_ms_p50": 39.575,
+            "round_ms_p95": 49.5,
+            "round_ms_p99": 50.627
+          },
+          "async_post": {
+            "operations": 256,
+            "payload_bytes": 262144,
+            "ops_per_second": 1159.9,
+            "cpu_us_per_op": 1641.38,
+            "reader_threads": 0,
+            "round_ms_p50": 49.615,
+            "round_ms_p95": 56.293,
+            "round_ms_p99": 58.992
+          },
+          "sync_ws": {
+            "operations": 4096,
+            "payload_bytes": 256,
+            "ops_per_second": 1569.9,
+            "cpu_us_per_op": 368.32,
+            "reader_threads": 0,
+            "round_ms_p50": 35.924,
+            "round_ms_p95": 77.777,
+            "round_ms_p99": 100.483
+          },
+          "async_ws": {
+            "operations": 4096,
+            "payload_bytes": 256,
+            "ops_per_second": 1529.7,
+            "cpu_us_per_op": 472.43,
+            "reader_threads": 0,
+            "round_ms_p50": 36.663,
+            "round_ms_p95": 81.653,
+            "round_ms_p99": 104.998
+          }
+        },
+        {
+          "workers": 64,
+          "ws_window": 1,
+          "ws_push": false,
+          "wss": false,
+          "sync_post": {
+            "operations": 256,
+            "payload_bytes": 262144,
+            "ops_per_second": 1059.0,
+            "cpu_us_per_op": 1611.19,
+            "reader_threads": 0,
+            "round_ms_p50": 46.418,
+            "round_ms_p95": 53.596,
+            "round_ms_p99": 55.491
+          },
+          "async_post": {
+            "operations": 256,
+            "payload_bytes": 262144,
+            "ops_per_second": 1114.5,
+            "cpu_us_per_op": 1694.68,
+            "reader_threads": 0,
+            "round_ms_p50": 52.979,
+            "round_ms_p95": 59.311,
+            "round_ms_p99": 60.584
+          },
+          "sync_ws": {
+            "operations": 4096,
+            "payload_bytes": 256,
+            "ops_per_second": 1468.1,
+            "cpu_us_per_op": 381.89,
+            "reader_threads": 0,
+            "round_ms_p50": 38.487,
+            "round_ms_p95": 84.495,
+            "round_ms_p99": 112.229
+          },
+          "async_ws": {
+            "operations": 4096,
+            "payload_bytes": 256,
+            "ops_per_second": 1505.5,
+            "cpu_us_per_op": 477.94,
+            "reader_threads": 0,
+            "round_ms_p50": 36.925,
+            "round_ms_p95": 81.939,
+            "round_ms_p99": 106.664
+          }
+        }
+      ],
+      "reviewed": [
+        {
+          "workers": 64,
+          "ws_window": 1,
+          "ws_push": false,
+          "wss": false,
+          "sync_post": {
+            "operations": 256,
+            "payload_bytes": 262144,
+            "ops_per_second": 1162.7,
+            "cpu_us_per_op": 1551.03,
+            "reader_threads": 0,
+            "round_ms_p50": 37.708,
+            "round_ms_p95": 46.174,
+            "round_ms_p99": 47.015
+          },
+          "async_post": {
+            "operations": 256,
+            "payload_bytes": 262144,
+            "ops_per_second": 1205.7,
+            "cpu_us_per_op": 1574.51,
+            "reader_threads": 0,
+            "round_ms_p50": 47.058,
+            "round_ms_p95": 52.02,
+            "round_ms_p99": 53.473
+          },
+          "sync_ws": {
+            "operations": 4096,
+            "payload_bytes": 256,
+            "ops_per_second": 1582.5,
+            "cpu_us_per_op": 371.21,
+            "reader_threads": 0,
+            "round_ms_p50": 36.361,
+            "round_ms_p95": 79.552,
+            "round_ms_p99": 102.654
+          },
+          "async_ws": {
+            "operations": 4096,
+            "payload_bytes": 256,
+            "ops_per_second": 1542.5,
+            "cpu_us_per_op": 467.7,
+            "reader_threads": 0,
+            "round_ms_p50": 37.22,
+            "round_ms_p95": 79.032,
+            "round_ms_p99": 104.598
+          }
+        },
+        {
+          "workers": 64,
+          "ws_window": 1,
+          "ws_push": false,
+          "wss": false,
+          "sync_post": {
+            "operations": 256,
+            "payload_bytes": 262144,
+            "ops_per_second": 1165.7,
+            "cpu_us_per_op": 1549.71,
+            "reader_threads": 0,
+            "round_ms_p50": 39.941,
+            "round_ms_p95": 47.416,
+            "round_ms_p99": 48.043
+          },
+          "async_post": {
+            "operations": 256,
+            "payload_bytes": 262144,
+            "ops_per_second": 1158.5,
+            "cpu_us_per_op": 1639.78,
+            "reader_threads": 0,
+            "round_ms_p50": 47.106,
+            "round_ms_p95": 55.422,
+            "round_ms_p99": 57.371
+          },
+          "sync_ws": {
+            "operations": 4096,
+            "payload_bytes": 256,
+            "ops_per_second": 1570.3,
+            "cpu_us_per_op": 371.27,
+            "reader_threads": 0,
+            "round_ms_p50": 35.658,
+            "round_ms_p95": 77.878,
+            "round_ms_p99": 101.311
+          },
+          "async_ws": {
+            "operations": 4096,
+            "payload_bytes": 256,
+            "ops_per_second": 1540.2,
+            "cpu_us_per_op": 467.48,
+            "reader_threads": 0,
+            "round_ms_p50": 36.822,
+            "round_ms_p95": 81.346,
+            "round_ms_p99": 103.092
+          }
+        },
+        {
+          "workers": 64,
+          "ws_window": 1,
+          "ws_push": false,
+          "wss": false,
+          "sync_post": {
+            "operations": 256,
+            "payload_bytes": 262144,
+            "ops_per_second": 1105.2,
+            "cpu_us_per_op": 1593.13,
+            "reader_threads": 0,
+            "round_ms_p50": 41.446,
+            "round_ms_p95": 53.324,
+            "round_ms_p99": 54.249
+          },
+          "async_post": {
+            "operations": 256,
+            "payload_bytes": 262144,
+            "ops_per_second": 1170.9,
+            "cpu_us_per_op": 1611.95,
+            "reader_threads": 0,
+            "round_ms_p50": 49.408,
+            "round_ms_p95": 55.406,
+            "round_ms_p99": 57.482
+          },
+          "sync_ws": {
+            "operations": 4096,
+            "payload_bytes": 256,
+            "ops_per_second": 1529.9,
+            "cpu_us_per_op": 378.61,
+            "reader_threads": 0,
+            "round_ms_p50": 37.522,
+            "round_ms_p95": 81.544,
+            "round_ms_p99": 107.824
+          },
+          "async_ws": {
+            "operations": 4096,
+            "payload_bytes": 256,
+            "ops_per_second": 1510.6,
+            "cpu_us_per_op": 475.14,
+            "reader_threads": 0,
+            "round_ms_p50": 37.634,
+            "round_ms_p95": 82.511,
+            "round_ms_p99": 106.947
+          }
+        }
+      ]
+    },
+    "wss_echo_128": {
+      "command": [
+        "python3",
+        "tools/bench-binary-io.py",
+        "--workers",
+        "128",
+        "--post-rounds",
+        "2",
+        "--ws-rounds",
+        "16",
+        "--wss"
+      ],
+      "baseline": [
+        {
+          "workers": 128,
+          "ws_window": 1,
+          "ws_push": false,
+          "wss": true,
+          "sync_post": {
+            "operations": 256,
+            "payload_bytes": 262144,
+            "ops_per_second": 1111.5,
+            "cpu_us_per_op": 1749.72,
+            "reader_threads": 0,
+            "round_ms_p50": 49.7,
+            "round_ms_p95": 66.122,
+            "round_ms_p99": 67.2
+          },
+          "async_post": {
+            "operations": 256,
+            "payload_bytes": 262144,
+            "ops_per_second": 1182.3,
+            "cpu_us_per_op": 1644.46,
+            "reader_threads": 0,
+            "round_ms_p50": 65.309,
+            "round_ms_p95": 91.198,
+            "round_ms_p99": 95.752
+          },
+          "sync_ws": {
+            "operations": 2048,
+            "payload_bytes": 256,
+            "ops_per_second": 1799.2,
+            "cpu_us_per_op": 441.68,
+            "reader_threads": 0,
+            "round_ms_p50": 54.212,
+            "round_ms_p95": 157.159,
+            "round_ms_p99": 219.932
+          },
+          "async_ws": {
+            "operations": 2048,
+            "payload_bytes": 256,
+            "ops_per_second": 1890.8,
+            "cpu_us_per_op": 474.16,
+            "reader_threads": 0,
+            "round_ms_p50": 48.473,
+            "round_ms_p95": 153.624,
+            "round_ms_p99": 208.174
+          }
+        },
+        {
+          "workers": 128,
+          "ws_window": 1,
+          "ws_push": false,
+          "wss": true,
+          "sync_post": {
+            "operations": 256,
+            "payload_bytes": 262144,
+            "ops_per_second": 1067.9,
+            "cpu_us_per_op": 1829.54,
+            "reader_threads": 0,
+            "round_ms_p50": 53.023,
+            "round_ms_p95": 69.511,
+            "round_ms_p99": 71.137
+          },
+          "async_post": {
+            "operations": 256,
+            "payload_bytes": 262144,
+            "ops_per_second": 1099.4,
+            "cpu_us_per_op": 1796.69,
+            "reader_threads": 0,
+            "round_ms_p50": 70.335,
+            "round_ms_p95": 100.986,
+            "round_ms_p99": 104.346
+          },
+          "sync_ws": {
+            "operations": 2048,
+            "payload_bytes": 256,
+            "ops_per_second": 2060.7,
+            "cpu_us_per_op": 408.85,
+            "reader_threads": 0,
+            "round_ms_p50": 46.95,
+            "round_ms_p95": 132.461,
+            "round_ms_p99": 175.421
+          },
+          "async_ws": {
+            "operations": 2048,
+            "payload_bytes": 256,
+            "ops_per_second": 2055.0,
+            "cpu_us_per_op": 458.14,
+            "reader_threads": 0,
+            "round_ms_p50": 46.899,
+            "round_ms_p95": 138.007,
+            "round_ms_p99": 177.435
+          }
+        },
+        {
+          "workers": 128,
+          "ws_window": 1,
+          "ws_push": false,
+          "wss": true,
+          "sync_post": {
+            "operations": 256,
+            "payload_bytes": 262144,
+            "ops_per_second": 1089.0,
+            "cpu_us_per_op": 1765.48,
+            "reader_threads": 0,
+            "round_ms_p50": 46.279,
+            "round_ms_p95": 74.002,
+            "round_ms_p99": 75.205
+          },
+          "async_post": {
+            "operations": 256,
+            "payload_bytes": 262144,
+            "ops_per_second": 1213.6,
+            "cpu_us_per_op": 1631.29,
+            "reader_threads": 0,
+            "round_ms_p50": 62.39,
+            "round_ms_p95": 91.982,
+            "round_ms_p99": 96.031
+          },
+          "sync_ws": {
+            "operations": 2048,
+            "payload_bytes": 256,
+            "ops_per_second": 2129.9,
+            "cpu_us_per_op": 404.13,
+            "reader_threads": 0,
+            "round_ms_p50": 44.981,
+            "round_ms_p95": 129.529,
+            "round_ms_p99": 180.636
+          },
+          "async_ws": {
+            "operations": 2048,
+            "payload_bytes": 256,
+            "ops_per_second": 1871.3,
+            "cpu_us_per_op": 474.51,
+            "reader_threads": 0,
+            "round_ms_p50": 52.583,
+            "round_ms_p95": 149.127,
+            "round_ms_p99": 198.397
+          }
+        }
+      ],
+      "reviewed": [
+        {
+          "workers": 128,
+          "ws_window": 1,
+          "ws_push": false,
+          "wss": true,
+          "sync_post": {
+            "operations": 256,
+            "payload_bytes": 262144,
+            "ops_per_second": 1146.2,
+            "cpu_us_per_op": 1739.4,
+            "reader_threads": 0,
+            "round_ms_p50": 50.014,
+            "round_ms_p95": 59.502,
+            "round_ms_p99": 61.059
+          },
+          "async_post": {
+            "operations": 256,
+            "payload_bytes": 262144,
+            "ops_per_second": 1094.6,
+            "cpu_us_per_op": 1803.96,
+            "reader_threads": 0,
+            "round_ms_p50": 69.551,
+            "round_ms_p95": 100.276,
+            "round_ms_p99": 103.809
+          },
+          "sync_ws": {
+            "operations": 2048,
+            "payload_bytes": 256,
+            "ops_per_second": 1998.6,
+            "cpu_us_per_op": 422.24,
+            "reader_threads": 0,
+            "round_ms_p50": 48.009,
+            "round_ms_p95": 139.416,
+            "round_ms_p99": 189.147
+          },
+          "async_ws": {
+            "operations": 2048,
+            "payload_bytes": 256,
+            "ops_per_second": 2019.6,
+            "cpu_us_per_op": 468.12,
+            "reader_threads": 0,
+            "round_ms_p50": 47.252,
+            "round_ms_p95": 140.319,
+            "round_ms_p99": 197.294
+          }
+        },
+        {
+          "workers": 128,
+          "ws_window": 1,
+          "ws_push": false,
+          "wss": true,
+          "sync_post": {
+            "operations": 256,
+            "payload_bytes": 262144,
+            "ops_per_second": 1125.6,
+            "cpu_us_per_op": 1759.64,
+            "reader_threads": 0,
+            "round_ms_p50": 50.623,
+            "round_ms_p95": 64.751,
+            "round_ms_p99": 66.917
+          },
+          "async_post": {
+            "operations": 256,
+            "payload_bytes": 262144,
+            "ops_per_second": 1201.0,
+            "cpu_us_per_op": 1623.01,
+            "reader_threads": 0,
+            "round_ms_p50": 63.432,
+            "round_ms_p95": 92.782,
+            "round_ms_p99": 97.077
+          },
+          "sync_ws": {
+            "operations": 2048,
+            "payload_bytes": 256,
+            "ops_per_second": 2024.0,
+            "cpu_us_per_op": 413.09,
+            "reader_threads": 0,
+            "round_ms_p50": 47.148,
+            "round_ms_p95": 134.253,
+            "round_ms_p99": 176.119
+          },
+          "async_ws": {
+            "operations": 2048,
+            "payload_bytes": 256,
+            "ops_per_second": 1800.8,
+            "cpu_us_per_op": 476.19,
+            "reader_threads": 0,
+            "round_ms_p50": 52.526,
+            "round_ms_p95": 150.977,
+            "round_ms_p99": 219.799
+          }
+        },
+        {
+          "workers": 128,
+          "ws_window": 1,
+          "ws_push": false,
+          "wss": true,
+          "sync_post": {
+            "operations": 256,
+            "payload_bytes": 262144,
+            "ops_per_second": 1071.2,
+            "cpu_us_per_op": 1808.06,
+            "reader_threads": 0,
+            "round_ms_p50": 50.789,
+            "round_ms_p95": 80.671,
+            "round_ms_p99": 82.511
+          },
+          "async_post": {
+            "operations": 256,
+            "payload_bytes": 262144,
+            "ops_per_second": 1085.8,
+            "cpu_us_per_op": 1737.16,
+            "reader_threads": 0,
+            "round_ms_p50": 65.741,
+            "round_ms_p95": 106.389,
+            "round_ms_p99": 108.11
+          },
+          "sync_ws": {
+            "operations": 2048,
+            "payload_bytes": 256,
+            "ops_per_second": 2130.6,
+            "cpu_us_per_op": 393.76,
+            "reader_threads": 0,
+            "round_ms_p50": 46.317,
+            "round_ms_p95": 126.792,
+            "round_ms_p99": 183.411
+          },
+          "async_ws": {
+            "operations": 2048,
+            "payload_bytes": 256,
+            "ops_per_second": 2055.6,
+            "cpu_us_per_op": 467.49,
+            "reader_threads": 0,
+            "round_ms_p50": 47.217,
+            "round_ms_p95": 133.243,
+            "round_ms_p99": 177.781
+          }
+        }
+      ]
+    },
+    "ws_push_64": {
+      "command": [
+        "python3",
+        "tools/bench-binary-io.py",
+        "--workers",
+        "64",
+        "--post-rounds",
+        "2",
+        "--ws-rounds",
+        "16",
+        "--ws-window",
+        "64",
+        "--ws-push"
+      ],
+      "baseline": [
+        {
+          "workers": 64,
+          "ws_window": 64,
+          "ws_push": true,
+          "wss": false,
+          "sync_post": {
+            "operations": 128,
+            "payload_bytes": 262144,
+            "ops_per_second": 1130.7,
+            "cpu_us_per_op": 1702.13,
+            "reader_threads": 0,
+            "round_ms_p50": 28.85,
+            "round_ms_p95": 36.671,
+            "round_ms_p99": 37.114
+          },
+          "async_post": {
+            "operations": 128,
+            "payload_bytes": 262144,
+            "ops_per_second": 1124.7,
+            "cpu_us_per_op": 1706.81,
+            "reader_threads": 0,
+            "round_ms_p50": 33.615,
+            "round_ms_p95": 50.461,
+            "round_ms_p99": 52.937
+          },
+          "sync_ws": {
+            "operations": 65536,
+            "payload_bytes": 256,
+            "ops_per_second": 67932.6,
+            "cpu_us_per_op": 44.65,
+            "reader_threads": 0,
+            "round_ms_p50": 34.891,
+            "round_ms_p95": 66.194,
+            "round_ms_p99": 88.75
+          },
+          "async_ws": {
+            "operations": 65536,
+            "payload_bytes": 256,
+            "ops_per_second": 64639.9,
+            "cpu_us_per_op": 42.43,
+            "reader_threads": 0,
+            "round_ms_p50": 61.314,
+            "round_ms_p95": 79.645,
+            "round_ms_p99": 109.328
+          }
+        },
+        {
+          "workers": 64,
+          "ws_window": 64,
+          "ws_push": true,
+          "wss": false,
+          "sync_post": {
+            "operations": 128,
+            "payload_bytes": 262144,
+            "ops_per_second": 1025.2,
+            "cpu_us_per_op": 1827.46,
+            "reader_threads": 0,
+            "round_ms_p50": 30.779,
+            "round_ms_p95": 42.077,
+            "round_ms_p99": 43.378
+          },
+          "async_post": {
+            "operations": 128,
+            "payload_bytes": 262144,
+            "ops_per_second": 1062.3,
+            "cpu_us_per_op": 1724.53,
+            "reader_threads": 0,
+            "round_ms_p50": 37.936,
+            "round_ms_p95": 50.165,
+            "round_ms_p99": 52.415
+          },
+          "sync_ws": {
+            "operations": 65536,
+            "payload_bytes": 256,
+            "ops_per_second": 64942.4,
+            "cpu_us_per_op": 48.08,
+            "reader_threads": 0,
+            "round_ms_p50": 54.754,
+            "round_ms_p95": 88.542,
+            "round_ms_p99": 114.736
+          },
+          "async_ws": {
+            "operations": 65536,
+            "payload_bytes": 256,
+            "ops_per_second": 60188.1,
+            "cpu_us_per_op": 41.26,
+            "reader_threads": 0,
+            "round_ms_p50": 66.138,
+            "round_ms_p95": 93.268,
+            "round_ms_p99": 124.129
+          }
+        },
+        {
+          "workers": 64,
+          "ws_window": 64,
+          "ws_push": true,
+          "wss": false,
+          "sync_post": {
+            "operations": 128,
+            "payload_bytes": 262144,
+            "ops_per_second": 948.3,
+            "cpu_us_per_op": 1817.85,
+            "reader_threads": 0,
+            "round_ms_p50": 37.251,
+            "round_ms_p95": 51.317,
+            "round_ms_p99": 51.797
+          },
+          "async_post": {
+            "operations": 128,
+            "payload_bytes": 262144,
+            "ops_per_second": 1212.1,
+            "cpu_us_per_op": 1613.25,
+            "reader_threads": 0,
+            "round_ms_p50": 32.154,
+            "round_ms_p95": 46.829,
+            "round_ms_p99": 47.528
+          },
+          "sync_ws": {
+            "operations": 65536,
+            "payload_bytes": 256,
+            "ops_per_second": 70319.7,
+            "cpu_us_per_op": 44.63,
+            "reader_threads": 0,
+            "round_ms_p50": 42.807,
+            "round_ms_p95": 73.355,
+            "round_ms_p99": 93.25
+          },
+          "async_ws": {
+            "operations": 65536,
+            "payload_bytes": 256,
+            "ops_per_second": 68791.7,
+            "cpu_us_per_op": 41.21,
+            "reader_threads": 0,
+            "round_ms_p50": 58.973,
+            "round_ms_p95": 66.425,
+            "round_ms_p99": 99.969
+          }
+        }
+      ],
+      "reviewed": [
+        {
+          "workers": 64,
+          "ws_window": 64,
+          "ws_push": true,
+          "wss": false,
+          "sync_post": {
+            "operations": 128,
+            "payload_bytes": 262144,
+            "ops_per_second": 1100.2,
+            "cpu_us_per_op": 1766.64,
+            "reader_threads": 0,
+            "round_ms_p50": 28.989,
+            "round_ms_p95": 36.534,
+            "round_ms_p99": 36.942
+          },
+          "async_post": {
+            "operations": 128,
+            "payload_bytes": 262144,
+            "ops_per_second": 1128.5,
+            "cpu_us_per_op": 1708.61,
+            "reader_threads": 0,
+            "round_ms_p50": 35.323,
+            "round_ms_p95": 50.092,
+            "round_ms_p99": 52.828
+          },
+          "sync_ws": {
+            "operations": 65536,
+            "payload_bytes": 256,
+            "ops_per_second": 64982.8,
+            "cpu_us_per_op": 46.64,
+            "reader_threads": 0,
+            "round_ms_p50": 48.334,
+            "round_ms_p95": 88.884,
+            "round_ms_p99": 116.56
+          },
+          "async_ws": {
+            "operations": 65536,
+            "payload_bytes": 256,
+            "ops_per_second": 64622.6,
+            "cpu_us_per_op": 42.77,
+            "reader_threads": 0,
+            "round_ms_p50": 62.25,
+            "round_ms_p95": 72.335,
+            "round_ms_p99": 111.123
+          }
+        },
+        {
+          "workers": 64,
+          "ws_window": 64,
+          "ws_push": true,
+          "wss": false,
+          "sync_post": {
+            "operations": 128,
+            "payload_bytes": 262144,
+            "ops_per_second": 1102.6,
+            "cpu_us_per_op": 1762.02,
+            "reader_threads": 0,
+            "round_ms_p50": 26.535,
+            "round_ms_p95": 36.039,
+            "round_ms_p99": 37.413
+          },
+          "async_post": {
+            "operations": 128,
+            "payload_bytes": 262144,
+            "ops_per_second": 1150.7,
+            "cpu_us_per_op": 1652.41,
+            "reader_threads": 0,
+            "round_ms_p50": 34.616,
+            "round_ms_p95": 50.313,
+            "round_ms_p99": 52.339
+          },
+          "sync_ws": {
+            "operations": 65536,
+            "payload_bytes": 256,
+            "ops_per_second": 70612.8,
+            "cpu_us_per_op": 43.69,
+            "reader_threads": 0,
+            "round_ms_p50": 38.446,
+            "round_ms_p95": 68.808,
+            "round_ms_p99": 101.03
+          },
+          "async_ws": {
+            "operations": 65536,
+            "payload_bytes": 256,
+            "ops_per_second": 65094.0,
+            "cpu_us_per_op": 42.54,
+            "reader_threads": 0,
+            "round_ms_p50": 61.417,
+            "round_ms_p95": 73.693,
+            "round_ms_p99": 106.116
+          }
+        },
+        {
+          "workers": 64,
+          "ws_window": 64,
+          "ws_push": true,
+          "wss": false,
+          "sync_post": {
+            "operations": 128,
+            "payload_bytes": 262144,
+            "ops_per_second": 1145.2,
+            "cpu_us_per_op": 1729.29,
+            "reader_threads": 0,
+            "round_ms_p50": 26.481,
+            "round_ms_p95": 33.097,
+            "round_ms_p99": 35.12
+          },
+          "async_post": {
+            "operations": 128,
+            "payload_bytes": 262144,
+            "ops_per_second": 1212.5,
+            "cpu_us_per_op": 1619.85,
+            "reader_threads": 0,
+            "round_ms_p50": 31.54,
+            "round_ms_p95": 47.267,
+            "round_ms_p99": 48.473
+          },
+          "sync_ws": {
+            "operations": 65536,
+            "payload_bytes": 256,
+            "ops_per_second": 73194.6,
+            "cpu_us_per_op": 42.17,
+            "reader_threads": 0,
+            "round_ms_p50": 34.65,
+            "round_ms_p95": 58.36,
+            "round_ms_p99": 75.642
+          },
+          "async_ws": {
+            "operations": 65536,
+            "payload_bytes": 256,
+            "ops_per_second": 69507.1,
+            "cpu_us_per_op": 41.27,
+            "reader_threads": 0,
+            "round_ms_p50": 58.449,
+            "round_ms_p95": 64.23,
+            "round_ms_p99": 104.231
+          }
+        }
+      ]
+    }
+  },
+  "summary": {
+    "ws_echo_64": {
+      "sync_ws": {
+        "ops_per_second": {
+          "baseline": 1569.9,
+          "reviewed": 1570.3,
+          "reviewed_change_percent": 0.03
+        },
+        "cpu_us_per_op": {
+          "baseline": 369.26,
+          "reviewed": 371.27,
+          "reviewed_change_percent": 0.54
+        },
+        "round_ms_p99": {
+          "baseline": 100.483,
+          "reviewed": 102.654,
+          "reviewed_change_percent": 2.16
+        }
+      },
+      "async_ws": {
+        "ops_per_second": {
+          "baseline": 1529.7,
+          "reviewed": 1540.2,
+          "reviewed_change_percent": 0.69
+        },
+        "cpu_us_per_op": {
+          "baseline": 472.43,
+          "reviewed": 467.7,
+          "reviewed_change_percent": -1.0
+        },
+        "round_ms_p99": {
+          "baseline": 104.998,
+          "reviewed": 104.598,
+          "reviewed_change_percent": -0.38
+        }
+      },
+      "sync_post": {
+        "ops_per_second": {
+          "baseline": 1124.4,
+          "reviewed": 1162.7,
+          "reviewed_change_percent": 3.41
+        },
+        "cpu_us_per_op": {
+          "baseline": 1589.25,
+          "reviewed": 1551.03,
+          "reviewed_change_percent": -2.4
+        },
+        "round_ms_p99": {
+          "baseline": 50.627,
+          "reviewed": 48.043,
+          "reviewed_change_percent": -5.1
+        }
+      },
+      "async_post": {
+        "ops_per_second": {
+          "baseline": 1159.9,
+          "reviewed": 1170.9,
+          "reviewed_change_percent": 0.95
+        },
+        "cpu_us_per_op": {
+          "baseline": 1641.38,
+          "reviewed": 1611.95,
+          "reviewed_change_percent": -1.79
+        },
+        "round_ms_p99": {
+          "baseline": 58.992,
+          "reviewed": 57.371,
+          "reviewed_change_percent": -2.75
+        }
+      }
+    },
+    "wss_echo_128": {
+      "sync_ws": {
+        "ops_per_second": {
+          "baseline": 2060.7,
+          "reviewed": 2024.0,
+          "reviewed_change_percent": -1.78
+        },
+        "cpu_us_per_op": {
+          "baseline": 408.85,
+          "reviewed": 413.09,
+          "reviewed_change_percent": 1.04
+        },
+        "round_ms_p99": {
+          "baseline": 180.636,
+          "reviewed": 183.411,
+          "reviewed_change_percent": 1.54
+        }
+      },
+      "async_ws": {
+        "ops_per_second": {
+          "baseline": 1890.8,
+          "reviewed": 2019.6,
+          "reviewed_change_percent": 6.81
+        },
+        "cpu_us_per_op": {
+          "baseline": 474.16,
+          "reviewed": 468.12,
+          "reviewed_change_percent": -1.27
+        },
+        "round_ms_p99": {
+          "baseline": 198.397,
+          "reviewed": 197.294,
+          "reviewed_change_percent": -0.56
+        }
+      },
+      "sync_post": {
+        "ops_per_second": {
+          "baseline": 1089.0,
+          "reviewed": 1125.6,
+          "reviewed_change_percent": 3.36
+        },
+        "cpu_us_per_op": {
+          "baseline": 1765.48,
+          "reviewed": 1759.64,
+          "reviewed_change_percent": -0.33
+        },
+        "round_ms_p99": {
+          "baseline": 71.137,
+          "reviewed": 66.917,
+          "reviewed_change_percent": -5.93
+        }
+      },
+      "async_post": {
+        "ops_per_second": {
+          "baseline": 1182.3,
+          "reviewed": 1094.6,
+          "reviewed_change_percent": -7.42
+        },
+        "cpu_us_per_op": {
+          "baseline": 1644.46,
+          "reviewed": 1737.16,
+          "reviewed_change_percent": 5.64
+        },
+        "round_ms_p99": {
+          "baseline": 96.031,
+          "reviewed": 103.809,
+          "reviewed_change_percent": 8.1
+        }
+      }
+    },
+    "ws_push_64": {
+      "sync_ws": {
+        "ops_per_second": {
+          "baseline": 67932.6,
+          "reviewed": 70612.8,
+          "reviewed_change_percent": 3.95
+        },
+        "cpu_us_per_op": {
+          "baseline": 44.65,
+          "reviewed": 43.69,
+          "reviewed_change_percent": -2.15
+        },
+        "round_ms_p99": {
+          "baseline": 93.25,
+          "reviewed": 101.03,
+          "reviewed_change_percent": 8.34
+        }
+      },
+      "async_ws": {
+        "ops_per_second": {
+          "baseline": 64639.9,
+          "reviewed": 65094.0,
+          "reviewed_change_percent": 0.7
+        },
+        "cpu_us_per_op": {
+          "baseline": 41.26,
+          "reviewed": 42.54,
+          "reviewed_change_percent": 3.1
+        },
+        "round_ms_p99": {
+          "baseline": 109.328,
+          "reviewed": 106.116,
+          "reviewed_change_percent": -2.94
+        }
+      },
+      "sync_post": {
+        "ops_per_second": {
+          "baseline": 1025.2,
+          "reviewed": 1102.6,
+          "reviewed_change_percent": 7.55
+        },
+        "cpu_us_per_op": {
+          "baseline": 1817.85,
+          "reviewed": 1762.02,
+          "reviewed_change_percent": -3.07
+        },
+        "round_ms_p99": {
+          "baseline": 43.378,
+          "reviewed": 36.942,
+          "reviewed_change_percent": -14.84
+        }
+      },
+      "async_post": {
+        "ops_per_second": {
+          "baseline": 1124.7,
+          "reviewed": 1150.7,
+          "reviewed_change_percent": 2.31
+        },
+        "cpu_us_per_op": {
+          "baseline": 1706.81,
+          "reviewed": 1652.41,
+          "reviewed_change_percent": -3.19
+        },
+        "round_ms_p99": {
+          "baseline": 52.415,
+          "reviewed": 52.339,
+          "reviewed_change_percent": -0.14
+        }
+      }
+    }
+  },
+  "run_context": "Alternating adjacent runs after completion of full Python suite and Core rebuild; prior overlapped run is not used as final throughput evidence",
+  "scope": "Linux loopback warm connections; payload/order checked by bench-binary-io.py; no public-network, other-platform, H2/H3, or official-browser authenticity guarantee; measured Core precedes the separate H2 default navigation-weight repair; these WS/WSS and HTTP/1 workloads do not exercise H2 stream priority"
+}

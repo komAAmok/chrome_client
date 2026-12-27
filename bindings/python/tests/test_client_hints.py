@@ -331,6 +331,12 @@ class SyncWireTests(Base):
         self.assertEqual(self.headers_of(impersonate="edge_159"),
                          expected_edge_pairs(159, self.port))
 
+    def test_opera_sends_its_own_capture_block(self):
+        for major in (76, 135, 142):
+            with self.subTest(major=major):
+                self.assertEqual(self.headers_of(impersonate="opera_%d" % major),
+                                 expected_family_pairs("opera", major, self.port))
+
     def test_per_request_family_uses_its_own_language_default(self):
         for profile in ('brave_121', 'edge_159'):
             with self.subTest(profile=profile):
@@ -371,7 +377,7 @@ class SyncWireTests(Base):
     def test_parallel_sync_profile_switches_keep_languages_isolated(self):
         from concurrent.futures import ThreadPoolExecutor
         Server.seen = []
-        profiles = ('brave_121', 'edge_159', 'chrome_159') * 8
+        profiles = ('brave_121', 'edge_159', 'chrome_159', 'opera_76', 'opera_142') * 8
         with chrome_client.Session(trust_env=False) as session:
             with ThreadPoolExecutor(max_workers=8) as pool:
                 list(pool.map(lambda profile: session.get(
@@ -383,8 +389,16 @@ class SyncWireTests(Base):
             expected = ('zh-CN,zh' if profile == 'brave_121' else
                         dict((n.lower(), v) for n, v in expected_edge_pairs(159, self.port))[
                             'accept-language'] if profile == 'edge_159' else
+                        dict((n.lower(), v) for n, v in expected_family_pairs(
+                            'opera', int(profile.split('_')[1]), self.port))[
+                            'accept-language'] if profile.startswith('opera_') else
                         hints.default_accept_language(profile))
             self.assertEqual(fields['accept-language'], expected)
+            if profile.startswith('opera_'):
+                expected_block = expected_family_pairs('opera', int(profile.split('_')[1]), self.port)
+                self.assertEqual([(name.lower(), value) for name, value in block
+                                  if name.lower() != 'x-profile'],
+                                 [(name.lower(), value) for name, value in expected_block])
 
     def test_brave_redirect_uses_the_destination_site_language(self):
         for host, route in [('a.language.test', 'redirect-to-ip'),
@@ -626,7 +640,7 @@ class AsyncWireTests(Base):
 
     def test_parallel_async_profile_switches_keep_languages_isolated(self):
         Server.seen = []
-        profiles = ('brave_121', 'edge_159', 'chrome_159') * 8
+        profiles = ('brave_121', 'edge_159', 'chrome_159', 'opera_76', 'opera_142') * 8
 
         async def run():
             async with chrome_client.AsyncSession(trust_env=False) as session:
@@ -642,8 +656,16 @@ class AsyncWireTests(Base):
             expected = ('zh-CN,zh' if profile == 'brave_121' else
                         dict((n.lower(), v) for n, v in expected_edge_pairs(159, self.port))[
                             'accept-language'] if profile == 'edge_159' else
+                        dict((n.lower(), v) for n, v in expected_family_pairs(
+                            'opera', int(profile.split('_')[1]), self.port))[
+                            'accept-language'] if profile.startswith('opera_') else
                         hints.default_accept_language(profile))
             self.assertEqual(fields['accept-language'], expected)
+            if profile.startswith('opera_'):
+                expected_block = expected_family_pairs('opera', int(profile.split('_')[1]), self.port)
+                self.assertEqual([(name.lower(), value) for name, value in block
+                                  if name.lower() != 'x-profile'],
+                                 [(name.lower(), value) for name, value in expected_block])
 
     def test_concurrent_async_brave_requests_share_the_same_site_weight(self):
         Server.seen = []

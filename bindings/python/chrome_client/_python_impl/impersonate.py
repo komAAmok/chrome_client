@@ -2,8 +2,8 @@
 
 The Core registers one profile per pinned Chrome major (``chrome_86`` through
 ``chrome_159``), plus capture-derived Chromium family cells such as the
-Windows Edge and Brave profiles. Everything about the TLS ClientHello, the HTTP/2 SETTINGS and
-priority frames, and the HTTP/3 transport parameters lives inside that profile;
+Windows Edge, Brave and Opera profiles. Everything about the TLS ClientHello,
+the HTTP/2 SETTINGS and priority frames, and the HTTP/3 transport parameters lives inside that profile;
 there is no knob to bend one profile into another.
 
 A Chrome profile owns the default request header set, and the facade applies it.
@@ -224,7 +224,7 @@ def normalize_impersonate(value):
             return "chrome_%d" % number
     raise ImpersonateError(
         "impersonate=%r is not a profile this build ships: use chrome_%d .. "
-        "chrome_%d, a registered family profile such as edge_159, or the "
+        "chrome_%d, a registered family profile such as edge_159 or opera_142, or the "
         "curl_cffi spelling chrome%d"
         % (value, OLDEST_CHROME, LATEST_CHROME, LATEST_CHROME))
 
@@ -285,20 +285,20 @@ def validate_extra_fp(extra_fp):
 
 def available_profiles():
     profiles = ["chrome_%d" % major for major in range(OLDEST_CHROME, LATEST_CHROME + 1)]
-    profiles.extend(sorted((row["id"] for row in _family_catalog()), key=lambda value: int(value.split("_", 1)[1])))
+    profiles.extend(sorted((row["id"] for row in _family_catalog()
+                            if row.get("runtime_supported", True)),
+                           key=lambda value: int(value.split("_", 1)[1])))
     return profiles
 
 
 def default_priority(profile):
-    """The request priority this profile's own browser would use, or None.
+    """Returns the facade's explicit priority hint, or delegates to Core.
 
-    ``profile`` is a normalized chrome_<major> name or None.  A Chrome 124+
-    profile returns "highest": that is the priority the browser puts on the
-    requests this library can make, and it is what makes the wire carry
-    "priority: u=0, i".  Every earlier profile returns None so the Core keeps
-    its own default, because those profiles send no priority header at all and
-    a different priority would move the HTTP/2 fingerprint they were verified
-    with.
+    Chrome 124+ retains its explicit "highest" hint. For a family profile the
+    Core catalog supplies the HTTP Priority header flag; the product major is
+    not a Chromium major. Earlier profiles delegate to Core's independently
+    captured navigation priority (H2 weight 256). Header presence and stream
+    weight are separate decisions.
 
     None also comes back for an unrecognised profile string.  Callers reach
     here before the Core validates the name, so returning a priority for
@@ -306,6 +306,9 @@ def default_priority(profile):
     """
     if not profile:
         return None
+    if not profile.startswith('chrome_'):
+        row = _family_profile(profile)
+        return 'highest' if row and row['priority'] else None
     try:
         major = int(profile.split("_", 1)[1])
     except (IndexError, ValueError):

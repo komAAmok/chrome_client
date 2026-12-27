@@ -645,6 +645,13 @@ void Request::StartOnNetworkThread() {
   net::RequestPriority priority = net::DEFAULT_PRIORITY;
   switch (priority_) {
   case MN_REQUEST_PRIORITY_DEFAULT:
+    // All admitted profiles capture navigation HEADERS with weight 256
+    // (HIGHEST). The later HTTP Priority header is a separate profile knob;
+    // its absence must not change the legacy H2 stream priority to LOWEST.
+    // Bare transport retains its existing LOWEST default, and explicit
+    // caller priorities below always override the captured default.
+    priority = engine_->profile().is_current() ? net::LOWEST : net::HIGHEST;
+    break;
   case MN_REQUEST_PRIORITY_LOWEST:
     priority = net::LOWEST;
     break;

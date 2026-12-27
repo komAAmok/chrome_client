@@ -13,6 +13,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'profiles/family_captures/edge/159/windows'
 BRAVE = ROOT / 'profiles/family_captures/brave/97/windows'
 RANDOMIZED = ROOT / 'profiles/family_captures/brave/159/windows'
+OPERA = ROOT / 'profiles/family_captures/opera/142/windows'
 GATE = ROOT / 'tools/audit-family-profiles.py'
 
 
@@ -77,6 +78,30 @@ def mutate_cell(kind, cell):
             else:
                 raise AssertionError('H2 capture has no Accept-Language header')
         write_rows(cell, 'h2', path, rows)
+    elif kind in ('alps-flag-drift', 'runtime-admission-drift'):
+        raise AssertionError(kind + ' mutates the generated header directly')
+    elif kind == 'h2-extra-extension':
+        path, rows = read_rows(cell, 'h2')
+        for row in rows:
+            row['tls']['extensions'].append({'name': 'unregistered (65000)'})
+        write_rows(cell, 'h2', path, rows)
+    elif kind == 'h2-priority-drift':
+        path, rows = read_rows(cell, 'h2')
+        for row in rows:
+            frame = next(frame for frame in row['http2']['sent_frames']
+                         if frame['frame_type'] == 'HEADERS')
+            frame['priority']['weight'] = 147
+        write_rows(cell, 'h2', path, rows)
+    elif kind in ('trust-anchor-drift', 'missing-trust-anchor-payload'):
+        path, rows = read_rows(cell, 'h2')
+        for row in rows:
+            entry = next(extension for extension in row['tls']['extensions']
+                         if extension.get('id') == 51764 or '51764' in extension.get('name', ''))
+            if kind == 'trust-anchor-drift':
+                entry['trust_anchors'].append('99999.1.1')
+            else:
+                del entry['trust_anchors']
+        write_rows(cell, 'h2', path, rows)
     elif kind == 'false-scid-observation':
         path, rows = read_rows(cell, 'h3')
         for row in rows:
@@ -137,13 +162,19 @@ def main():
     kinds = ('wrong-family', 'wrong-platform', 'wrong-major', 'missing-protocol',
              'five-captures', 'duplicate-capture', 'repeated-random-field',
              'stable-tls-drift', 'header-order-drift', 'h1-h2-header-mismatch',
-             'false-scid-observation',
+             'h2-extra-extension', 'h2-priority-drift', 'false-scid-observation',
              'wrong-product-token', 'stale-generated-table')
-    cases = [(source, kind) for source in (SOURCE, BRAVE, RANDOMIZED) for kind in kinds]
+    cases = [(source, kind) for source in
+             (SOURCE, BRAVE, RANDOMIZED, OPERA, OPERA.parents[1] / '76' / 'windows')
+             for kind in kinds]
     cases.extend((BRAVE, kind) for kind in
                  ('wrong-major-source', 'invalid-product-version', 'missing-h3-settings'))
     cases.extend((RANDOMIZED, kind) for kind in
                  ('randomized-q-outside-range', 'randomized-language-drift', 'missing-randomization-policy'))
+    cases.extend((OPERA, kind) for kind in
+                 ('trust-anchor-drift', 'missing-trust-anchor-payload'))
+    cases.append((OPERA.parents[1] / '76' / 'windows', 'alps-flag-drift'))
+    cases.append((SOURCE.parents[1] / '105' / 'windows', 'runtime-admission-drift'))
     cases.append((BRAVE.parents[1] / '121' / 'windows', 'missing-h3-settings'))
     cases.extend((source, kind) for source in (SOURCE, RANDOMIZED, BRAVE.parents[1] / '121' / 'windows')
                  for kind in ('all-h3-settings-missing', 'unsupported-h3-settings'))
@@ -154,10 +185,21 @@ def main():
             cell.parent.mkdir(parents=True)
             shutil.copytree(source, cell)
             header = None
-            if kind == 'stale-generated-table':
+            if kind in ('stale-generated-table', 'alps-flag-drift', 'runtime-admission-drift'):
                 header = pathlib.Path(directory) / 'family_profiles_generated.h'
                 header.write_text(generate(load_cells(root)))
-                header.write_text(header.read_text() + '// stale\n')
+                if kind == 'stale-generated-table':
+                    header.write_text(header.read_text() + '// stale\n')
+                elif kind == 'alps-flag-drift':
+                    content = header.read_text()
+                    assert content.count('.network_feature_flags = 0') == 1
+                    header.write_text(content.replace('.network_feature_flags = 0',
+                                                      '.network_feature_flags = 1'))
+                else:
+                    content = header.read_text()
+                    assert content.count('nullptr, {}, false},') == 1
+                    header.write_text(content.replace('nullptr, {}, false},',
+                                                      'nullptr, {}, true},'))
             else:
                 mutate_cell(kind, cell)
             command = [sys.executable, str(GATE), '--root', str(root)]
@@ -170,6 +212,14 @@ def main():
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
             if result.returncode == 0:
                 raise SystemExit('family mutation escaped gate: ' + kind)
+            expected_reason = {
+                'h2-priority-drift': 'H2 HEADERS priority outside Core profile default capability',
+                'trust-anchor-drift': 'H1/H2 trust-anchor IDs differ beyond Core capability',
+                'missing-trust-anchor-payload': 'H1/H2 trust-anchor payload is unobserved',
+            }.get(kind)
+            if expected_reason is not None and expected_reason not in result.stdout:
+                raise SystemExit('family mutation failed at an unexpected check: ' +
+                                 kind + '\n' + result.stdout)
         print('rejected: ' + source.parts[-3] + ': ' + kind)
     print('family gate mutation tests passed (%d mutations)' % len(cases))
 

@@ -1,6 +1,9 @@
 """Type surface of :mod:`chrome_client.impersonate`.
 
-The Core pins Chrome profiles (``chrome_86`` .. ``chrome_159``) and exposes capture-derived Windows Edge cells (``edge_95`` .. ``edge_159``).
+The Core pins Chrome profiles (``chrome_86`` .. ``chrome_159``) and exposes
+capture-derived Windows Edge, Brave and Opera cells. Opera ids use the product
+major; H3 is unavailable for ``opera_76`` .. ``opera_85`` and ``opera_136`` ..
+``opera_142``.
 Everything about the TLS ClientHello, the HTTP/2 SETTINGS and priority frames,
 and the HTTP/3 transport parameters comes from that profile; there is no knob
 that bends one profile into another.
@@ -31,8 +34,8 @@ from typing_extensions import Final, Literal, TypeAlias
 LATEST_CHROME: Final[int]
 #: Lowest pinned profile.
 OLDEST_CHROME: Final[int]
-#: Bare family names are rejected. Exact Edge majors are accepted only when
-#: their Windows capture-derived cell is present in the Core catalog.
+#: Bare family names are rejected. Exact family majors are accepted only when
+#: their capture-derived platform cell is present in the Core catalog.
 
 #: Canonical profile identifiers, ``chrome_86`` .. ``chrome_159``.
 #:
@@ -115,21 +118,36 @@ FamilyProfileName: TypeAlias = Literal[
     "brave_156", "brave_157", "brave_158", "brave_159",
     "brave_97", "brave_98", "brave_99", "edge_100",
     "edge_101", "edge_102", "edge_103", "edge_104",
-    "edge_105", "edge_106", "edge_107", "edge_108",
-    "edge_109", "edge_110", "edge_111", "edge_112",
-    "edge_113", "edge_114", "edge_115", "edge_116",
-    "edge_117", "edge_118", "edge_119", "edge_120",
-    "edge_121", "edge_122", "edge_123", "edge_124",
-    "edge_125", "edge_126", "edge_127", "edge_128",
-    "edge_129", "edge_130", "edge_131", "edge_132",
-    "edge_133", "edge_134", "edge_135", "edge_136",
-    "edge_137", "edge_138", "edge_139", "edge_140",
-    "edge_141", "edge_142", "edge_143", "edge_144",
-    "edge_145", "edge_146", "edge_147", "edge_148",
-    "edge_149", "edge_150", "edge_151", "edge_152",
-    "edge_153", "edge_154", "edge_155", "edge_156",
-    "edge_157", "edge_158", "edge_159", "edge_95",
-    "edge_96", "edge_97", "edge_98", "edge_99",
+    "edge_114", "edge_115", "edge_116", "edge_117",
+    "edge_118", "edge_119", "edge_120", "edge_121",
+    "edge_122", "edge_123", "edge_124", "edge_125",
+    "edge_126", "edge_127", "edge_128", "edge_129",
+    "edge_130", "edge_131", "edge_132", "edge_133",
+    "edge_134", "edge_135", "edge_136", "edge_137",
+    "edge_138", "edge_139", "edge_140", "edge_141",
+    "edge_142", "edge_143", "edge_144", "edge_145",
+    "edge_146", "edge_147", "edge_148", "edge_149",
+    "edge_150", "edge_151", "edge_152", "edge_153",
+    "edge_154", "edge_155", "edge_156", "edge_157",
+    "edge_158", "edge_159", "edge_95", "edge_96",
+    "edge_97", "edge_98", "edge_99", "opera_100",
+    "opera_101", "opera_102", "opera_103", "opera_104",
+    "opera_105", "opera_106", "opera_107", "opera_108",
+    "opera_109", "opera_110", "opera_111", "opera_112",
+    "opera_113", "opera_114", "opera_115", "opera_116",
+    "opera_117", "opera_118", "opera_119", "opera_120",
+    "opera_121", "opera_122", "opera_123", "opera_124",
+    "opera_125", "opera_126", "opera_127", "opera_128",
+    "opera_129", "opera_130", "opera_131", "opera_132",
+    "opera_133", "opera_134", "opera_135", "opera_136",
+    "opera_137", "opera_138", "opera_139", "opera_140",
+    "opera_141", "opera_142", "opera_76", "opera_77",
+    "opera_78", "opera_79", "opera_80", "opera_81",
+    "opera_82", "opera_83", "opera_84", "opera_85",
+    "opera_86", "opera_87", "opera_88", "opera_89",
+    "opera_90", "opera_91", "opera_92", "opera_93",
+    "opera_94", "opera_95", "opera_96", "opera_97",
+    "opera_98", "opera_99",
 ]
 
 FamilyProfileAlias: TypeAlias = Literal[
@@ -150,21 +168,36 @@ FamilyProfileAlias: TypeAlias = Literal[
     "brave156", "brave157", "brave158", "brave159",
     "brave97", "brave98", "brave99", "edge100",
     "edge101", "edge102", "edge103", "edge104",
-    "edge105", "edge106", "edge107", "edge108",
-    "edge109", "edge110", "edge111", "edge112",
-    "edge113", "edge114", "edge115", "edge116",
-    "edge117", "edge118", "edge119", "edge120",
-    "edge121", "edge122", "edge123", "edge124",
-    "edge125", "edge126", "edge127", "edge128",
-    "edge129", "edge130", "edge131", "edge132",
-    "edge133", "edge134", "edge135", "edge136",
-    "edge137", "edge138", "edge139", "edge140",
-    "edge141", "edge142", "edge143", "edge144",
-    "edge145", "edge146", "edge147", "edge148",
-    "edge149", "edge150", "edge151", "edge152",
-    "edge153", "edge154", "edge155", "edge156",
-    "edge157", "edge158", "edge159", "edge95",
-    "edge96", "edge97", "edge98", "edge99",
+    "edge114", "edge115", "edge116", "edge117",
+    "edge118", "edge119", "edge120", "edge121",
+    "edge122", "edge123", "edge124", "edge125",
+    "edge126", "edge127", "edge128", "edge129",
+    "edge130", "edge131", "edge132", "edge133",
+    "edge134", "edge135", "edge136", "edge137",
+    "edge138", "edge139", "edge140", "edge141",
+    "edge142", "edge143", "edge144", "edge145",
+    "edge146", "edge147", "edge148", "edge149",
+    "edge150", "edge151", "edge152", "edge153",
+    "edge154", "edge155", "edge156", "edge157",
+    "edge158", "edge159", "edge95", "edge96",
+    "edge97", "edge98", "edge99", "opera100",
+    "opera101", "opera102", "opera103", "opera104",
+    "opera105", "opera106", "opera107", "opera108",
+    "opera109", "opera110", "opera111", "opera112",
+    "opera113", "opera114", "opera115", "opera116",
+    "opera117", "opera118", "opera119", "opera120",
+    "opera121", "opera122", "opera123", "opera124",
+    "opera125", "opera126", "opera127", "opera128",
+    "opera129", "opera130", "opera131", "opera132",
+    "opera133", "opera134", "opera135", "opera136",
+    "opera137", "opera138", "opera139", "opera140",
+    "opera141", "opera142", "opera76", "opera77",
+    "opera78", "opera79", "opera80", "opera81",
+    "opera82", "opera83", "opera84", "opera85",
+    "opera86", "opera87", "opera88", "opera89",
+    "opera90", "opera91", "opera92", "opera93",
+    "opera94", "opera95", "opera96", "opera97",
+    "opera98", "opera99",
 ]
 
 Impersonate: TypeAlias = Union[ChromeProfileName, ChromeProfileAlias, FamilyProfileName, FamilyProfileAlias]
@@ -275,7 +308,7 @@ def normalize_impersonate(value: Optional[Any]) -> Optional[str]:
     Raises:
         ImpersonateError: The value names an unregistered family (Safari,
             Firefox, Tor, Chrome Android, Safari iOS, OkHttp), or an unsupported
-            Chrome or Edge major. Nothing is silently downgraded.
+            Chrome or registered-family major. Nothing is silently downgraded.
         ValueError: The value is neither a string nor an object carrying a
             profile name.
 
@@ -333,7 +366,7 @@ def available_profiles() -> List[str]:
     """Lists every profile identifier this build ships.
 
     Returns:
-        The canonical names in ascending Chromium-major order, e.g.
+        The canonical names in ascending major order, e.g.
         ``["chrome_86", "chrome_87", ..., "chrome_159"]``. The aliases are not
         repeated here; they are accepted by :func:`normalize_impersonate`.
 
@@ -345,17 +378,16 @@ def available_profiles() -> List[str]:
 
 
 def default_priority(profile: Optional[str]) -> Optional[str]:
-    """The request priority this profile's own browser would use.
+    """The facade's explicit priority hint, or delegation to the Core default.
 
     Args:
-        profile: A canonical ``chrome_<major>`` name, or ``None``.
+        profile: A canonical Chrome or family profile name, or ``None``.
 
     Returns:
-        ``"highest"`` for Chrome 124 and later, which is what makes the wire
-        carry ``priority: u=0, i`` the way the browser does. ``None`` for
-        every earlier profile -- those send no priority header at all, so the
-        Core default is left alone -- and for any name that does not parse,
-        so the Core keeps ownership of rejecting it.
+        ``"highest"`` for Chrome 124+ or a family whose Core catalog marks
+        the HTTP Priority header present. ``None`` otherwise. Core still uses
+        captured navigation H2 weight 256 when the facade delegates; header
+        presence and stream weight are independent.
 
     Example:
         >>> default_priority("chrome_155"), default_priority("chrome_86")

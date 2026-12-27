@@ -1,0 +1,47 @@
+{
+  "environment": {
+    "python": "3.12.3",
+    "implementation": "CPython",
+    "platform": "Linux-7.0.0-38-generic-x86_64-with-glibc2.39",
+    "logical_cpus": 8
+  },
+  "workload": {
+    "workers": 128,
+    "iterations_per_worker": 250,
+    "capacity": 8,
+    "pairs": 10,
+    "yield_while_holding_permit": true
+  },
+  "median_ms": {
+    "combined_lock": 1845.416,
+    "split_lock": 2465.992
+  },
+  "combined_vs_split_change_percent": -25.17,
+  "samples_ms": {
+    "combined_lock": [
+      1926.026,
+      1750.785,
+      1870.82,
+      1859.091,
+      1862.731,
+      1656.258,
+      1820.677,
+      1854.488,
+      1822.076,
+      1836.345
+    ],
+    "split_lock": [
+      2520.512,
+      2658.626,
+      2459.011,
+      2412.345,
+      2453.911,
+      2461.618,
+      2470.367,
+      2480.034,
+      2439.965,
+      2559.091
+    ]
+  },
+  "scope": "gate microbenchmark only; not end-to-end network throughput"
+}

@@ -756,7 +756,7 @@ class StabilityTests(unittest.TestCase):
 
     def test_parallel_websocket_profiles_over_ws_and_wss(self):
         from concurrent.futures import ThreadPoolExecutor
-        profiles = ('chrome_97', 'edge_159', 'brave_121') * 4
+        profiles = ('chrome_97', 'edge_159', 'brave_121', 'opera_76', 'opera_142') * 4
         servers = [self.ws_server]
         if self.wss_server is not None:
             servers.append(self.wss_server)
@@ -785,6 +785,8 @@ class StabilityTests(unittest.TestCase):
                 self.assertEqual(sum(b'Chrome/97.' in agent for agent in agents), 8)
                 self.assertEqual(sum(b'Edg/159.' in agent for agent in agents), 8)
                 self.assertEqual(sum(b'Chrome/121.' in agent for agent in agents), 8)
+                self.assertEqual(sum(b'OPR/76.' in agent for agent in agents), 8)
+                self.assertEqual(sum(b'OPR/142.' in agent for agent in agents), 8)
 
     def test_sync_timed_receive_survives_rejected_close(self):
         for server in filter(None, (self.ws_server, self.wss_server)):
