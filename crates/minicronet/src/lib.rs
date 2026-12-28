@@ -271,6 +271,26 @@ impl Cookie {
     }
 }
 
+// A response may add cookies between sizing and filling the buffer. The
+// ABI reports the new required count even on a capacity error.
+fn cookie_snapshot(
+    mut get: impl FnMut(&mut [sys::mn_cookie_t], &mut usize) -> sys::mn_result_t,
+) -> Result<Vec<Cookie>, Error> {
+    let mut count = 0;
+    result(get(&mut [], &mut count))?;
+    let mut rows = Vec::new();
+    while count > rows.len() {
+        rows.resize(count, sys::mn_cookie_t::default());
+        let status = get(&mut rows, &mut count);
+        if status == sys::mn_result_t::MN_ERROR_INVALID_ARGUMENT && count > rows.len() {
+            continue;
+        }
+        result(status)?;
+    }
+    rows.truncate(count);
+    Ok(rows.into_iter().map(Cookie::from_raw).collect())
+}
+
 /// Copies a Core-owned string, whose length the Core reports separately.
 fn read_str(data: *const i8, length: usize) -> String {
     if data.is_null() || length == 0 {
@@ -381,6 +401,9 @@ impl CoreCapabilities {
 }
 struct EngineInner {
     raw: NonNull<sys::mn_engine_t>,
+    // mn_engine_cookies_get reuses one CookieView per native handle. All
+    // clones must finish copying its strings before another read starts.
+    cookie_view: Mutex<()>,
     /// ABI 16 batch consumer. `Arc::as_ptr` of this allocation is what the Core
     /// hands back as user_data, so the field must own it for the life of the
     /// engine.
@@ -535,6 +558,7 @@ impl Engine {
         let raw = NonNull::new(raw).ok_or(Error::InitializationFailed)?;
         Ok(Self(Arc::new(EngineInner {
             raw,
+            cookie_view: Mutex::new(()),
             wakeup_id: Mutex::new(None),
         })))
     }
@@ -665,41 +689,21 @@ impl Engine {
     /// released, so every field is copied out here: a caller must not have to
     /// reason about that lifetime.
     pub fn cookies(&self, url: Option<&str>) -> Result<Vec<Cookie>, Error> {
-        let mut count = 0usize;
-        let url_ptr = url.map(|v| v.as_ptr().cast::<i8>());
+        let url_ptr = url.map_or(std::ptr::null(), |v| v.as_ptr().cast::<i8>());
         let url_len = url.map_or(0, str::len);
-        let mut result = unsafe {
-            sys::mn_engine_cookies_get(
-                self.raw(),
-                url_ptr.unwrap_or(std::ptr::null()),
-                url_len,
-                std::ptr::null_mut(),
-                0,
-                &mut count,
-            )
-        };
-        if result != sys::mn_result_t::MN_OK {
-            return Err(result.into());
-        }
-        if count == 0 {
-            return Ok(Vec::new());
-        }
-        let mut raw = vec![sys::mn_cookie_t::default(); count];
-        result = unsafe {
-            sys::mn_engine_cookies_get(
-                self.raw(),
-                url_ptr.unwrap_or(std::ptr::null()),
-                url_len,
-                raw.as_mut_ptr(),
-                raw.len(),
-                &mut count,
-            )
-        };
-        if result != sys::mn_result_t::MN_OK {
-            return Err(result.into());
-        }
-        raw.truncate(count.min(raw.len()));
-        Ok(raw.into_iter().map(Cookie::from_raw).collect())
+        let _view = lock(&self.0.cookie_view);
+        cookie_snapshot(|out, count| {
+            let data = if out.is_empty() {
+                std::ptr::null_mut()
+            } else {
+                out.as_mut_ptr()
+            };
+            // SAFETY: the URL and output slice live through the call. The
+            // guard keeps the handle's view exclusive through conversion.
+            unsafe {
+                sys::mn_engine_cookies_get(self.raw(), url_ptr, url_len, data, out.len(), count)
+            }
+        })
     }
 
     /// Writes one cookie through the store's own validation.
@@ -935,4 +939,80 @@ pub fn family_profiles() -> &'static str {
     // SAFETY: the same ABI guarantees a non-null pointer valid for length bytes.
     let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), length) };
     std::str::from_utf8(bytes).expect("Core family catalog is UTF-8")
+}
+
+#[cfg(test)]
+mod cookie_tests {
+    use super::*;
+
+    #[test]
+    fn cookie_snapshot_resizes_only_for_capacity_errors() {
+        let mut capacities = Vec::new();
+        let rows = cookie_snapshot(|out, count| {
+            capacities.push(out.len());
+            match out.len() {
+                0 => *count = 1,
+                1 => {
+                    *count = 3;
+                    return sys::mn_result_t::MN_ERROR_INVALID_ARGUMENT;
+                }
+                3 => *count = 2,
+                _ => panic!("unexpected cookie capacity"),
+            }
+            sys::mn_result_t::MN_OK
+        })
+        .unwrap();
+        assert_eq!(capacities, [0, 1, 3]);
+        assert_eq!(rows.len(), 2);
+        let invalid = cookie_snapshot(|out, count| {
+            *count = 1;
+            if out.is_empty() {
+                sys::mn_result_t::MN_OK
+            } else {
+                sys::mn_result_t::MN_ERROR_INVALID_ARGUMENT
+            }
+        });
+        assert_eq!(invalid, Err(Error::InvalidArgument));
+    }
+
+    #[test]
+    fn cloned_engines_read_owned_cookies_for_each_url() {
+        let engine = Engine::new(EngineConfig::default()).unwrap();
+        assert!(engine.cookies(None).unwrap().is_empty());
+        let entries = [
+            ("https://one.test/", "blue"),
+            ("https://two.test/", "green"),
+        ];
+        for (url, value) in entries {
+            let cookie = Cookie {
+                name: "color".into(),
+                value: value.into(),
+                domain: String::new(),
+                path: "/".into(),
+                expiry_unix_seconds: 0,
+                has_expiry: false,
+                secure: true,
+                http_only: false,
+                same_site: CookieSameSite::Unspecified,
+            };
+            engine.set_cookie(&cookie, url).unwrap();
+        }
+        let start = std::sync::Barrier::new(entries.len());
+        std::thread::scope(|scope| {
+            for (url, value) in entries {
+                let reader = engine.clone();
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    for _ in 0..32 {
+                        let rows = reader.cookies(Some(url)).unwrap();
+                        assert_eq!(reader.cookies(None).unwrap().len(), 2);
+                        assert_eq!(rows.len(), 1);
+                        assert_eq!(rows[0].name, "color");
+                        assert_eq!(rows[0].value, value);
+                    }
+                });
+            }
+        });
+    }
 }

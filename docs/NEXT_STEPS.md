@@ -4,19 +4,24 @@
 “已存在的文件”与“已验证的能力”之间的区别；没有通过对应命令或真实目标机
 测试的项目不能标记为完成。
 
-**当前状态快照（2026-12-27）**：主线 ABI 为 v20，包含 36 个导出符号；九个平台 Core
+**当前状态快照（2026-12-28）**：主线 ABI 为 v20，包含 36 个导出符号；九个平台 Core
 产物按当前源码构建并通过 ABI、payload、源码指纹和尺寸门禁。Edge Windows 95–159 的 65 个证据单元已接入
 capture-only family catalog，其中可运行范围为 95–104、114–159；该范围不代表 Linux/macOS Edge 或真实 Edge 到 Core 的 L3 对照。版本号从根
 `Cargo.toml` 读取，本文不重复当前发布号。下文中按旧版本命名的章节保留当时的实测记录；
 当前待办以“当前可执行顺序”和本快照为准。
 
-本次审查验证记录见 [`workspace-review-20261227.json`](perf/workspace-review-20261227.json)：
+本轮补齐了 Cookie 并发读写、WebSocket 终态清理和回调 panic 的回归验证。260 个可运行
+profile 的同步与异步 H2 导航请求都通过了帧字段和有序头块对照。三家族门禁已覆盖 H2
+帧与伪头顺序、Priority 请求头及 H3 扩展排列，121 项变异均检出。
+[本轮构建与验证](PROJECT_STATUS.md)列出实测环境和未覆盖范围。
+
+上一轮审查记录见 [`workspace-review-20261227.json`](perf/workspace-review-20261227.json)：
 完整 Python 1,014 项（1 项解析器环境跳过），40 条通用审计、family 92 项变异和真实
 profile 状态隔离通过；本机可运行 profile 的 TLS/H1/H2 读回无差异。后续仍需 H3 活体、
 非宿主 target 运行、实际旧版 Python 解释器及真实官方浏览器 L3 对照，不能把静态产物
 一致性或 capture-derived 轨道当成这些项目已经完成。
 
-运行准入复核后 Edge 105–113 仅保留证据：它们的每条 H1/H2 捕获均重复列出 cipher ID 4866，Core 无法原样发送，因此 Core 拒绝所有协议的 Engine 创建。Edge 实际可运行范围为 Windows 95–104、114–159，共 56 个 ID；其余九个证据单元不计入 `available_profiles()`。
+运行准入复核后 Edge 105–113 仅保留证据：它们的每条 H1/H2 捕获均重复列出 cipher ID 4866，Core 无法原样发送，因此 Core 拒绝所有协议的 Engine 创建。Edge 实际可运行范围为 Windows 95–104、114–159，共 56 个 ID。其余九个证据单元不计入 `available_profiles()`。Edge 95–99 需要历史 QUIC `user_agent` 参数，H3 范围为 100–104、114–159。
 
 Brave Windows 已登记 Chromium 97–159 全部 63 个 capture-derived 单元。121 的 H3
 使用补充文件中的六条完整样本，已与原始 H1/H2 一起通过 capture gate。
@@ -638,7 +643,7 @@ printing its samples`，`stdout_tail` 保留采样。
 3. 在可用目标机补跑 macOS、Windows 与 ARM 目标的真实请求验收；交叉编译结果只证明产物可构建。
 4. 为稳定端点补齐 74 个 profile 的 H3 活体验证；当前 H3 协议差异由抓包与静态门禁覆盖。
 5. 复核 `bindings/python36` 的默认 platform 与 Python facade 默认值是否要统一，并保持 ABI 零值契约明确。
-6. 每次发布后归档 tag 触发的 wheel workflow 结果；PyPI 上传仍由显式启用的 workflow 输入控制。
+6. 每次发布前核对 PyPI 文件和 [workflow 触发条件](GITHUB_WHEELS.md)。推送 `v*` 标签会在检查通过后自动发布，发布后归档工作流结果。
 7. 为需要模拟跨站子资源的调用方增加可选 `top_level_url`；按下文「待办：Brave 显式顶层站点上下文」补证据、定义 ABI 契约并验收。
 
 性能相关的两项 ABI 改动不在上面这条链里，它们各自是一次独立的 ABI 版本推进：
@@ -716,22 +721,16 @@ printing its samples`，`stdout_tail` 保留采样。
 607 条 Python 用例），其余八个仍靠 `audit-core-payloads.py` 与各平台静态审计——这一条
 限制没有因为本轮改变。
 
-## 打 tag 前必须跑 review-before-tag.py（§13）
+## 打 tag 前必须跑 review-before-tag.py（§14）
 
-`AGENTS.md` §13 现在要求每次打 tag 前跑一次全量 review，产出的 `summary.json`、
-`bench.json`、`leak.json` 与 tag 一起提交。
+按 `AGENTS.md` §14 归档 `summary.json`、`bench.json`、`leak.json` 和 `leak-hunt.json`。
+检查 cp36 审计输出中的 wheel 文件名，确认与 `tools/version.py` 对应。归档前将
+`bench.json` 中的 `facade_path` 和 `native_path` 转成仓库相对路径。
 
-`review-before-tag.py` 里有两步依赖本机之外的条件，跑不了时报告会写成
-`unavailable` 并给出原因，这不是通过也不是失败：
-
-| 步骤 | 需要什么 | 没有时会看到 |
-| --- | --- | --- |
-| `profile-addition` | 网络（googlesource）+ 该 profile 的 tag 源码 | `unavailable`，原因写明缺网络 |
-| `profile-probes` | Chromium 检出 + gn/ninja | 同上 |
-| `wire-smoke` | `out/MiniCronet-linux-x86_64/minicronet_smoke` | 原因里给出构建该二进制的脚本名 |
+完整验收需要网络、Chromium 检出、GN/Ninja、宿主冒烟程序和两套扩展。执行器发现缺失的可执行文件等前置条件会报告 `unavailable`，已启动的命令非零退出则报告 `fail`。当前执行器校验 Chrome 157，还需按 §5 单独执行 `python3 tools/audit-profile-addition.py --levels 1,2 --profile chrome_158`。
 
 第一次跑（0.2.9）时 28 步全部 pass，耗时 233 秒；`profile-addition` 用的是
-`--profile chrome_157 --levels 1,2`，与 AGENTS §5 里那行 CI 口径一致。如果要全表
+`--profile chrome_157 --levels 1,2`，与当时的 CI 口径一致。如果要全表
 扫一遍（72 个 profile × 9 个文件），那是几千次请求，单独跑：
 
 ```bash

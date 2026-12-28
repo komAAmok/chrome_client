@@ -6,8 +6,8 @@
   "target": "linux-armv7",
   "triple": "armv7-unknown-linux-gnueabihf",
   "library": "libminicronet.so",
-  "sha256": "d73255a3e8883b2af1173fba70b86ddd2348dded34e7d22e214d9d33590a0bc3",
-  "size_bytes": 6479280,
+  "sha256": "e1c758c462e891ee72cf6fbf6e6c312d553db0319c085d84234ca7705202288e",
+  "size_bytes": 6479728,
   "runtime_dependencies": [
     "libc.so.6",
     "libdl.so.2",
@@ -19,5 +19,5 @@
     "libpthread.so.0",
     "ld-linux-armhf.so.3"
   ],
-  "core_sources_sha256": "f34ec7f9f9b5a4c0ff2854f4c28be828a6d9a6e5be3f017363ec83edbe11b84d"
+  "core_sources_sha256": "49d09ac6b1a82c4ab3116e4eafaebbb5d28e03e8585af879e96ca487ee65ba0f"
 }

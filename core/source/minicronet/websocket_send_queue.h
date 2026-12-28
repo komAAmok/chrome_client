@@ -28,6 +28,22 @@ class WebSocketSendQueue final {
 
   void Submitted(size_t bytes) { submitted_ += bytes; }
 
+  // A reservation that never reaches WebSocketChannel must be returned when
+  // its Send task observes a terminal socket. It is distinct from
+  // OnDrained(): Chromium only reports completion for frames it accepted,
+  // while a task may still own later reservations after the channel fails.
+  void DiscardReserved(size_t bytes) {
+    queued_.fetch_sub(bytes, std::memory_order_acq_rel);
+  }
+
+  // The channel can terminate while Chromium still owns submitted frames.
+  // No later OnSendDataFrameDone callback is guaranteed after that teardown,
+  // so release the whole submitted portion at the terminal boundary.
+  void DiscardSubmitted() {
+    queued_.fetch_sub(submitted_, std::memory_order_acq_rel);
+    submitted_ = 0;
+  }
+
   void OnDrained() {
     // Only bytes passed to Chromium can have drained. Reservations for
     // Send tasks still waiting on the network sequence must remain charged.

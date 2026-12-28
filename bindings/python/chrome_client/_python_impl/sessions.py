@@ -3410,12 +3410,10 @@ class BaseSession(object):
         self.mount("http://", HTTPAdapter())
 
         self._engines = EngineCache(max_engines)
-        #: Serialises operations that read the store and then act on what they
-        #: read -- accept a Set-Cookie line, honour a jar edit, or clear the
-        #: store for 'discard_cookies'.  Each is several store calls that only
-        #: make sense together, and two threads interleaving them would see a
-        #: half-applied state.
-        self._cookie_lock = threading.RLock()
+        # Jar edits enter the sink holding CookieJar's RLock. Response
+        # absorption and store seeding must use that same lock, since they
+        # enter the jar while holding the session lock.
+        self._cookie_lock = self.cookies._cookies_lock
         #: Per-thread record of the `Set-Cookie` absorption in progress, if
         #: any: `depth` counts nesting, `slots` caches the resolved engine
         #: slot per source URL for the outermost one. Thread-local because the

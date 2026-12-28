@@ -1,9 +1,37 @@
 # chrome_client 项目状态
 
-记录时间：2026-12-27。本文覆盖已完成、进行中、已知缺陷和后续计划。数字都来自本机
+记录时间：2026-12-28。本文覆盖已完成、进行中、已知缺陷和后续计划。数字都来自本机
 实测，可用 `tools/` 下的脚本复现。
 
-## 本次审查边界修正（2026-12-27）
+## 九平台构建与并发修复（2026-12-28）
+
+九个 Core 目标均已从锁定的 Chromium 检出重建。ABI 保持 v20，导出 36 个符号。
+源码指纹、构建参数、尺寸与 54 组产物和内嵌数据对照均通过。版本从根目录
+`Cargo.toml` 派生，运行 `python3 tools/version.py` 可查询。
+
+- Python 的 Cookie 编辑、写回和回滚共用 jar 的可重入锁。每个带 `discard` 标记的
+  会话 Cookie 只删除一次。Rust 在同一句柄的多次读取间保护字符串视图，存储在
+  查询数量后增长时按 Core 返回的所需容量重读。见[并发说明](SYNC_CONCURRENCY.md)。
+- WebSocket 取消、失败和关闭时，Core 清理未发送批次的预留字节和已提交但未收到
+  完成通知的字节。遇到 `CHANNEL_DELETED` 后不再访问 channel。Rust 的打开或消息
+  事件钩子 panic 时，事件流报告 `CallbackPanic`，同时取消底层连接。
+  [本地对端测试](../crates/minicronet/tests/websocket_hook_panic.rs)验证了断开行为。
+- [H2 本地读回](../bindings/python/tests/test_h2_profile_priority.py)对 260 个可运行
+  profile 分别发出同步和异步导航请求，解码 HPACK 后逐条比对六份参考样本。另有
+  [三家族采集门禁](CHROMIUM_FAMILY_SUPPORT_PLAN.md)覆盖 195 个 Windows 单元的
+  3,510 条连接，121 项变异全部检出。Edge 95–99 仅允许 H1/H2，Edge 105–113
+  仅保留证据。此次没有新增 profile。
+
+`tools/review-before-tag.py` 的 31 项检查全部通过。Rust 40 项通过。Python 共 1,017 项，
+1,016 项通过，系统解析器对 `.invalid` 返回地址，跳过一项不可达主机测试。
+慢消费者隔离的同 Engine 和不同 Engine 探针各成功 20 次。泄漏检查分别覆盖 6 种与
+13 种请求形态，均未超过各自阈值。验收文件保存在 `docs/review-<version>/`。
+
+运行环境为 Linux x86_64 和 CPython 3.12.3。两种 abi3 wheel 均在独立环境中安装、加载
+并完成本地 HTTP 请求。其余八个平台、实际 Python 3.6–3.8 解释器和全量公网 H3 仍需验证。
+[平台矩阵](PLATFORM_SUPPORT.md)列出各目标的构建与运行检查范围。
+
+## 上轮审查边界修正（2026-12-27）
 
 实际 ClientHello 读回发现 Edge 105–113 的每条 H1/H2 参考捕获均重复列出 cipher ID 4866，Core 发出的列表已去重。九个单元继续保留原始证据，但 `runtime_supported=false`，Core 拒绝所有协议的 Engine 创建；Edge 可运行范围收紧为 Windows 95–104、114–159，`available_profiles()` 列出 56 个 Edge ID。Opera 76 H2 的 ALPS 开关改为由捕获的扩展集合推导，保持无 ALPS。
 
@@ -758,8 +786,10 @@ wire gate：各 5 条连接、5 个源端口，全部稳定字段一致，`wire_
 ### chrome_158 已加入（73 个 profile）
 
 抓包来自 `158.0.8127.37`，h1/h2/h3 **各 6 条**完整连接（不是 156/157 的 5 条）。
-源码基准按 AGENTS §9 取该大版本**最新 tag** `158.0.8127.99`（commit `a67074ee`），
+源码基准采用当时的 `158.0.8127.99`（commit `a67074ee`），
 而不是抓包所在的那个 patch tag；这两个事实都记录在 `profiles/chrome_158/source-evidence.json`。
+
+2026-12-28 复核时最新 tag 为 `158.0.8127.138`，源码和抓包两级通过。[保留原基准的原因](../profiles/chrome_158/README.md)见 profile 记录。
 
 **必须写明的一处不一致**：抓包是 `.37`，源码基准是 `.99`。实测两个 tag 的差异是局部的——
 `boringssl_revision`（`ea9f3a34`）与 `quiche_revision`（`132bfd90`）**完全相同**；
@@ -1010,10 +1040,10 @@ chrome_86..chrome_98 加入 profile 表之后，8 个平台**再次同批重建*
 那份 8 平台记录。它自己的产物是 6,081,560 字节 / `a4cf93ff913b868e`，见下文
 「第九个目标：Linux ARMv7 (hard-float)」。
 
-### 打 tag 前全量 review 的约束（AGENTS §13）
+### 打 tag 前全量 review 的约束（AGENTS §14）
 
-`AGENTS.md` §13 规定每次打 tag 前跑 `tools/review-before-tag.py`，把静态门禁、指纹、
-并发、泄漏、四个绑定放在同一份 commit 上一次跑完，产出 `docs/review-<version>/` 下的
+`AGENTS.md` §14 规定每次打 tag 前跑 `tools/review-before-tag.py`，把静态门禁、指纹、
+并发、泄漏、Rust 与两套 Python 绑定放在同一份工作树上一次跑完，产出 `docs/review-<version>/` 下的
 `summary.json` / `bench.json` / `leak.json` 与该 tag 一起提交。
 
 本次实测：28 步全部 pass，233 秒；`async_concurrency_128` 733.9 req/s，

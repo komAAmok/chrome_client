@@ -3646,3 +3646,35 @@ HTTP Priority 字段的版本边界不能替代 stream priority 的默认值，O
 仍覆盖。Family trust-anchor 数组除 catalog 外还单独逐字节核对全部九个平台产物，
 破坏独有的 Opera 136 payload 必须让门禁失败。`test_h2_profile_priority.py` 使用
 真实 TLS/H2 连接验证同步、异步、显式 low 与裸传输默认，避免只检查 facade 的 options。
+
+## 119. HTTP/2 stream priority 与 Priority 请求头是两项独立证据
+
+**现象**：family 抓包门禁比较了六条连接的 H2 HEADERS stream priority，但从普通头块
+比较里排除了 `Priority` 请求头；生成器只看第一条连接决定是否发送该头。单条连接漂移
+因此可能被当成稳定 profile 写入 Core。
+
+**规则**：凡是生成器会据以配置运行时的字段，都要在六条独立连接上单独做稳定性检查。
+协议 framing 的旧式 stream weight 和 HTTP `Priority` 字段不能互相代替。
+
+**门禁**：`family_profiles.py` 现在逐条收集并比较 H2 `Priority` 头，且拒绝同一块里的
+重复字段；`mutation-family-profile-gates.py` 只改最后一条连接的该字段，必须由稳定性
+检查拒绝。即使六条连接一起漂移，也必须检查 Core 能表达的值和位置。门禁还会把六条
+连接的 `Priority` 一起改成 `u=1`、交换末尾两个请求头或重复该字段，分别验证拒绝原因。
+
+## 120. WebSocket 已接受的发送必须在终态归还
+
+**现象**：有界 WebSocket 先在调用线程预留发送字节，再把批次投递到 Core 网络线程。
+取消或失败时，未执行批次的预留仍留在队列计数；批量发送也没有显式遵守 Chromium
+`SendFrame` 返回 `CHANNEL_DELETED` 后必须立即返回的约束。
+
+**根因**：发送队列同时计入“等待网络线程的 reservation”和“已交给 Chromium 的
+submitted”字节，但终态路径只清理了 channel，没有区分这两种所有权。Chromium 的
+`WebSocketChannel::SendFrame` 契约明确要求收到 `CHANNEL_DELETED` 立即返回。
+
+**规则**：区分等待网络线程的 reservation 与已交给 Chromium 的 submitted 字节。
+取消、失败和关闭清理仍挂在尾批中的 reservation 与未获 drain 回调的 submitted 计数；
+`CHANNEL_DELETED` 是函数内的立即返回边界，之后不访问 channel。终态 socket 本身不再
+接受发送，因此队列计数清理用于维持生命周期记账，不代表终态后可以继续发送。
+
+**门禁**：`profile_feature_probe` 覆盖 reservation 清理与并发上限；发送实现对
+`CHANNEL_DELETED` 立即返回，遵守 Chromium 对可能自删对象的生命周期约束。

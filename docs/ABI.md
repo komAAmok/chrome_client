@@ -16,6 +16,17 @@ high-level owner exposed to language adapters.
 Rust 的 `Engine::request_with_body` 和 `WebSocketEvents::blocking_next_timeout` 复用现有
 请求创建和事件回调接口。两者均未新增 C 符号或修改结构体。见 [Rust API](RUST_API_FREEZE.md)。
 
+### 并发读取 Cookie 与 WebSocket 发送队列
+
+- 调用 `mn_engine_cookies_get` 时，先用 `capacity=0` 查询数量。填充期间若返回
+  `MN_ERROR_INVALID_ARGUMENT` 且 `out_count` 超过原容量，按新数量扩容再读。
+  同一句柄的下次读取（包括计数查询）或最后一次释放都会使字符串失效。调用方应串行读取，
+  在解锁前复制所需字段。Cookie 接口会阻塞，禁止从 Core 回调中调用。
+- `max_send_queue_bytes` 非零时，Core 在投递发送任务前预留字节。超限返回
+  `MN_ERROR_BACKPRESSURE`，帧未入队。Chromium 报告写完时只扣除已提交的字节。
+  取消、失败或连接关闭时，Core 分别清理未提交的预留和未获写完通知的字节。
+  `mn_websocket_send` 返回 `MN_OK` 仅表示已入队，对端仍可能在写完前断开。
+
 ### v19（历史）
 
 v19 有 35 个导出符号，在 `mn_request_config_t` 末尾追加

@@ -16,7 +16,7 @@ from chrome_client import Session
 
 with Session(impersonate="chrome_155") as session:
     response = session.get("https://example.com")
-    print(response.status_code, response.http_version, response.json())
+    print(response.status_code, response.http_version, response.text[:80])
 ```
 
 ```bash
@@ -25,14 +25,18 @@ python -m pip install chrome-client
 
 ## Platforms
 
-The Core artifacts ship inside the wheel (nine targets, ABI is v20); the extension picks one for the running interpreter, so there is no separate system dependency.
+The repository has Core builds for nine targets. Each wheel bundles the Core library for its target. The current ABI is v20.
 
-| OS | Core target | Python 3.9–3.15 | Python 3.6–3.8 | Note |
+The table lists wheel builds configured in GitHub Actions. Linux x86_64 also runs an installation and request test for the modern wheel. See [platform checks](https://github.com/komAAmok/chrome_client/blob/main/docs/PLATFORM_SUPPORT.md) for the other targets.
+
+| OS | Core target | Modern wheel | Legacy wheel | Notes |
 | --- | --- | --- | --- | --- |
-| Linux | x86 (`i686`), x86_64, ARM64 | ✓ | ✓ | separate abi3 extension |
-| Linux | ARMv7 (hard-float, NEON) | — | — | Core built; wheel not verified at runtime |
-| Windows | x86, x86_64, ARM64 | ✓ | x86/x86_64 ✓ | DLL ships in the wheel |
-| macOS | x86_64, ARM64 | ✓ | ✓ | dylib matches the architecture |
+| Linux | x86 (`i686`), x86_64, ARM64 | cp39-abi3 | cp36-abi3 | glibc |
+| Linux | ARMv7 (hard-float, NEON) | cp39-abi3 | — | Static checks only |
+| Windows | x86, x86_64, ARM64 | cp39-abi3 | cp36-abi3 | No official Python 3.6–3.8 interpreter for ARM64 |
+| macOS | x86_64, ARM64 | cp39-abi3 | cp36-abi3 | macOS 13 or later |
+
+Python 3.9–3.15 prefers the modern wheel. Python 3.6–3.8 requires the legacy wheel.
 
 ## Features
 
@@ -63,14 +67,14 @@ The Core artifacts ship inside the wheel (nine targets, ABI is v20); the extensi
 import chrome_client as requests
 
 response = requests.get(
-    "https://example.com/api",
+    "https://example.com/",
     params={"page": 1},
-    headers={"Accept": "application/json"},
+    headers={"Accept": "text/html"},
     impersonate="chrome_155",
     timeout=15,
 )
 response.raise_for_status()
-print(response.status_code, response.reason, response.json())
+print(response.status_code, response.reason, response.text[:80])
 ```
 
 `Session` has the `requests.Session` shape: `headers`, `params`, `cookies`, `proxies`,
@@ -104,15 +108,19 @@ with Session() as session:
 
     session.cookies.set("consent", "1", domain="example.com", path="/")
     session.cookies.update({"a": "1"})
-    del session.cookies["sid"]                     # writes through to the Core cookie store
+    del session.cookies["consent"]                     # writes through to the Core cookie store
 
     session.get("https://example.com/private")
 ```
 
-`cookies={...}` applies to that one request; a same-named value is restored from the
-session afterwards. Beyond `close()` there is nothing to clean up: a `Session` is one
-Chromium `URLRequestContext` (threads, socket pool, DNS cache, TLS session cache) and
-every request through it shares that context.
+Concurrent edits to a shared session's cookie jar are serialized through the write to
+Chromium's store. `clear_session_cookies()` removes cookies marked `discard=True` and
+keeps those marked `discard=False`, even when they have no expiry date.
+
+A nonempty per-request `cookies={...}` mapping uses a single-use Engine so that two
+concurrent requests can override the same name independently. `discard_cookies=True`
+also uses a separate Engine with an empty store and leaves the session jar untouched.
+Both paths start with fresh connection pools, TLS sessions and HTTP caches.
 
 ```python
 with Session(impersonate="chrome_151") as session:
@@ -125,10 +133,10 @@ with Session(impersonate="chrome_151") as session:
     # only non-default fields are shown, so accept_language may differ or be absent
 ```
 
-A rising `builds` means every request is rebuilding its transport context; `hits` is
-what says connections, TLS sessions and HTTP/2/3 session pools are actually reused.
-`binding(url)` returns the (profile, proxy, verification) combination this request will
-use, and two requests with equal bindings share one context.
+The session caches Engines by transport settings such as profile, proxy and TLS
+verification policy. `binding(url)` shows the settings for a URL. In `stats`, `builds`
+counts newly built Engines and `hits` counts cache hits. Reusing an Engine gives
+Chromium access to its connection pool. It may still open a new connection.
 
 ### Proxies
 
@@ -145,7 +153,9 @@ an explicit `proxy=` wins, and `NO_PROXY`/`HTTP_PROXY`/`HTTPS_PROXY` apply when
 `trust_env=True` (the default). Supported: `http://`, `https://`, `socks4://`,
 `socks5://`, `socks5h://`, `quic://` and Chromium's native rule syntax
 (`http=h:p`, `http=h:p;https=h:p`, comma-separated fallback lists, `direct://`).
-Multi-hop uses `proxy_chain="socks5://a:1080,http://b:8080"`.
+`proxy_chain="socks5://a:1080,http://b:8080"` lists alternative single-hop proxies.
+The Core has no multi-hop support. With `trust_env=True`, a session snapshots the
+proxy environment on first use. Create a new session to pick up environment changes.
 
 A proxy is an Engine-level setting: changing it switches Engine. A session keeps up to 20
 Engines by default (`max_engines=20`), covering the measured 20-endpoint rotating pool.
@@ -163,6 +173,7 @@ Session(impersonate="chrome_155", platform="linux")   # the same release's headf
 Session(impersonate="chrome_155", platform="auto")    # follow the host (the old default)
 Session(impersonate="edge_159")            # Edge 159 Windows capture-derived cell
 Session(impersonate="brave_159")           # Brave, numbered by captured Chromium major
+Session(impersonate="opera_142")           # Opera, numbered by product major
 ```
 
 `impersonate` must name an exact major: a bare `chrome`/`chromium` would resolve to
@@ -170,19 +181,24 @@ Session(impersonate="brave_159")           # Brave, numbered by captured Chromiu
 caller's fingerprint with nobody asking, and it raises `ImpersonateError`. Out-of-range
 releases and unregistered targets (Safari, Firefox) raise too.
 `available_profiles()` lists 74 Chrome ids, 56 Edge ids, 63 Brave ids, and 67 Opera ids. Edge 105–113 remain evidence-only: every H1/H2 capture repeats cipher ID 4866, which the Core cannot reproduce. Those cells have `runtime_supported=false`, and Engine creation is rejected for every protocol. Runnable Edge profiles cover 95–104 and 114–159.
+
+Forced HTTP/3 is available for Chrome 93–159 and for these Windows profiles — Edge 100–104 and 114–159, Brave 97–159, and Opera 86–135. Edge 95–99 supports H1/H2 only because the Core cannot send the historical QUIC `user_agent` parameter.
+
 Brave ids use Chromium majors; product versions are recorded separately.
 `brave_121` uses the complete H3 observations from the supplemental capture.
 
-`platform` is a second axis over the profile. When omitted it is Windows — all 74
-Chrome profiles and the registered Edge profiles were captured as Windows clients, so the
-default matches those captures; `platform="linux"` switches a Chrome profile to that release's headful Linux capture: UA group
-`X11; Linux x86_64`, two-brand `sec-ch-ua` (no `Google Chrome`), and
-`Accept-Language: en-US,en;q=0.9`. The one HTTP/2 frame-level platform difference is
-`chrome_106`: Windows sends `SETTINGS_ENABLE_PUSH`, Linux does not, and from 107 both
-do. `platform="auto"` follows the host and requires a registered capture for that exact
-family and platform. For Chrome only, `platform="macos"` rewrites the UA group and
-`sec-ch-ua-platform`; there is no macOS profile capture. Edge currently has Windows
-captures only, so Linux/macOS selection fails closed.
+The default identity is Windows. `platform="auto"` follows the host. Edge, Brave and
+Opera have Windows captures only, so selecting Linux or macOS for them fails.
+
+For Chrome, `platform="linux"` selects the release's headful Linux capture, with UA
+group `X11; Linux x86_64`, two-brand `sec-ch-ua` and `Accept-Language: en-US,en;q=0.9`.
+For `chrome_106`, Windows sends `SETTINGS_ENABLE_PUSH` and Linux omits it. From 107
+both send it. `platform="macos"` changes the UA group and `sec-ch-ua-platform` only.
+There are no Chrome macOS captures.
+
+For HTTP/2, named profiles default to navigation stream weight 256 even when the
+capture has no `Priority` request header. Bare transport (`impersonate=""`) defaults
+to weight 147. An explicit `priority="low"` overrides the stream weight to 183.
 
 The TLS ClientHello, ALPN, HTTP/2 settings and priorities, HTTP/3 transport parameters
 and default request headers all come from the chosen profile — which is why `ja3=`/
@@ -192,8 +208,9 @@ and `form_boundary`.
 
 ### Request headers
 
-The default header block comes from the profile's own captures and matches that Chrome
-release byte for byte, order included. `impersonate=""` injects none of it.
+The profile supplies the default navigation headers in capture order. Some Brave
+profiles vary the `Accept-Language` weight by site. `impersonate=""` disables profile
+header injection.
 
 ```python
 session.get(url, headers={"X-Trace": "1"})            # add or override
@@ -402,9 +419,11 @@ The connector returned by `AsyncSession.websocket(...)` binds to the event loop 
 
 - **Metadata**: `close_code`, `close_reason`, `subprotocol`; a peer close makes
   `recv()` raise `WebSocketClosed`, which also carries `.code`/`.reason`.
-- **Send-queue bound**: `max_send_queue_bytes=...` caps the bytes accepted but not yet
-  written to the socket; a `send()` past it raises `WebSocketBackpressure` without
-  closing the connection — retry once the queue drains. Unbounded by default.
+- **Send queue.** `max_send_queue_bytes` counts both pending sends and payloads
+  submitted to Chromium until it reports the queue drained. The default is unlimited.
+  A send that exceeds the budget raises `WebSocketBackpressure` and leaves the socket
+  open. Retry after the queue drains if the payload fits the limit. Cancellation,
+  failure or closure releases outstanding reservations and ends further sends.
 - **Closing-handshake deadline**: `close_timeout=...` is how long `close()` waits for
   the peer's close frame; the default is Chromium's own 60 s.
 - **Receive-queue bounds** (async): `max_queue_events` and `max_queue_bytes`, set on
@@ -431,7 +450,7 @@ release is flagged in the editor.
 
 ```python
 with Session(impersonate="chrome_155") as session:
-    session.get(url, timeout=(5, 15))
+    session.get(url, timeout=15)
 ```
 
 ## Compatibility boundary

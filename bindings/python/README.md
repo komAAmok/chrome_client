@@ -27,13 +27,18 @@ sockets use one pending receiver. A timeout or cancelled receive preserves
 partial fragments within the receive queue limits. Close streams and sockets
 explicitly or use their context managers.
 
-The native API is intentionally small: `PyEngine.request()` creates a request and
-`Request.send()` waits for the Core response and returns `Response`. The Core
-binary is selected by `MINICRONET_CORE_DIR`/the target manifest exactly as for
-Rust applications.
+Cookie edits hold the jar's reentrant lock through each write to the Core store.
+Response processing and initial store seeding use the same lock.
+`clear_session_cookies()` removes each cookie marked `discard` once. Per-request
+cookie overrides and `discard_cookies=True` use single-use Engines.
 
-`Request.send()` releases the Python GIL while waiting for Core I/O, so other
-Python threads can continue running. The current native extension is built
+In both native extensions, `PyEngine.request()` creates a request. For synchronous
+requests, `start_and_read()` returns the headers and complete body, while
+`start_stream()` returns the headers and leaves the body for `next_body()`.
+Both release the GIL while waiting. The Rust build selects a Core library from
+`MINICRONET_CORE_DIR` or the repository directory for the target architecture.
+
+The modern native extension is built
 with PyO3 0.30.1 (`abi3-py39`) and therefore supports Python 3.9–3.15. 3.9 is
 not a packaging preference: it is the floor pyo3 0.30.1 declares
 (`MINIMUM_SUPPORTED_VERSION`), and the oldest `abi3` feature that release
@@ -46,6 +51,7 @@ import chrome_client
 
 response = chrome_client.get("https://example.com")
 
-async with chrome_client.AsyncClient(impersonate="chrome120") as client:
-    response = await client.get("https://example.com")
+async def fetch():
+    async with chrome_client.AsyncClient(impersonate="chrome120") as client:
+        return await client.get("https://example.com")
 ```

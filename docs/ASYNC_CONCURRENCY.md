@@ -389,6 +389,10 @@ per request, no session proxy, trust_env=True:
 
 ## 5.6 同步/异步共同的两处 cookie 路径优化
 
+两个入口共用[会话 Cookie 写入路径](SYNC_CONCURRENCY.md)。
+编辑 `session.cookies` 是同步操作。与响应中的 `Set-Cookie` 发生竞争时，写入和回滚由
+同一把 jar 锁串行执行。没有 `Set-Cookie` 的响应仍可跳过这把锁。
+
 压测中把 `_absorb_cookies`（每响应都跑）单独计时，发现两处纯浪费。
 
 ### 问题 1：没有 Set-Cookie 的响应也拿锁

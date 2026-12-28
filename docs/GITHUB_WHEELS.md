@@ -6,9 +6,13 @@
 core/binaries/<target>/
 ```
 
-这些 Core 二进制已直接提交进仓库（`git ls-files core/binaries/` 可见，`.gitattributes` 把它们标记为 binary），不是 Git LFS 指针；`.gitignore` 里针对 `core/binaries/*/*.so` 之类的规则只作用于未跟踪的本地产物，不影响已提交的发布产物。工作流用 `actions/checkout@v4` 的 `lfs: true` 检出；Linux 与 macOS 的 job 在编译前跑 `Verify Core artifact` 步骤、Windows 的 job 跑 `tools/stage-windows-wheel.ps1`，两者都按 `manifest.json` 校验 SHA-256 和字节数，缺文件或对不上就中止。`tools/audit-core-binaries.sh` 只在 `ci.yml` 里运行，wheel 工作流不调用它。
+Core 二进制和 manifest 随仓库提交。工作流通过 `actions/checkout@v4` 检出文件。Linux 和 macOS 的 `Verify Core artifact` 步骤以及 Windows 的 `tools/stage-windows-wheel.ps1` 会核对 manifest 中的 SHA-256 和字节数，文件缺失或不匹配时中止。完整的 `tools/audit-core-binaries.sh` 由 `ci.yml` 执行。
 
-Linux 使用 `manylinux2014` 容器。该容器以 glibc 2.17 为基线，因此生成的 wheel 兼容 glibc 2.18 及以上版本。`auditwheel` 会收集 `libminicronet.so` 及 NSS/NSPR 私有依赖；不能从 Ubuntu runner 直接收集依赖。
+## 触发条件与验证范围
+
+推送 `main` 触发构建和检查。根据 [工作流的发布条件](../.github/workflows/build-wheels.yml#L540-L555)，在 `komAAmok/chrome_client` 推送 `v*` 标签后，Linux、Windows、macOS、元数据和 Python 3.9 冒烟检查全部通过就会自动上传 PyPI。手动运行时，也可通过 `publish_to_pypi=true` 启用上传。发布前应核对 PyPI 已有文件，已推送的标签不得移动。
+
+九个平台共配置 17 个 wheel，详见[平台与验证方式](PLATFORM_SUPPORT.md)。Linux x86、x86_64 和 ARM64 使用 `manylinux2014` 容器打包 Core 及 NSS/NSPR 依赖。ARMv7 在 QEMU 下使用 Bullseye armhf 容器，仅构建 cp39-abi3。各包的 glibc 下限以最终 wheel 标签和 `auditwheel show` 为准。本机编译时，宿主的 NSS/NSPR 可能提高 glibc 下限。
 
 Windows 构建前由 `tools/stage-windows-wheel.ps1` 把匹配架构的 `minicronet.dll` 放到 `chrome_client` 包目录中。ABI v8 起 ICU 数据已编入库中，不再携带 `icudtl.dat`（每个 Windows wheel 因此少 10.8 MB），Windows 系统 DLL 同样不随 wheel 携带。
 
@@ -37,7 +41,7 @@ macOS 10.12–12 上装成功，然后在 `import` 时 dlopen 失败——用户
 
 主绑定使用 `cp39-abi3`，Python 3.6–3.8 使用独立的 `bindings/python36`、PyO3 0.15.1 和 `cp36-abi3`。
 
-现代 wheel 的构建解释器必须 **>= 3.9**，这是 pyo3 0.30.1 的硬约束：`abi3-py39` 配上 3.7 解释器会直接报 "cannot set a minimum Python version 3.9 higher than the interpreter version 3.7"（`pyo3-build-config-0.30.1/src/impl_.rs:82-89`）。manylinux2014 镜像现在也只提供 CPython 3.9 及以上的 `/opt/python/cp3XX-cp3XX` 目录，原来的 `cp37-cp37m` 已经不存在，所以 Linux 全部改用 `/opt/python/cp39-cp39/bin/python3.9`。Linux 的两种 ABI3 wheel 都使用 Maturin 的 `latest` 版本和 CPython 3.9 构建，最低兼容版本仍由 `abi3-py36` feature 和 wheel 标签决定；实际导入和运行需在独立 Python 3.6 环境中验证。Linux ARM64 在原生 `ubuntu-24.04-arm` runner 上构建。
+现代 wheel 的构建解释器必须 **>= 3.9**，这是 pyo3 0.30.1 的硬约束：`abi3-py39` 配上 3.7 解释器会直接报 "cannot set a minimum Python version 3.9 higher than the interpreter version 3.7"（`pyo3-build-config-0.30.1/src/impl_.rs:82-89`）。manylinux2014 镜像现在也只提供 CPython 3.9 及以上的 `/opt/python/cp3XX-cp3XX` 目录，原来的 `cp37-cp37m` 已经不存在，所以 Linux 的非 ARMv7 任务改用 `/opt/python/cp39-cp39/bin/python3.9`。这些任务的两种 ABI3 wheel 都使用 Maturin 的 `latest` 版本和 CPython 3.9 构建，最低兼容版本仍由 `abi3-py36` feature 和 wheel 标签决定；实际导入和运行需在独立 Python 3.6 环境中验证。Linux ARM64 在原生 `ubuntu-24.04-arm` runner 上构建。
 
 ## Windows ARM64 的 Python 3.6 wheel
 
@@ -53,8 +57,8 @@ macOS 10.12–12 上装成功，然后在 `import` 时 dlopen 失败——用户
 
 maturin 0.14.17 这一侧无需额外参数：`BridgeModel::BindingsAbi3` 在 Windows 上看到 `PYO3_CROSS_LIB_DIR` 就伪造一个 `3.6` 的解释器配置（`build_options.rs`，日志是 `⚠️  Cross-compiling is poorly supported`），`target.rs` 的 `get_platform_tag` 对 `(Windows, Aarch64)` 返回 `win_arm64`，标签由 `cp{major}{minor}-abi3-{platform}` 生成。
 
-校验只到静态层面：`tools/assert-wheel-arch.ps1` 打开 wheel，读每个 `.pyd` / `.dll` 的 PE `Machine` 字段，要求全为 `ARM64`（0xAA64），并同时比对文件名里的 `cp36-abi3-win_arm64`——只比平台标签会让 cp39 的包混进 cp36 那一行，只比 PE 字段则抓不到标签写错。GitHub 没有 Windows ARM64 runner，这个 wheel 不会被真正加载；`docs/PLATFORM_SUPPORT.md` 里 Windows 一行「cross-build only」对它同样成立。
+校验只到静态层面：`tools/assert-wheel-arch.ps1` 打开 wheel，读每个 `.pyd` / `.dll` 的 PE `Machine` 字段，要求全为 `ARM64`（0xAA64），并同时比对文件名里的 `cp36-abi3-win_arm64`——只比平台标签会让 cp39 的包混进 cp36 那一行，只比 PE 字段则抓不到标签写错。当前工作流使用 Windows x64 runner 交叉编译 ARM64 wheel，未在 Windows ARM64 上验证导入和请求。
 
-这一行的现实收益要说清楚：Windows ARM64 的 CPython 只有 3.11 及以上的发行版，而 pip 在 3.11 上会把 `cp39-abi3-win_arm64` 排在 `cp36-abi3-win_arm64` 前面（标签优先级从高解释器版本往低排），所以今天没有任何解释器会选到这一行产出的包。它补齐的是矩阵的一半：其他每个平台都同时有 `cp36-abi3` 与 `cp39-abi3`，缺一半时「`bindings/python36` 覆盖 3.6–3.8」这句话在 Windows ARM64 上不成立。等到真出现 3.6–3.8 的 ARM64 解释器时，它已经在那里了。
+Windows ARM64 只有 Python 3.11 及以上的官方 CPython 发行版。常规安装时 pip 会优先选择 `cp39-abi3-win_arm64`，因此构建 `cp36-abi3-win_arm64` 并不代表有可用的原生 Python 3.6–3.8 环境。
 
 Alpine 不在本工作流中伪装成 glibc wheel。`musllinux` wheel 只有在准备好 musl 版 `libminicronet` 后才能增加对应 job；现有 glibc Core 不能放进 Alpine wheel。

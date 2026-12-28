@@ -162,6 +162,30 @@ def stable(values, label):
     return values[0]
 
 
+def h2_projection(records):
+    frames = [r['http2']['sent_frames'] for r in records]
+    for fs in frames:
+        require([f['frame_type'] for f in fs] == ['SETTINGS', 'WINDOW_UPDATE', 'HEADERS'],
+                'H2 frame order outside Core capability')
+    blocks = [fs[2]['headers'] for fs in frames]
+    for block in blocks:
+        pseudo = [(i, line.partition(': ')[0]) for i, line in enumerate(block) if line.startswith(':')]
+        require(pseudo == list(enumerate((':method', ':authority', ':scheme', ':path'))),
+                'H2 pseudo-header order outside Core capability')
+    # The Core can toggle the field, but its value and position follow the
+    # default request priority and Chromium's header serialization.
+    fields = stable([[line for line in block if line.partition(':')[0].strip().lower() == 'priority']
+                     for block in blocks], 'H2 Priority header')
+    require(len(fields) <= 1, 'duplicate H2 Priority header')
+    if fields:
+        require(fields[0] == 'priority: u=0, i', 'H2 Priority value outside Core capability')
+        require(all(block[-1] == fields[0] for block in blocks), 'H2 Priority must be last')
+    return {'settings': stable([fs[0]['settings'] for fs in frames], 'H2 SETTINGS'),
+            'window_increment': stable([fs[1]['increment'] for fs in frames], 'H2 WINDOW_UPDATE'),
+            'priority': stable([fs[2].get('priority') for fs in frames], 'H2 priority'),
+            'priority_header': fields}
+
+
 def header_projection(records, protocol, policy):
     blocks = [headers(record, protocol) for record in records]
     observed = []
@@ -237,20 +261,18 @@ def analyze(cell):
                 require(r['http_version'] == ('HTTP/1.1' if proto == 'h1' else 'h2'), 'protocol mismatch')
         projection = stable([tls_projection(r, proto) for r in records], proto + ': TLS stable fields')
         entropy([r['tls']['random' if proto == 'h3' else 'client_random'] for r in records], proto + ': client_random', 32)
+        orders = {tuple(n for n in map(ext_id, r['tls']['extensions'])
+                        if not grease(n) and (proto == 'h3' or n != 21)) for r in records}
+        require(len(orders) in (1, 6), proto + ': repeated partial extension permutation')
+        projection['random_extension_order'] = len(orders) == 6
         if proto != 'h3':
             entropy([r['tls']['session_id'] for r in records], proto + ': session_id', 32)
             projection['headers'], observed_languages = header_projection(records, proto, language_policy)
             if language_policy is not None:
                 projection['observed_accept_languages'] = observed_languages
             require(dict((n.lower(), v) for n, v in projection['headers']).get('user-agent') == records[0]['user_agent'], 'wire UA mismatch')
-            orders = [clean([ext_id(e) for e in r['tls']['extensions'] if ext_id(e) != 21]) for r in records]
-            projection['random_extension_order'] = len({canonical(o) for o in orders}) > 1
-            require(len({canonical(o) for o in orders}) in (1, 6), proto + ': repeated partial extension permutation')
             if proto == 'h2':
-                frames = [r['http2']['sent_frames'] for r in records]
-                projection['settings'] = stable([next(f['settings'] for f in fs if f['frame_type'] == 'SETTINGS') for fs in frames], 'H2 SETTINGS')
-                projection['window_increment'] = stable([next(f['increment'] for f in fs if f['frame_type'] == 'WINDOW_UPDATE') for fs in frames], 'H2 WINDOW_UPDATE')
-                projection['priority'] = stable([next(f for f in fs if f['frame_type'] == 'HEADERS').get('priority') for fs in frames], 'H2 priority')
+                projection.update(h2_projection(records))
         else:
             # Schemas 1/2 record DCID but not SCID or the request's encoded H3
             # HEADERS block. Presence of a similarly named synthesized field
@@ -267,6 +289,9 @@ def analyze(cell):
             # Only explicit collector fields qualify as observed; map keys never prove wire order.
             projection['quic_orig'] = stable([any(p.get('raw') == 'T1JJRw==' for p in r['reproduction']['quic']['transport_params'] if p['id'] == 12584) for r in records], 'QUIC ORIG')
             projection['legacy_version_information'] = stable([any(p['id'] == 0x4752 for p in r['reproduction']['quic']['transport_params']) for r in records], 'QUIC legacy version information')
+            projection['user_agent'] = stable([
+                any(p['id'] == 0x3129 for p in r['reproduction']['quic']['transport_params'])
+                for r in records], 'QUIC user_agent presence')
         rows[proto] = projection
         reports[proto] = {'count': 6, 'sha256': hashlib.sha256(raw).hexdigest(), 'stable': projection,
                           'unobserved': ([field for field, observed in
@@ -317,7 +342,7 @@ def analyze(cell):
     if h3['ciphers'] != [0x1301, 0x1302, 0x1303]:
         h3_reasons.append('captured QUIC cipher list differs from native TLS 1.3 advertisement (including duplicates)')
     # The Core does not emit the historical user_agent transport parameter.
-    if any(p['id'] == 0x3129 for p in json.loads((cell / 'h3/captures.json').read_text().splitlines()[0])['reproduction']['quic']['transport_params']):
+    if h3['user_agent']:
         h3_reasons.append('historical QUIC user_agent transport parameter is not implemented by the Core')
     if h1_has_trust_anchors:
         if 51764 not in h3['extensions']:
@@ -329,12 +354,16 @@ def analyze(cell):
             h3_reasons.append('H3 trust-anchor IDs differ from H1/H2')
     elif 51764 in h3['extensions']:
         h3_reasons.append('H3-only trust-anchor extension is not representable by the shared TLS profile')
+    # QUICHE's tls_client_handshaker.cc:117 always enables permutation. Fixed
+    # historical captures can only be retained when H3 is already unavailable.
+    require(bool(h3_reasons) or h3['random_extension_order'],
+            'Core QUIC requires randomized H3 extension order')
     require(h3['groups'] == h1['groups'] and h3['shares'] == h1['shares'], 'H3 groups/shares outside Core capability')
     ident = family + '_' + major
     result = {'id': ident, 'platform': platform, 'headers': h1['headers'],
               'runtime_supported': not runtime_reasons,
               'runtime_unavailable_reasons': runtime_reasons,
-              'priority': any(n.lower() == 'priority' for r in [json.loads((cell / 'h2/captures.json').read_text().splitlines()[0])] for f in r['http2']['sent_frames'] if f['frame_type'] == 'HEADERS' for n in [line.partition(': ')[0] for line in f['headers']]),
+              'priority': bool(h2['priority_header']),
               'h3_supported': not h3_reasons, 'h3_unavailable_reasons': h3_reasons,
               'evidence': 'capture-derived', 'protocols': reports,
               'unobserved_runtime_policies': ['TCP/proxy socket-pool randomization (Core default: false)', 'default QUIC attempt policy (Core default: false)', 'IPv6 temporary address changes (Core default: false)']}

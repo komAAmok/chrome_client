@@ -1,12 +1,19 @@
 # chrome_client 运行时并发 / 稳定性 / 指纹 / 速度 / 泄漏 审查
 
-## 当前复核范围（2026-12-25）
+## 当前复核范围（2026-12-28）
 
 本轮检查同步与异步 HTTP、WebSocket 的请求生命周期、回调、缓冲和取消。
 [项目状态](PROJECT_STATUS.md)记录修复及测试覆盖，[性能手册](PERF_TEST_AND_LEAK.md)
 给出了 CPU、吞吐、线程、分配和 fd 指标。等待路径以[同步](SYNC_CONCURRENCY.md)与
 [异步](ASYNC_CONCURRENCY.md)说明为准。下文保留早期 fork 与资源风险审查的现场记录，
 其中平台数、默认配置和待办描述对应当时的构建。
+
+| 并发场景 | 回归检查 |
+| --- | --- |
+| 多线程编辑同一会话的 Cookie | [Python 用例](../bindings/python/tests/test_cookie_request_cost.py)比较替换、删除和清空后的 jar 与下一次请求的 Cookie 头，并检查每个会话 Cookie 只删一次。 |
+| 多个 Rust Engine 克隆读取同一份 Cookie 存储 | [Rust 单元测试](../crates/minicronet/src/lib.rs)交替读取不同 URL 与完整列表，另用模拟回调检查容量增长、缩小和参数错误。 |
+| WebSocket 发送遇到关闭或取消 | [Core 探针](../core/source/profile_feature_probe.cc)分别核对未提交和已提交字节的归还，以及多个发送者共享上限时的准入。 |
+| Rust WebSocket 事件回调 panic | [回环测试](../crates/minicronet/tests/websocket_hook_panic.rs)让打开或消息回调 panic，确认消费者收到一次失败且本地对端观察到断开。 |
 
 ## 历史审查范围
 

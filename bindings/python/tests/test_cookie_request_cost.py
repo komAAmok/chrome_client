@@ -19,13 +19,15 @@ cookies, an empty one when not) is unchanged.
 """
 
 import json
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor, wait
+from unittest.mock import patch
 
 
 class _Server(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
         class Handler(BaseHTTPRequestHandler):
@@ -92,6 +94,67 @@ class _Server(unittest.TestCase):
 
 
 class PerRequestCookieCostTests(_Server):
+    def test_competing_edits_keep_the_jar_and_wire_in_sync(self):
+        import chrome_client
+
+        for operation in ("replace", "delete", "clear"):
+            with self.subTest(operation=operation), chrome_client.Session(
+                    trust_env=False) as session:
+                session.get(self.base + "/warm")
+                jar = session.cookies
+                paused = threading.Event()
+                resume = threading.Event()
+                started = threading.Event()
+                write = jar._write_through
+
+                def pause_first_write(cookie, source):
+                    if cookie.value == "first":
+                        paused.set()
+                        self.assertTrue(resume.wait(5))
+                    return write(cookie, source)
+
+                def edit():
+                    started.set()
+                    if operation == "replace":
+                        jar.set("k", "last", domain="127.0.0.1")
+                    elif operation == "delete":
+                        jar.delete("k")
+                    else:
+                        jar.clear()
+
+                with patch.object(jar, "_write_through", pause_first_write), \
+                        ThreadPoolExecutor(max_workers=2) as pool:
+                    first = pool.submit(jar.set, "k", "first", domain="127.0.0.1")
+                    try:
+                        self.assertTrue(paused.wait(5))
+                        second = pool.submit(edit)
+                        self.assertTrue(started.wait(5))
+                        # Give an unlocked competing write a chance to finish
+                        # before the first write reaches the Core.
+                        wait([second], timeout=0.1)
+                    finally:
+                        resume.set()
+                    first.result(timeout=5)
+                    second.result(timeout=5)
+                expected = "last" if operation == "replace" else None
+                self.assertEqual(jar.get("k"), expected)
+                self.assertEqual(self.wire_cookie(session.get(self.base + "/echo")),
+                                 "k=last" if expected else None)
+
+    def test_clear_session_cookies_deletes_each_discarded_cookie_once(self):
+        import chrome_client
+
+        with chrome_client.Session(trust_env=False) as session:
+            jar = session.cookies
+            jar.set("temporary", "v", domain="127.0.0.1")
+            jar.set("keep", "v", domain="127.0.0.1", discard=False)
+            session.get(self.base + "/warm")
+            with patch.object(jar, "_delete_through", wraps=jar._delete_through) as delete:
+                jar.clear_session_cookies()
+            self.assertEqual(jar.get_dict(), {"keep": "v"})
+            self.assertEqual(self.wire_cookie(session.get(self.base + "/echo")), "keep=v")
+            delete.assert_called_once_with("127.0.0.1", "/", "temporary")
+
     def test_a_plain_request_writes_nothing_to_the_store(self):
         """No per-request cookies means no store writes at all.
 

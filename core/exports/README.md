@@ -1,7 +1,7 @@
 # Core export definitions
 
-These three files are the platform-specific spelling of the same ABI v8
-symbol set. They must remain identical in membership and order:
+These files expose the same set of C ABI symbols. `tools/audit-abi.sh` checks
+membership after normalizing the platform spelling and sorting the names.
 
 - `minicronet.def` for Windows;
 - `minicronet.exports` for macOS;

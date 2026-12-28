@@ -119,11 +119,15 @@
 | 200 cookie | **17** | **352** |
 | 200 cookie + 每请求换配置 | 9 | 399 |
 
-修复：只有在调用方**真的传了 `cookies=`** 时才构造合并视图；每请求写回只写调用方
-新增的那些。requests 兼容面不变（`prepared._cookies` 仍是被请求时的合并视图，否则是
-空 jar）。
+普通请求复用已初始化的 store，访问 `prepared._cookies` 时才按需创建空 jar。
+传入非空 `cookies=` 时才构造合并视图。当前实现为此类请求单独创建 Engine，依次写入
+会话和请求的 Cookie，避免并发请求覆盖同名值。`discard_cookies=True` 则使用空的一次性
+Engine。两种请求都无法复用会话的连接，详见[兼容性说明](COMPATIBILITY_BOUNDARY.md)。
 
-回归测试：`bindings/python/tests/test_cookie_request_cost.py`（10 条，含变异验证）。
+同一会话的 `_cookie_lock` 就是 jar 的可重入锁。调用方执行单次替换、删除或清空时，
+锁覆盖 jar 修改、写回 store 和可能的回滚。响应吸收和首次填充 store 也使用这把锁。
+[回归测试](../bindings/python/tests/test_cookie_request_cost.py)暂停第一次写回，再让另一
+线程编辑同名 Cookie，最后同时核对 jar 和服务器读到的请求头。
 
 - 剩余开销：store 里 cookie 数从 0 涨到 177 时，单请求 p50 从 2.16 ms 涨到 3.88 ms。
   这是 Chromium `CookieMonster` 对每个请求做域名/路径匹配的固有成本，不是绑定层能消掉的；
@@ -276,7 +280,7 @@ count  top frame
 | 方向 | 实测结论 | 建议 |
 | --- | --- | --- |
 | **连接池 / 并行度** | 每 host 6 条是硬顶；多 host 或多 Engine 能线性放大（6 → 24） | 需要更高单 host 并发：上 HTTP/2；多目标：多 host 天然并行；需要更多独立池：不同 per-request 配置命中不同 Engine（`max_engines` 要 ≥ 用到的配置数） |
-| **cookie 开销** | 已修：200 cookie 场景 17 → 352 req/s | 长会话里别囤积无用 cookie；`discard_cookies=True` 会清空 store，代价已知 |
+| **cookie 开销** | 已修：200 cookie 场景 17 → 352 req/s | 长会话里避免累积无用 Cookie。`discard_cookies=True` 只隔离本次请求，会话 store 保留原值 |
 | **每请求换配置** | 每次重建一个 `URLRequestContext`（实测 40 请求 41 次 build） | 别把「按请求切换的配置」当免费参数（`docs/LESSONS.md` 29） |
 | **线程池参数化** | 本库无内部线程池；拐点由连接池与 Engine 数决定 | 调用方线程数配到「每 host 6 × host 数 × Engine 数」附近即可，再高只增 p99 |
 | **超时与重试退避** | 6 类故障全部按 deadline 终止，无挂起、无 fd 泄漏 | 一定要设 timeout；`RetryStrategy` 有 backoff/jitter，别用固定间隔 |

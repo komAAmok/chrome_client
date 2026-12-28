@@ -92,6 +92,48 @@ def mutate_cell(kind, cell):
                          if frame['frame_type'] == 'HEADERS')
             frame['priority']['weight'] = 147
         write_rows(cell, 'h2', path, rows)
+    elif kind in ('h3-order-repeat', 'h3-order-fixed', 'h3-user-agent-drift'):
+        path, rows = read_rows(cell, 'h3')
+        if kind == 'h3-user-agent-drift':
+            params = rows[-1]['reproduction']['quic']['transport_params']
+            if any(p['id'] == 0x3129 for p in params):
+                params[:] = [p for p in params if p['id'] != 0x3129]
+            else:
+                params.append({'id': 0x3129})
+        else:
+            order = {e['id']: i for i, e in enumerate(rows[0]['tls']['extensions'])}
+            for row in (rows[1:] if kind == 'h3-order-fixed' else rows[-1:]):
+                row['tls']['extensions'].sort(key=lambda e: order[e['id']])
+        write_rows(cell, 'h3', path, rows)
+    elif kind in ('h2-priority-value', 'h2-priority-position', 'h2-priority-duplicate',
+                  'h2-pseudo-order', 'h2-frame-order'):
+        path, rows = read_rows(cell, 'h2')
+        for row in rows:
+            frames = row['http2']['sent_frames']
+            block = next(f['headers'] for f in frames if f['frame_type'] == 'HEADERS')
+            if kind == 'h2-pseudo-order':
+                block[1], block[2] = block[2], block[1]
+            elif kind == 'h2-frame-order':
+                frames[0], frames[1] = frames[1], frames[0]
+            elif kind == 'h2-priority-value':
+                block[-1] = 'priority: u=1'
+            elif kind == 'h2-priority-position':
+                block[-2], block[-1] = block[-1], block[-2]
+            else:
+                block.append(block[-1])
+        write_rows(cell, 'h2', path, rows)
+    elif kind == 'h2-priority-header-drift':
+        path, rows = read_rows(cell, 'h2')
+        frame = next(frame for frame in rows[-1]['http2']['sent_frames']
+                     if frame['frame_type'] == 'HEADERS')
+        headers = frame['headers']
+        for index, line in enumerate(headers):
+            if line.partition(':')[0].strip().lower() == 'priority':
+                headers[index] = 'priority: u=1'
+                break
+        else:
+            headers.append('priority: u=1')
+        write_rows(cell, 'h2', path, rows)
     elif kind in ('trust-anchor-drift', 'missing-trust-anchor-payload'):
         path, rows = read_rows(cell, 'h2')
         for row in rows:
@@ -162,7 +204,8 @@ def main():
     kinds = ('wrong-family', 'wrong-platform', 'wrong-major', 'missing-protocol',
              'five-captures', 'duplicate-capture', 'repeated-random-field',
              'stable-tls-drift', 'header-order-drift', 'h1-h2-header-mismatch',
-             'h2-extra-extension', 'h2-priority-drift', 'false-scid-observation',
+             'h2-extra-extension', 'h2-priority-drift', 'h2-priority-header-drift',
+             'false-scid-observation',
              'wrong-product-token', 'stale-generated-table')
     cases = [(source, kind) for source in
              (SOURCE, BRAVE, RANDOMIZED, OPERA, OPERA.parents[1] / '76' / 'windows')
@@ -178,6 +221,10 @@ def main():
     cases.append((BRAVE.parents[1] / '121' / 'windows', 'missing-h3-settings'))
     cases.extend((source, kind) for source in (SOURCE, RANDOMIZED, BRAVE.parents[1] / '121' / 'windows')
                  for kind in ('all-h3-settings-missing', 'unsupported-h3-settings'))
+    cases.extend((source, kind) for source in (SOURCE, RANDOMIZED, OPERA)
+                 for kind in ('h2-priority-value', 'h2-priority-position', 'h2-priority-duplicate',
+                              'h2-pseudo-order', 'h2-frame-order', 'h3-order-repeat', 'h3-user-agent-drift'))
+    cases.extend((source, 'h3-order-fixed') for source in (SOURCE, BRAVE, OPERA.parents[1] / '86' / 'windows'))
     for source, kind in cases:
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory) / 'captures'
@@ -213,7 +260,16 @@ def main():
             if result.returncode == 0:
                 raise SystemExit('family mutation escaped gate: ' + kind)
             expected_reason = {
+                'h2-priority-value': 'H2 Priority value outside Core capability',
+                'h2-priority-position': 'H2 Priority must be last',
+                'h2-priority-duplicate': 'duplicate H2 Priority header',
+                'h2-pseudo-order': 'H2 pseudo-header order',
+                'h2-frame-order': 'H2 frame order',
+                'h3-order-fixed': 'Core QUIC requires randomized H3 extension order',
+                'h3-order-repeat': 'h3: repeated partial extension permutation',
+                'h3-user-agent-drift': 'QUIC user_agent presence differs between connections',
                 'h2-priority-drift': 'H2 HEADERS priority outside Core profile default capability',
+                'h2-priority-header-drift': 'H2 Priority header differs between connections',
                 'trust-anchor-drift': 'H1/H2 trust-anchor IDs differ beyond Core capability',
                 'missing-trust-anchor-payload': 'H1/H2 trust-anchor payload is unobserved',
             }.get(kind)

@@ -30,6 +30,7 @@ import calendar
 import copy
 import threading
 import time
+from functools import wraps
 from http import cookiejar as cookielib
 from http.cookiejar import Cookie
 from http.cookies import Morsel
@@ -264,6 +265,19 @@ def _replaces(existing, new):
     return _same_path(new.path, existing.path)
 
 
+def _locked_mutation(method):
+    """Keep a jar edit, its store calls and any rollback in one transaction.
+
+    CookieJar already acquires this RLock when extracting response cookies.
+    Caller edits need the same lock through the last write to the sink.
+    """
+    @wraps(method)
+    def locked(self, *args, **kwargs):
+        with self._cookies_lock:
+            return method(self, *args, **kwargs)
+    return locked
+
+
 class RequestsCookieJar(cookielib.CookieJar, MutableMapping):
     """``cookielib.CookieJar`` with the dict interface requests exposes.
 
@@ -301,6 +315,7 @@ class RequestsCookieJar(cookielib.CookieJar, MutableMapping):
 
 
     # -- mutation bookkeeping ------------------------------------------------
+    @_locked_mutation
     def set_cookie(self, cookie, *args, **kwargs):
         """Stores one cookie, exactly as ``cookielib`` would.
 
@@ -477,6 +492,7 @@ class RequestsCookieJar(cookielib.CookieJar, MutableMapping):
             except Exception:
                 pass
 
+    @_locked_mutation
     def clear(self, domain=None, path=None, name=None):
         """Removes cookies, writing the removal through to the sink.
 
@@ -539,11 +555,10 @@ class RequestsCookieJar(cookielib.CookieJar, MutableMapping):
         # an oversight.
         return cookielib.CookieJar.clear_expired_cookies(self)
 
+    @_locked_mutation
     def clear_session_cookies(self):
         self.revision += 1
-        for cookie in list(iter(self)):
-            if cookie.expires is None:
-                self._delete_through(cookie.domain, cookie.path, cookie.name)
+        # CookieJar calls our clear() once for every cookie marked discard.
         return cookielib.CookieJar.clear_session_cookies(self)
 
     # -- requests dict interface --------------------------------------------
@@ -553,6 +568,7 @@ class RequestsCookieJar(cookielib.CookieJar, MutableMapping):
         except KeyError:
             return default
 
+    @_locked_mutation
     def set(self, name, value, **kwargs):
         """Sets a cookie; ``value=None`` removes it, matching requests.
 
@@ -690,6 +706,7 @@ class RequestsCookieJar(cookielib.CookieJar, MutableMapping):
         """curl_cffi spelling of ``__delitem__`` with domain/path filters."""
         self.remove_cookie_by_name(name, domain=domain, path=path)
 
+    @_locked_mutation
     def remove_cookie_by_name(self, name, domain=None, path=None):
         removed = False
         for cookie in list(iter(self)):

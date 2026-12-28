@@ -80,6 +80,9 @@ class WebSocket final : public base::RefCountedThreadSafe<WebSocket> {
   // queued frame has been handed to the OS, so this is where the queue
   // accounting is released. It runs on the network thread.
   void OnSendQueueDrained();
+  void DiscardPendingSendReservations();
+  void DiscardSubmittedSendReservations();
+  void DiscardBatchReservations(const SendBatch& batch, size_t first);
 
   scoped_refptr<Engine> engine_;
   scoped_refptr<base::SequencedTaskRunner> callback_runner_;

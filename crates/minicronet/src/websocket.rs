@@ -137,7 +137,7 @@ impl WebSocketShared {
         }
     }
 
-    /// Returns true once if a local overflow requires cancelling the Core.
+    /// Returns true once if overflow or a panicking hook ended local consumption.
     fn push(&self, event: WebSocketEvent, terminal: bool) -> bool {
         let mut state = lock(&self.state);
         if state.terminal {
@@ -181,11 +181,11 @@ impl WebSocketShared {
             self.changed.notify_one();
         }
         wakeups.wake();
-        self.schedule_event(callback);
-        overflow
+        let hook_failed = self.schedule_event(callback);
+        overflow || hook_failed
     }
 
-    fn schedule_event(&self, callback: Option<Arc<dyn Fn() + Send + Sync>>) {
+    fn schedule_event(&self, callback: Option<Arc<dyn Fn() + Send + Sync>>) -> bool {
         // Neither executing nor dropping a host hook may hold the queue lock.
         if let Some(callback) = callback {
             // This runs on a Core callback thread. A panic here would unwind
@@ -194,7 +194,7 @@ impl WebSocketShared {
             // host process. Record the panic instead, and deliberately do not
             // re-invoke the hook -- it is the thing that just failed.
             if catch_unwind(AssertUnwindSafe(|| callback())).is_err() {
-                self.record_callback_panic();
+                let newly_terminal = self.record_callback_panic();
                 // Drop the broken hook so later callbacks stop re-running it.
                 let mut state = lock(&self.state);
                 if state
@@ -205,8 +205,10 @@ impl WebSocketShared {
                     // The local Arc keeps the hook alive until after unlock.
                     state.event_callback = None;
                 }
+                return newly_terminal;
             }
         }
+        false
     }
 
     /// Marks the socket failed because a Rust callback panicked, returning
@@ -533,27 +535,38 @@ fn release_callback_ref(user_data: *const WebSocketShared) {
     }
 }
 
+// Only the nonterminal Core callbacks need to cancel on local failure. Their
+// borrowed handle is valid until return, even if the consumer has dropped its
+// WebSocket. The eventual Core terminal callback releases the callback Arc.
+unsafe fn push_nonterminal(
+    user_data: *mut std::ffi::c_void,
+    websocket: *mut sys::mn_websocket_t,
+    event: impl FnOnce() -> WebSocketEvent,
+) {
+    let shared = unsafe { shared(user_data) };
+    let cancel =
+        catch_unwind(AssertUnwindSafe(|| shared.push(event(), false))).unwrap_or_else(|_| {
+            shared.callback_panicked();
+            true
+        });
+    if cancel {
+        unsafe { sys::mn_websocket_cancel(websocket) };
+    }
+}
+
 unsafe extern "C" fn on_open(
     user_data: *mut std::ffi::c_void,
-    _websocket: *mut sys::mn_websocket_t,
+    websocket: *mut sys::mn_websocket_t,
     protocol: *const i8,
     protocol_length: usize,
     extensions: *const i8,
     extensions_length: usize,
 ) {
-    let shared = unsafe { shared(user_data) };
-    if catch_unwind(AssertUnwindSafe(|| {
-        shared.push(
-            WebSocketEvent::Open {
-                protocol: copy_string(protocol, protocol_length),
-                extensions: copy_string(extensions, extensions_length),
-            },
-            false,
-        );
-    }))
-    .is_err()
-    {
-        shared.callback_panicked();
+    unsafe {
+        push_nonterminal(user_data, websocket, || WebSocketEvent::Open {
+            protocol: copy_string(protocol, protocol_length),
+            extensions: copy_string(extensions, extensions_length),
+        });
     }
 }
 
@@ -565,46 +578,26 @@ unsafe extern "C" fn on_message(
     data: *const u8,
     data_length: usize,
 ) {
-    let shared = unsafe { shared(user_data) };
-    if catch_unwind(AssertUnwindSafe(|| {
-        let message_type = match message_type {
-            sys::mn_websocket_message_type_t::MN_WEBSOCKET_MESSAGE_TEXT => MessageType::Text,
-            sys::mn_websocket_message_type_t::MN_WEBSOCKET_MESSAGE_BINARY => MessageType::Binary,
-            _ => MessageType::Continuation,
-        };
-        let overflow = shared.push(
-            WebSocketEvent::Message {
-                message_type,
-                final_fragment: final_fragment != 0,
-                data: copy_bytes(data, data_length),
+    unsafe {
+        push_nonterminal(user_data, websocket, || WebSocketEvent::Message {
+            message_type: match message_type {
+                sys::mn_websocket_message_type_t::MN_WEBSOCKET_MESSAGE_TEXT => MessageType::Text,
+                sys::mn_websocket_message_type_t::MN_WEBSOCKET_MESSAGE_BINARY => {
+                    MessageType::Binary
+                }
+                _ => MessageType::Continuation,
             },
-            false,
-        );
-        if overflow {
-            // The local failure stops consumption. The borrowed handle is
-            // valid for this callback, and the Core's terminal notification
-            // still releases the callback reference exactly once.
-            unsafe { sys::mn_websocket_cancel(websocket) };
-        }
-    }))
-    .is_err()
-    {
-        shared.callback_panicked();
+            final_fragment: final_fragment != 0,
+            data: copy_bytes(data, data_length),
+        });
     }
 }
 
 unsafe extern "C" fn on_closing(
     user_data: *mut std::ffi::c_void,
-    _websocket: *mut sys::mn_websocket_t,
+    websocket: *mut sys::mn_websocket_t,
 ) {
-    let shared = unsafe { shared(user_data) };
-    if catch_unwind(AssertUnwindSafe(|| {
-        shared.push(WebSocketEvent::Closing, false);
-    }))
-    .is_err()
-    {
-        shared.callback_panicked();
-    }
+    unsafe { push_nonterminal(user_data, websocket, || WebSocketEvent::Closing) };
 }
 
 unsafe extern "C" fn on_closed(

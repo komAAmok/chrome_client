@@ -34,6 +34,17 @@ int main() {
     queue.OnDrained();
     if (!queue.TryReserve(64, 64) || queue.TryReserve(1, 64)) return 24;
   }
+  // Terminal paths return accepted frames that never reached Chromium.
+  {
+    minicronet::WebSocketSendQueue queue;
+    if (!queue.TryReserve(32, 64) || !queue.TryReserve(32, 64)) return 26;
+    queue.DiscardReserved(32);
+    if (!queue.TryReserve(32, 64)) return 27;
+    queue.Submitted(32);
+    queue.DiscardSubmitted();
+    queue.DiscardReserved(32);
+    if (!queue.TryReserve(64, 64)) return 29;
+  }
   // Concurrent callers must share one admission decision at the byte limit.
   for (int round = 0; round < 32; ++round) {
     minicronet::WebSocketSendQueue queue;

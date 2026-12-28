@@ -39,6 +39,14 @@ behavior.
 - `Send`/`Sync` are implemented only for handles whose ABI contract is
   thread-safe; mutable callback state is protected by synchronization.
 
+## Cookie snapshots
+
+`Engine::cookies` returns owned cookies. Clones of one Engine share a lock
+from the count query through copying the strings from the Core's reusable
+view. Responses can still change the store between calls. If the buffer is
+too small, Rust retries with the larger count reported by Core. Other errors
+propagate to the caller. A subsequent read cannot invalidate an earlier result.
+
 ## Fixed uploads and timed WebSocket reads
 
 `Engine::request_with_body(config, bytes)` borrows a byte slice until request
@@ -51,6 +59,13 @@ even with `Duration::ZERO`. With an empty queue it returns `Err(Error::Timeout)`
 when the wait expires on a live socket and `Ok(None)` once the terminal queue
 has drained. A timeout leaves the socket usable. Blocking reads, `try_next` and
 `Stream` polling all release the queued byte count when they take an event.
+
+If a Rust event hook panics while handling `Open`, `Message` or `Closing` on
+a live stream, Rust removes the failed hook and cancels the Core socket.
+The consumer receives the queued events followed by a single `Failure` with
+`Error::CallbackPanic`. The Core's terminal callback releases its reference
+without adding a second terminal event. The [loopback tests](../crates/minicronet/tests/websocket_hook_panic.rs)
+check both the stream and the peer's disconnect after an open or message hook panics.
 
 ## Body consumption
 

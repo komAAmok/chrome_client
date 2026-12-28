@@ -385,10 +385,11 @@ MN_EXPORT mn_result_t MN_CALL mn_engine_create(const mn_engine_config_t *config,
 MN_EXPORT void MN_CALL mn_engine_retain(mn_engine_t *engine);
 MN_EXPORT void MN_CALL mn_engine_release(mn_engine_t *engine);
 
-/* One cookie, as a read-only view. The strings are owned by the Core and stay
- * valid only for the duration of the call that produced them; copy what you
- * keep. Cookies are written into a caller-provided array, which is why this is
- * a fill-a-buffer call rather than an array of borrowed pointers. */
+/* For mn_engine_cookies_get the caller owns the array. The Core owns the
+ * strings until the next cookies_get on the same handle (including a count
+ * query) or its final release. Serialize reads on that handle through the
+ * last string copy. For mn_engine_cookies_set the caller supplies the strings
+ * and keeps them valid for the duration of the call. */
 typedef struct mn_cookie {
   uint32_t size;
   uint32_t version;
@@ -425,9 +426,10 @@ typedef enum mn_cookie_same_site {
  * out_cookies, which the caller allocates for capacity entries. out_cookies may
  * be NULL when capacity is 0, which is how a caller asks for the count first.
  *
- * When the store holds more than capacity cookies this returns
- * MN_ERROR_INVALID_ARGUMENT and still writes the required count to out_count,
- * matching the out-param convention of the create functions.
+ * A zero capacity query returns MN_OK on a successful read. If a nonzero
+ * capacity is too small, the result is MN_ERROR_INVALID_ARGUMENT and the
+ * required count is written to out_count when supplied. The count may change
+ * between calls as responses update the store.
  *
  * These calls block until the CookieMonster has answered. Do not call them from
  * inside a Core callback: that callback runs on the same thread they wait on. */

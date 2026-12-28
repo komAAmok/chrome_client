@@ -337,8 +337,10 @@ void WebSocket::SendOnNetworkThread(scoped_refptr<SendBatch> batch) {
   }
   // closing_ prevents new admissions. Checking it here would discard sends
   // already accepted before CloseOnNetworkThread was queued.
-  for (auto& message : batch->data) {
+  for (size_t index = 0; index < batch->data.size(); ++index) {
+    auto& message = batch->data[index];
     if (terminal_.load() || !channel_) {
+      DiscardBatchReservations(*batch, index);
       return;
     }
     const size_t size = message.data.size();
@@ -347,12 +349,52 @@ void WebSocket::SendOnNetworkThread(scoped_refptr<SendBatch> batch) {
     }
     auto buffer = base::MakeRefCounted<net::VectorIOBuffer>(
         std::move(message.data));
-    [[maybe_unused]] auto state = channel_->SendFrame(
+    const auto state = channel_->SendFrame(
         true,
         message.type == MN_WEBSOCKET_MESSAGE_TEXT
             ? net::WebSocketFrameHeader::kOpCodeText
             : net::WebSocketFrameHeader::kOpCodeBinary,
         std::move(buffer), size);
+    // WebSocketChannel may delete itself synchronously while sending. Do not
+    // inspect or call it again after CHANNEL_DELETED, but return accounting
+    // for this batch's unsent suffix so those accepted reservations do not
+    // remain charged forever.
+    if (state == net::WebSocketChannel::CHANNEL_DELETED) {
+      if (max_send_queue_bytes_ != 0) {
+        send_queue_.DiscardSubmitted();
+      }
+      DiscardBatchReservations(*batch, index + 1);
+      return;
+    }
+  }
+}
+
+void WebSocket::DiscardBatchReservations(const SendBatch& batch, size_t first) {
+  if (max_send_queue_bytes_ == 0) {
+    return;
+  }
+  for (size_t index = first; index < batch.data.size(); ++index) {
+    send_queue_.DiscardReserved(batch.data[index].data.size());
+  }
+}
+
+void WebSocket::DiscardPendingSendReservations() {
+  scoped_refptr<SendBatch> pending;
+  {
+    base::AutoLock guard(send_lock_);
+    pending = std::move(pending_sends_);
+  }
+  if (pending) {
+    DiscardBatchReservations(*pending, 0);
+    // The already-posted task still owns this batch. Clearing its data makes
+    // that task a harmless no-op and prevents a second subtraction.
+    pending->data.clear();
+  }
+}
+
+void WebSocket::DiscardSubmittedSendReservations() {
+  if (max_send_queue_bytes_ != 0) {
+    send_queue_.DiscardSubmitted();
   }
 }
 
@@ -370,6 +412,8 @@ void WebSocket::CancelOnNetworkThread() {
   timeout_timer_.Stop();
   opened_.store(false);
   closing_.store(true);
+  DiscardPendingSendReservations();
+  DiscardSubmittedSendReservations();
   messages_.clear();
   channel_.reset();
   auto callback = callbacks_.on_failure;
@@ -522,6 +566,8 @@ void WebSocket::OnClosed(bool was_clean,
   timeout_timer_.Stop();
   opened_.store(false);
   closing_.store(true);
+  DiscardPendingSendReservations();
+  DiscardSubmittedSendReservations();
   messages_.clear();
   channel_.reset();
   auto callback = callbacks_.on_closed;
@@ -561,6 +607,8 @@ void WebSocket::CompleteFailure(mn_result_t result,
   timeout_timer_.Stop();
   opened_.store(false);
   closing_.store(true);
+  DiscardPendingSendReservations();
+  DiscardSubmittedSendReservations();
   messages_.clear();
   channel_.reset();
   auto callback = callbacks_.on_failure;

@@ -16,7 +16,7 @@ from chrome_client import Session
 
 with Session(impersonate="chrome_155") as session:
     response = session.get("https://example.com")
-    print(response.status_code, response.http_version, response.json())
+    print(response.status_code, response.http_version, response.text[:80])
 ```
 
 ```bash
@@ -25,14 +25,18 @@ python -m pip install chrome-client
 
 ## 平台
 
-Core 产物随包发布（九个目标，ABI 当前 v20）；扩展启动时按当前解释器选择其中之一，不需要额外的系统依赖。
+仓库提供九个目标的 Core 产物，ABI 当前 v20。每个 wheel 随附对应目标的 Core 库。
 
-| 操作系统 | Core 目标 | Python 3.9–3.15 | Python 3.6–3.8 | 备注 |
+下表列出 GitHub Actions 的 wheel 构建配置。Linux x86_64 会额外安装并运行现代 wheel。其余目标的检查范围见[平台验证记录](https://github.com/komAAmok/chrome_client/blob/main/docs/PLATFORM_SUPPORT.md)。
+
+| 操作系统 | Core 目标 | 现代 wheel | 兼容 wheel | 备注 |
 | --- | --- | --- | --- | --- |
-| Linux | x86 (`i686`)、x86_64、ARM64 | ✓ | ✓ | 独立 abi3 扩展 |
-| Linux | ARMv7（hard-float, NEON） | — | — | Core 已构建，wheel 未做运行时验证 |
-| Windows | x86、x86_64、ARM64 | ✓ | x86/x86_64 ✓ | DLL 随 wheel |
-| macOS | x86_64、ARM64 | ✓ | ✓ | dylib 按架构匹配 |
+| Linux | x86 (`i686`)、x86_64、ARM64 | cp39-abi3 | cp36-abi3 | glibc |
+| Linux | ARMv7（hard-float, NEON） | cp39-abi3 | — | 仅静态验证 |
+| Windows | x86、x86_64、ARM64 | cp39-abi3 | cp36-abi3 | ARM64 没有官方 Python 3.6–3.8 解释器 |
+| macOS | x86_64、ARM64 | cp39-abi3 | cp36-abi3 | macOS 13 及以上 |
+
+Python 3.9–3.15 优先选用现代 wheel，3.6–3.8 需要兼容 wheel。
 
 ## 功能总览
 
@@ -63,14 +67,14 @@ Core 产物随包发布（九个目标，ABI 当前 v20）；扩展启动时按�
 import chrome_client as requests
 
 response = requests.get(
-    "https://example.com/api",
+    "https://example.com/",
     params={"page": 1},
-    headers={"Accept": "application/json"},
+    headers={"Accept": "text/html"},
     impersonate="chrome_155",
     timeout=15,
 )
 response.raise_for_status()
-print(response.status_code, response.reason, response.json())
+print(response.status_code, response.reason, response.text[:80])
 ```
 
 `Session` 与 `requests.Session` 同形：`headers`、`params`、`cookies`、`proxies`、
@@ -102,15 +106,18 @@ with Session() as session:
 
     session.cookies.set("consent", "1", domain="example.com", path="/")
     session.cookies.update({"a": "1"})
-    del session.cookies["sid"]                     # 改动会写回 Core 的 cookie store
+    del session.cookies["consent"]                     # 改动会写回 Core 的 cookie store
 
     session.get("https://example.com/private")
 ```
 
-`cookies={...}` 只作用于这一次请求，同名值在该请求结束后还原成会话里的值。
-除了 `close()` 之外没有别的清理动作：`Session` 就是一个 Chromium
-`URLRequestContext`（线程、socket 池、DNS 缓存、TLS 会话缓存），同一个 `Session`
-内的请求共享它。
+多线程修改同一个会话的 Cookie 时，每次修改都会持锁到写回 Chromium 存储完成。
+`clear_session_cookies()` 按 `discard=True` 标记清理会话 Cookie。显式设置
+`discard=False` 的 Cookie 即使没有过期时间也会保留。
+
+单次请求传入非空的 `cookies={...}` 时，使用一次性 Engine，并发请求可以分别覆盖同名值。
+`discard_cookies=True` 也使用独立 Engine，从空存储开始，不改会话的 Cookie。
+这两种请求都无法复用会话已有的连接池、TLS 会话和 HTTP 缓存。
 
 ```python
 with Session(impersonate="chrome_151") as session:
@@ -123,9 +130,9 @@ with Session(impersonate="chrome_151") as session:
     # 只列出非默认字段，所以在别的机器上 accept_language 可能是别的值或不存在
 ```
 
-`stats` 里的 `builds` 增长表示每次请求都在换传输上下文；`hits` 才代表连接、TLS
-会话与 HTTP/2/3 会话池被真正复用。`binding(url)` 返回这条请求将要使用的
-（profile、代理、校验策略）组合，相等的两个请求共用一个上下文。
+会话按 profile、代理、TLS 校验策略等配置缓存 Engine。`binding(url)` 显示访问该 URL 时
+使用的配置。`stats` 里的 `builds` 统计新建的 Engine，`hits` 统计 Engine 缓存命中次数。
+命中时 Chromium 可复用已有连接池，仍可能新建连接。
 
 ### 代理
 
@@ -141,7 +148,9 @@ session.get("https://example.com", proxy="socks5://127.0.0.1:1080")   # 单次�
 `proxy=` 优先；`NO_PROXY`/`HTTP_PROXY`/`HTTPS_PROXY` 在 `trust_env=True`（默认）时生效。
 支持 `http://`、`https://`、`socks4://`、`socks5://`、`socks5h://`、`quic://` 与
 Chromium 原生规则语法（`http=h:p`、`http=h:p;https=h:p`、逗号分隔的回退列表、
-`direct://`）。多跳用 `proxy_chain="socks5://a:1080,http://b:8080"`。
+`direct://`）。`proxy_chain="socks5://a:1080,http://b:8080"` 按顺序列出单跳备选代理。
+Core 不支持多跳串联。`trust_env=True` 时，会话首次读取代理环境变量后会缓存快照。
+修改环境变量后需新建会话才能使用新配置。
 
 代理是 Engine 级设置：换代理会换一个 Engine。会话默认最多保留 20 个 Engine
 （`max_engines=20`），覆盖已测量的 20 节点轮换池；更大的池仍应把它设到不小于池大小，
@@ -165,15 +174,23 @@ Session(impersonate="opera_142")           # Opera 142 Windows capture-derived c
 收录的 profile"，一旦新增 profile 调用方的指纹就会在无人要求的情况下改变，因此抛
 `ImpersonateError`。范围外的版本、以及 Safari/Firefox 等未登记目标同样
 抛错。`available_profiles()` 返回 74 个 Chrome id、56 个 Edge id、63 个 Brave id 和 67 个 Opera id。Edge 105–113 仅保留采集证据：每条 H1/H2 抓包都重复列出 cipher ID 4866，Core 无法原样发送，因此 `runtime_supported=false`，所有协议的 Engine 创建均拒绝；可运行范围为 Edge 95–104、114–159。
+
+强制 HTTP/3 时，Chrome 可选 93–159，Windows 身份下 Edge 可选 100–104、114–159，Brave 可选 97–159，Opera 可选 86–135。Edge 95–99 需要 Core 尚未实现的历史 QUIC `user_agent` 参数，只能使用 H1/H2。
+
 Brave 按 Chromium major 编号，产品版本单独记录；`brave_121` 使用补充文件中的完整 H3 观测。
 Opera id 按 Opera 产品大版本编号，并对应 UA 中的 `OPR/` token；它与 UA 里的 `Chrome/` Chromium major 不必相同。
 
-`platform` 是 profile 之上的第二轴。不传时默认 Windows——Chrome 的 74 个 profile 以及 Edge 95–159、Brave 97–159、Opera 76–142 的抓包都来自
-Windows 桌面，所以不传就与抓包逐字节一致；`platform="linux"` 换成该版本有头 Linux
-抓包的 exact 身份：UA 组 `X11; Linux x86_64`、两品牌 `sec-ch-ua`（没有 `Google Chrome`）、
-`Accept-Language: en-US,en;q=0.9`。HTTP/2 帧层唯一的平台差异是 `chrome_106`：Windows
-发 `SETTINGS_ENABLE_PUSH`，Linux 不发，107 起两个平台都发。`platform="auto"` 跟随宿主。
-`platform="macos"` 目前只是把 UA 组与 `sec-ch-ua-platform` 改成 macOS，没有 macOS 抓包。
+默认身份为 Windows。`platform="auto"` 跟随宿主。Edge、Brave 和 Opera 只有 Windows
+抓包，选择 Linux 或 macOS 身份会报错。
+
+Chrome 的 `platform="linux"` 使用该版本有头 Linux 抓包的身份，包括 UA 组
+`X11; Linux x86_64`、两品牌 `sec-ch-ua` 和 `Accept-Language: en-US,en;q=0.9`。
+`chrome_106` 的 Windows 身份发送 `SETTINGS_ENABLE_PUSH`，Linux 身份省略，107 起
+两者都发送。`platform="macos"` 只改变 UA 组与 `sec-ch-ua-platform`，尚无 Chrome macOS 抓包。
+
+HTTP/2 下，命名 profile 默认使用导航请求的流权重 256，即使该版本抓包里没有
+`Priority` 请求头。裸传输（`impersonate=""`）的默认权重为 147。显式传入
+`priority="low"` 会将流权重改为 183。
 
 TLS ClientHello、ALPN、HTTP/2 设置与优先级、HTTP/3 传输参数、默认请求头全部来自所选
 profile——这也是 `ja3=`/`akamai=`/`perk=` 不存在的原因：接受一个 JA3 字符串却仍发
@@ -182,8 +199,8 @@ Chromium 的 ClientHello，等于谎报保真度。`extra_fp` 只保留 `header_
 
 ### 请求头
 
-默认请求头来自 profile 自己的抓包，与那一版 Chrome 逐字节一致（顺序也一致）。
-`impersonate=""` 时一个都不注入。
+导航请求的默认头和排列顺序来自所选 profile 的抓包。部分 Brave 版本的 `Accept-Language`
+权重随站点变化。`impersonate=""` 关闭 profile 请求头注入。
 
 ```python
 session.get(url, headers={"X-Trace": "1"})            # 追加/覆盖
@@ -376,8 +393,10 @@ async def main():
 
 - **元数据**：`close_code`、`close_reason`、`subprotocol`；被对端关闭时 `recv()`
   抛 `WebSocketClosed`，异常上也带 `.code`/`.reason`。
-- **发送队列上限**：`max_send_queue_bytes=...` 限制"已接受但还没写进 socket"的字节数，
-  超出的 `send()` 抛 `WebSocketBackpressure`，不关连接，排空后重试即可。默认不设上限。
+- **发送队列上限** `max_send_queue_bytes` 同时计入等待发送的字节和已交给 Chromium
+  但尚未收到排空通知的字节，默认不限。超额时 `send()` 抛 `WebSocketBackpressure`，
+  连接保持打开。单条消息在限额内时可等队列排空后重试。取消、失败或关闭后，Core 释放
+  剩余配额，连接不再接受发送。
 - **关闭握手期限**：`close_timeout=...` 是 `close()` 后等待对端 close 帧的秒数，
   默认用 Chromium 自己的 60 s。
 - **接收队列上限**（异步）：`max_queue_events`、`max_queue_bytes`，在
@@ -400,7 +419,7 @@ async def main():
 
 ```python
 with Session(impersonate="chrome_155") as session:
-    session.get(url, timeout=(5, 15))
+    session.get(url, timeout=15)
 ```
 
 ## 兼容边界

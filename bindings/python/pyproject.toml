@@ -4,6 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "chrome-client"
+dynamic = ["version"]
 description = "Chromium Core HTTP/WebSocket client"
 readme = "../../README.md"
 # This wheel is cp39-abi3 (pyo3 0.30.1, whose minimum supported Python is 3.9),

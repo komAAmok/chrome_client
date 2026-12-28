@@ -1,7 +1,7 @@
 # Build layout
 
-Chromium is built outside this repository. This repository stores only the
-audited Core ABI header, platform binaries, manifests, and language bindings.
+Chromium is built outside this repository. This repository stores Core sources
+and patches, the ABI header, binaries, manifests, bindings and profile evidence.
 
 For local Core selection:
 
@@ -27,8 +27,10 @@ export tables can be checked without a Chromium checkout:
 tools/audit-abi.sh
 ```
 
-Rust checks are independent of the native Core, while real Linux x86_64
-smoke tests require the staged Core and its runtime loader path:
+Rust type checks do not load the native Core. Linux x86_64 tests need the staged
+Core on the loader path. The WebSocket hook tests also start a local Python 3
+peer. The Python H2 readback test requires OpenSSL, ALPN and either Python
+`hpack` or system `libnghttp2`.
 
 ```sh
 cargo check --workspace --all-targets
@@ -42,10 +44,16 @@ All nine platform scripts need a pinned Chromium checkout; `tools/core-paths.sh`
 resolves it from `CHROMIUM_SRC`, a sibling `../chromium/src`, or
 `$HOME/chromium/src`.
 
-```sh
-tools/build-core-linux-x86_64.sh
-tools/build-core-macos-arm64.sh
-tools/build-core-windows-x86_64.sh
+Run the scripts sequentially because they sync into the same checkout. To
+rebuild all nine targets, run the following from the repository root in Bash.
+
+```bash
+set -e
+source tools/core-paths.sh
+export CHROMIUM_SRC="$(resolve_chromium_src)"
+for script in tools/build-core-*.sh; do
+  "$script"
+done
 ```
 
 `tools/build-core-linux-armv7.sh` is the one script whose sysroot is not
@@ -63,18 +71,55 @@ build, and the armhf sysroot is hard-float; leaving the default would mix two
 ABIs in one link.
 
 Each script syncs the Core sources, builds, strips, audits, and leaves the
-artifact in `$CHROMIUM_SRC/out/MiniCronet-<target>/`. Installing into the
-repository is a separate step:
+artifact under `$CHROMIUM_SRC/out/`. Windows directories use `MiniCronet-win-*`
+with the target architecture as the suffix. Install the outputs in the same shell.
 
 ```sh
 python3 tools/install-core-binaries.py \
-  --abi-version "$(cat core/abi/ABI_VERSION)" --chromium-src <checkout>
+  --abi-version "$(cat core/abi/ABI_VERSION)" --chromium-src "$CHROMIUM_SRC"
 tools/audit-core-binaries.sh
+python3 tools/audit-core-source-fingerprint.py
+python3 tools/audit-core-payloads.py
+python3 tools/record-core-build-args.py --check
 ```
 
 A version bump requires a rebuild of every platform: `audit-core-binaries.sh`
 reads the `minicronet/<version>` marker out of each artifact's bytes and fails
 when it disagrees with the workspace version.
+
+## Version and Python artifacts
+
+After changing the root workspace version, use `python3 tools/version.py` to
+synchronize `bindings/python36/Cargo.toml` and the facade's `__version__`.
+Refresh both Cargo lockfiles. Both Python projects use Cargo's version for
+their dynamic version metadata. Run `tools/audit-pypi-metadata.sh` before packaging.
+
+On Linux x86_64, use a fresh Cargo target directory for wheel repair to keep
+the native modules used for source-tree tests separate from the packaged ones.
+
+```bash
+set -e
+version=$(python3 tools/version.py)
+export LD_LIBRARY_PATH="$PWD/core/binaries/linux-x86_64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export MINICRONET_REQUIRE_NATIVE=1
+wheel_dir="$PWD/dist/$version/linux-x86_64"
+work=$(mktemp -d)
+for binding in python python36; do
+  CARGO_TARGET_DIR="$work/$binding" maturin build --release --locked \
+    --manifest-path "bindings/$binding/Cargo.toml" --out "$wheel_dir"
+done
+python3 tools/verify-release-wheel.py --dist "$wheel_dir" --tag "v$version" --core-target linux-x86_64
+mkdir -p bindings/python36/dist
+cp "$wheel_dir"/*-cp36-*.whl bindings/python36/dist/
+cargo build --release --locked --workspace --examples --lib
+cargo build --release --locked --manifest-path bindings/python36/Cargo.toml
+PYTHONPATH=bindings/python python3 tools/audit-python36-artifact.py
+```
+
+Check that the artifact audit names the new wheel. It selects the newest file
+in `bindings/python36/dist/` by modification time. The local glibc floor depends
+on the host libraries. The [GitHub workflow](GITHUB_WHEELS.md) builds the
+distribution matrix separately.
 
 ## Runtime scheduler tuning
 

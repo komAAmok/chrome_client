@@ -142,6 +142,12 @@ by default). Overflow cancels the socket and queues a `WebSocketError`. The
 handshake's selected subprotocol is stored separately. If Core rejects a close
 request, the live connection can still receive events.
 
+The optional `max_send_queue_bytes` limit covers outgoing payloads waiting for
+the network thread as well as those still being written by Chromium. A successful
+send queues the message. A successful local close schedules the handshake after
+those sends and rejects further messages. Cancellation, failure or peer closure
+can interrupt a queued write. See the [Core contract](ABI.md).
+
 ### Engine-level settings become an Engine choice
 
 `impersonate`, `proxy`, `verify`, `http_version`, `user_agent`,
@@ -159,6 +165,13 @@ Engine. ABI v9 exposed the store through `mn_engine_cookies_get`, `_set`,
 `session.cookies` and mirrors cookies from the final response and redirect hops.
 `response.cookies` is specific to one response. Empty response jars are created
 on demand and are never shared between responses.
+
+Within one session, `set`, `set_cookie`, `delete` and `clear` use the same
+reentrant lock as response processing and initial store writes. Each edit holds
+the lock through its store calls and any rollback. A sequence of separate edits
+can still interleave with another thread's edits. `clear_session_cookies()`
+removes each cookie marked `discard=True` once and keeps entries explicitly
+marked `discard=False` even when they have no expiry.
 
 When a request selects a new Engine, the session seeds its store from the jar.
 The slot becomes ready only after the last write completes. This lets concurrent
