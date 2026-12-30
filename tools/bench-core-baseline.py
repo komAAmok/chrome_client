@@ -300,6 +300,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", help="write the JSON report to this path")
     parser.add_argument("--requests", type=int, default=200)
+    parser.add_argument("--mode", choices=("both", "sync", "async"),
+                        default="both",
+                        help="concurrency mode(s) to measure; each invocation"
+                             " can isolate one mode in its own process")
     parser.add_argument("--sync-levels", type=int, default=[8, 32], nargs="+")
     parser.add_argument("--async-levels", type=int, default=[32, 128], nargs="+")
     parser.add_argument("--stream-chunks", type=int, default=1024)
@@ -312,6 +316,9 @@ def main():
     parser.add_argument("--engines", type=int, default=1,
                         help="number of Engine instances used by concurrency cases")
     parser.add_argument("--skip-isolation", action="store_true")
+    parser.add_argument("--concurrency-only", action="store_true",
+                        help="skip sequential and stream cases; run only the"
+                             " configured sync/async concurrency levels")
     parser.add_argument("--single-url-concurrency", action="store_true",
                         help="point every concurrent request at one URL to "
                              "measure HttpCache same-key serialization")
@@ -329,6 +336,10 @@ def main():
     # so setting it here keeps the benchmark self-contained and reproducible.
     os.environ["MINICRONET_CORE_SHARDS"] = str(args.core_shards)
 
+    try:
+        load_average = list(os.getloadavg())
+    except (AttributeError, OSError):
+        load_average = None
     report = {
         "native_module": chrome_client._python_impl._native.__name__,
         "python": sys.version.split()[0],
@@ -340,22 +351,35 @@ def main():
         "core_shards": args.core_shards,
         "max_sockets_per_group": args.max_sockets_per_group,
         "engines": args.engines,
+        "mode": args.mode,
+        "machine": {
+            "logical_cpus": os.cpu_count(),
+            "load_average_1m_5m_15m": load_average,
+            "affinity_cpus": (
+                len(os.sched_getaffinity(0))
+                if hasattr(os, "sched_getaffinity") else None),
+        },
     }
     with fixture() as base_url:
         report["server"] = base_url
         small = base_url + "/small?size=1024"
-        report["sync_sequential_1kib"] = sync_sequential(
-            small, args.requests, args.max_sockets_per_group)
-        for mode, levels in (("sync", args.sync_levels), ("async", args.async_levels)):
+        if not args.concurrency_only:
+            report["sync_sequential_1kib"] = sync_sequential(
+                small, args.requests, args.max_sockets_per_group)
+        modes = (("sync", args.sync_levels), ("async", args.async_levels))
+        if args.mode != "both":
+            modes = tuple(item for item in modes if item[0] == args.mode)
+        for mode, levels in modes:
             for level in levels:
                 report["%s_concurrency_%d" % (mode, level)] = concurrent_requests(
                     small, args.requests, level, args.single_url_concurrency,
                     asynchronous=mode == "async",
                     max_sockets_per_group=args.max_sockets_per_group,
                     engines=args.engines)
-        report["stream_throughput_64mib"] = stream_throughput(
-            base_url + "/stream?chunks=%d&size=65536" % args.stream_chunks,
-            64 * 1024, args.max_sockets_per_group)
+        if not args.concurrency_only:
+            report["stream_throughput_64mib"] = stream_throughput(
+                base_url + "/stream?chunks=%d&size=65536" % args.stream_chunks,
+                64 * 1024, args.max_sockets_per_group)
         if not args.skip_isolation:
             report["stalled_consumer_isolation"] = stalled_consumer_isolation(
                 base_url, args.probes, args.probe_timeout,

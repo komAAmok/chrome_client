@@ -1,0 +1,321 @@
+{
+  "date": "2026-12-30",
+  "purpose": "Evaluate whether the current Engine-to-runner shard setting has stable loopback benefit; each sync/async measurement ran in its own process. Not a production or wire-fingerprint claim.",
+  "workload": {
+    "requests_per_cell": 768,
+    "sync_concurrency": 64,
+    "async_concurrency": 128,
+    "url_keys": "unique",
+    "engines": [
+      1,
+      4
+    ],
+    "shards": [
+      1,
+      4
+    ],
+    "rounds": 3,
+    "order": "forward, reverse, forward",
+    "fixture": "tools/bench-core-baseline.py child-process HTTP/1.1 loopback",
+    "max_sockets_per_group": 0,
+    "mode_processes": "separate invocation for sync and async"
+  },
+  "environment": {
+    "python": "3.12.3",
+    "core_version": "0.2.26",
+    "abi_version": 20,
+    "machine": "Linux x86_64",
+    "logical_cpus": 8,
+    "affinity_cpus": 8
+  },
+  "summary": [
+    {
+      "engines": 1,
+      "shards": 1,
+      "sync_qps_median": 4463.0,
+      "async_qps_median": 5324.3,
+      "sync_p99_ms_median": 12.91,
+      "async_p99_ms_median": 28.17,
+      "sync_cpu_ms_median": 0.417,
+      "async_cpu_ms_median": 0.369,
+      "samples": [
+        {
+          "pair": 1,
+          "engines": 1,
+          "shards": 1,
+          "sync_qps": 4239.0,
+          "sync_p99_ms": 12.91,
+          "sync_cpu_ms": 0.436,
+          "machine": {
+            "affinity_cpus": 8,
+            "load_average_1m_5m_15m": [
+              2.716796875,
+              2.74560546875,
+              3.232421875
+            ],
+            "logical_cpus": 8
+          },
+          "async_qps": 5186.5,
+          "async_p99_ms": 28.17,
+          "async_cpu_ms": 0.373
+        },
+        {
+          "pair": 2,
+          "engines": 1,
+          "shards": 1,
+          "sync_qps": 4463.0,
+          "sync_p99_ms": 15.62,
+          "sync_cpu_ms": 0.417,
+          "machine": {
+            "affinity_cpus": 8,
+            "load_average_1m_5m_15m": [
+              2.60595703125,
+              2.720703125,
+              3.21875
+            ],
+            "logical_cpus": 8
+          },
+          "async_qps": 5324.3,
+          "async_p99_ms": 28.88,
+          "async_cpu_ms": 0.369
+        },
+        {
+          "pair": 3,
+          "engines": 1,
+          "shards": 1,
+          "sync_qps": 4634.9,
+          "sync_p99_ms": 11.93,
+          "sync_cpu_ms": 0.408,
+          "machine": {
+            "affinity_cpus": 8,
+            "load_average_1m_5m_15m": [
+              2.60595703125,
+              2.720703125,
+              3.21875
+            ],
+            "logical_cpus": 8
+          },
+          "async_qps": 5623.4,
+          "async_p99_ms": 24.35,
+          "async_cpu_ms": 0.353
+        }
+      ]
+    },
+    {
+      "engines": 1,
+      "shards": 4,
+      "sync_qps_median": 3658.9,
+      "async_qps_median": 5328.9,
+      "sync_p99_ms_median": 16.38,
+      "async_p99_ms_median": 28.29,
+      "sync_cpu_ms_median": 0.49,
+      "async_cpu_ms_median": 0.37,
+      "samples": [
+        {
+          "pair": 1,
+          "engines": 1,
+          "shards": 4,
+          "sync_qps": 3959.9,
+          "sync_p99_ms": 19.43,
+          "sync_cpu_ms": 0.463,
+          "machine": {
+            "affinity_cpus": 8,
+            "load_average_1m_5m_15m": [
+              2.716796875,
+              2.74560546875,
+              3.232421875
+            ],
+            "logical_cpus": 8
+          },
+          "async_qps": 5408.2,
+          "async_p99_ms": 29.16,
+          "async_cpu_ms": 0.37
+        },
+        {
+          "pair": 2,
+          "engines": 1,
+          "shards": 4,
+          "sync_qps": 3480.5,
+          "sync_p99_ms": 16.29,
+          "sync_cpu_ms": 0.506,
+          "machine": {
+            "affinity_cpus": 8,
+            "load_average_1m_5m_15m": [
+              2.6591796875,
+              2.73291015625,
+              3.2255859375
+            ],
+            "logical_cpus": 8
+          },
+          "async_qps": 5328.9,
+          "async_p99_ms": 28.18,
+          "async_cpu_ms": 0.36
+        },
+        {
+          "pair": 3,
+          "engines": 1,
+          "shards": 4,
+          "sync_qps": 3658.9,
+          "sync_p99_ms": 16.38,
+          "sync_cpu_ms": 0.49,
+          "machine": {
+            "affinity_cpus": 8,
+            "load_average_1m_5m_15m": [
+              2.60595703125,
+              2.720703125,
+              3.21875
+            ],
+            "logical_cpus": 8
+          },
+          "async_qps": 4882.5,
+          "async_p99_ms": 28.29,
+          "async_cpu_ms": 0.39
+        }
+      ]
+    },
+    {
+      "engines": 4,
+      "shards": 1,
+      "sync_qps_median": 4158.6,
+      "async_qps_median": 4986.3,
+      "sync_p99_ms_median": 13.34,
+      "async_p99_ms_median": 38.83,
+      "sync_cpu_ms_median": 0.457,
+      "async_cpu_ms_median": 0.397,
+      "samples": [
+        {
+          "pair": 1,
+          "engines": 4,
+          "shards": 1,
+          "sync_qps": 4158.6,
+          "sync_p99_ms": 16.39,
+          "sync_cpu_ms": 0.457,
+          "machine": {
+            "affinity_cpus": 8,
+            "load_average_1m_5m_15m": [
+              2.716796875,
+              2.74560546875,
+              3.232421875
+            ],
+            "logical_cpus": 8
+          },
+          "async_qps": 3541.4,
+          "async_p99_ms": 69.5,
+          "async_cpu_ms": 0.526
+        },
+        {
+          "pair": 2,
+          "engines": 4,
+          "shards": 1,
+          "sync_qps": 4976.6,
+          "sync_p99_ms": 10.72,
+          "sync_cpu_ms": 0.401,
+          "machine": {
+            "affinity_cpus": 8,
+            "load_average_1m_5m_15m": [
+              2.6591796875,
+              2.73291015625,
+              3.2255859375
+            ],
+            "logical_cpus": 8
+          },
+          "async_qps": 4986.3,
+          "async_p99_ms": 38.83,
+          "async_cpu_ms": 0.397
+        },
+        {
+          "pair": 3,
+          "engines": 4,
+          "shards": 1,
+          "sync_qps": 4063.0,
+          "sync_p99_ms": 13.34,
+          "sync_cpu_ms": 0.457,
+          "machine": {
+            "affinity_cpus": 8,
+            "load_average_1m_5m_15m": [
+              2.60595703125,
+              2.720703125,
+              3.21875
+            ],
+            "logical_cpus": 8
+          },
+          "async_qps": 6026.7,
+          "async_p99_ms": 29.75,
+          "async_cpu_ms": 0.338
+        }
+      ]
+    },
+    {
+      "engines": 4,
+      "shards": 4,
+      "sync_qps_median": 3924.9,
+      "async_qps_median": 4778.4,
+      "sync_p99_ms_median": 16.39,
+      "async_p99_ms_median": 48.7,
+      "sync_cpu_ms_median": 0.529,
+      "async_cpu_ms_median": 0.45,
+      "samples": [
+        {
+          "pair": 1,
+          "engines": 4,
+          "shards": 4,
+          "sync_qps": 3924.9,
+          "sync_p99_ms": 14.5,
+          "sync_cpu_ms": 0.529,
+          "machine": {
+            "affinity_cpus": 8,
+            "load_average_1m_5m_15m": [
+              2.6591796875,
+              2.73291015625,
+              3.2255859375
+            ],
+            "logical_cpus": 8
+          },
+          "async_qps": 4778.4,
+          "async_p99_ms": 50.76,
+          "async_cpu_ms": 0.45
+        },
+        {
+          "pair": 2,
+          "engines": 4,
+          "shards": 4,
+          "sync_qps": 4219.5,
+          "sync_p99_ms": 16.39,
+          "sync_cpu_ms": 0.529,
+          "machine": {
+            "affinity_cpus": 8,
+            "load_average_1m_5m_15m": [
+              2.6591796875,
+              2.73291015625,
+              3.2255859375
+            ],
+            "logical_cpus": 8
+          },
+          "async_qps": 4729.1,
+          "async_p99_ms": 48.7,
+          "async_cpu_ms": 0.484
+        },
+        {
+          "pair": 3,
+          "engines": 4,
+          "shards": 4,
+          "sync_qps": 3822.2,
+          "sync_p99_ms": 21.82,
+          "sync_cpu_ms": 0.561,
+          "machine": {
+            "affinity_cpus": 8,
+            "load_average_1m_5m_15m": [
+              2.60595703125,
+              2.720703125,
+              3.21875
+            ],
+            "logical_cpus": 8
+          },
+          "async_qps": 5566.4,
+          "async_p99_ms": 40.4,
+          "async_cpu_ms": 0.401
+        }
+      ]
+    }
+  ]
+}

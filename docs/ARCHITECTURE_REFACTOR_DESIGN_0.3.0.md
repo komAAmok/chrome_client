@@ -1,6 +1,6 @@
 # chrome_client 0.3.0 目标架构设计
 
-日期：2026-12-17。本文取代 `ARCHITECTURE_REFACTOR_DESIGN.md` 中把当前实现边界当成目标约束的部分。0.3.0 是重新设计；不以保留当前模块、ABI、调度器、API 形状或实现语言为前提。唯一验收目标按优先级是：
+日期：2026-12-30。本文取代 `ARCHITECTURE_REFACTOR_DESIGN.md` 中把当前实现边界当成目标约束的部分。0.3.0 是重新设计；不以保留当前模块、ABI、调度器、API 形状或实现语言为前提。唯一验收目标按优先级是：
 
 1. 高并发、高吞吐，降低延迟和资源消耗；
 2. 相对可达到的最低额外开销，尽量消除每请求的多余调度、分配、复制和语言边界往返；
@@ -8,18 +8,30 @@
 4. Core 二进制更小；
 5. 相同负载下 RSS 和每请求内存更低。
 
-这些目标会互相牵制，不能用未经测量的架构偏好替代结果。绝对“零开销”对 Python 网络 API 不可能成立：网络、Python 对象和最终 `bytes` 都有不可消除的成本。本文把它定义为**不增加可避免的每请求开销**，并要求报告相对同一 control 的每请求 CPU、分配次数/字节、复制字节、任务/唤醒数、排队时间和差值；没有统一 workload、重复轮次和误差区间时，不把单次结果称为收益。
+这些目标会互相牵制，不能用未经测量的架构偏好替代结果。绝对“零开销”对 Python 网络 API 不可能成立：网络、Python 对象和最终 `bytes` 都有不可消除的成本。本文把它定义为**不增加可避免的每请求开销**，并要求报告相对同一 control 的每请求 CPU、分配次数/字节、复制字节、任务/唤醒数、排队时间和差值；没有统一 workload、重复轮次和误差区间时，不把单次结果称为收益。本文以 0.2.26 / ABI v20 的工作树为现状基线；旧轮次仍保留为历史证据，不能替代本轮复测。
 
 ## 现状证据（基线，不是设计禁令）
 
-- 当前路径是 Python facade → PyO3 → Rust → C ABI v19 → Chromium Core。Core 承担协议行为；Rust 管理请求状态和回调。
-- 当前 Chromium Runtime 的 Engine 都使用共享 `MiniCronetNet` network task runner；每 Engine 有自己的 `URLRequestContext`。每个 Request 还创建一个 `SequencedTaskRunner` 作为 callback runner（`core/source/request.cc`）。现有 body 路径每个 chunk 有 callback runner 与 network sequence 间的两个 task post；自适应 32/128 KiB read buffer 的四轮 loopback 中位数实验把 16 MiB 流吞吐从 97.0 提到 204.4 MiB/s、network-thread CPU/MiB 从 6.17 降到 3.28 ms，同时避免固定 128 KiB 对 1 KiB 响应的分配成本（小响应组 sync-8 为 −4.2%）。这是已测的 chunk 调度/缓冲收益，说明候选派发优化必须与 read size 联合对照，不能把收益单独归因于 shards。
+- 当前路径是 Python facade → PyO3 → Rust → C ABI v20 → Chromium Core。Core 承担协议行为；Rust 管理请求状态和回调。
+- Chromium Runtime 可在首个 Engine 创建前配置 1–16 个 `MiniCronetNet` IO runner（`MINICRONET_CORE_SHARDS`，默认 1）；每个 Engine 在创建时轮询绑定一个 runner，并有自己的 `URLRequestContext`。因此配置多个 shard 不会把一个 Engine 拆开：单 Engine Session 仍固定在一个 runner，多 Engine 才可能分布到多个 runner。每个 Request 另有一个 `SequencedTaskRunner` 作为 callback runner（`core/source/request.cc`）。现有 body 路径每个 chunk 有 callback runner 与 network sequence 间的两个 task post；自适应 32/128 KiB read buffer 的四轮 loopback 中位数实验把 16 MiB 流吞吐从 97.0 提到 204.4 MiB/s、network-thread CPU/MiB 从 6.17 降到 3.28 ms，同时避免固定 128 KiB 对 1 KiB 响应的分配成本（小响应组 sync-8 为 −4.2%）。这是已测的 chunk 调度/缓冲收益，说明候选派发优化必须与 read size 联合对照，不能把收益单独归因于 shards。
 - 同步完整响应已在一次 PyO3 `start_and_read()` 调用中等待并读完 body，期间释放 GIL；不能把再造一个“单次 native request API”当作天然优化。异步接口有按 ABI v16 token 批量唤醒路径，也有逐请求通知 fallback；历史 drain-64 实验中 96% 的唤醒只有一个事件，因此不能预设 batch 合并率高。
 - Rust body 队列的 1 MiB 是暂停水位，可被一个已到达 chunk 超过；它不是完整响应、Chromium 内部缓冲或整个进程的硬内存上限。启用 `take_body_buffers` 能避免 Core→Rust 的一次拷贝，但会让 Core 每 chunk 新分配 read buffer；ABI 里的 64 MiB 本地流测量记为总墙钟约改善 0.7%（其中复制占 1.6%，本地传输占 95%），而 2026-12 的 5 轮端到端 A/B 没有稳定收益。因此它不是默认吞吐优化的证据。`bytes` 结果仍要形成 Python 所有的内存。历史 8 MiB×4/8 并发实测，非流式 RSS 增量中位数约 66/122 MiB，流式约 44/69 MiB。
-- `EngineCache` 是每 Session 有界 LRU；它复用 URLRequestContext，但多建 Engine 不会自动增加网络线程或网络并行度。
+- `EngineCache` 是每 Session 有界 LRU；它复用 URLRequestContext，但多建 Engine 不会自动增加网络线程或网络并行度。虽然 Core 允许 Engine 分散到多个 runner，同一 Session 请求是否稳定获益仍取决于 Engine 数量、请求形状与机器负载。
 - 当前源码 c=32/128 loopback 基线与 PyPI wheel 对照使用了不同 harness。PyPI 对照的固定 URL 和缓存设置不齐，不能据此判断架构优劣。
 - Core 构建已有 `-Oz`、ThinLTO、ICF、dead-section elimination 与 strip。历史体积实验显示可安全收益依赖平台和目标；HSTS preload 表是大块候选，但移除会改变 Chrome 可观察行为。拆 SKU 可减小某个 wheel/Core，却不等于完整能力集合的总分发体积变小。二进制文件变小也不自动降低进程 RSS，必须分别测文件尺寸、映射页和稳态内存。
-- 历史并发调查已排除两个容易重犯的方向：同 URL 并发造成的 HttpCache ActiveEntry 排队被 unique URL 基准修正；增加 Engine 数量曾未提高吞吐。unique URL 后历史并发 32 为 737→1,294 req/s，128 为 377→1,227 req/s；1/2/4 Engine 在该轮都约 2,250 req/s。另一次 asyncio drain-64 插桩中 96% 的唤醒只有一个事件可取，未见收益并已丢弃。它们否定的是这些具体方案/工作负载，不能据此否定独立网络 lane 或新的 batch API。出处：`docs/PROJECT_STATUS.md` 的“阶段 3 第二项：并发倒挂已定位”与 ABI v16 验收。
+- 历史并发调查已排除两个容易重犯的方向：同 URL 并发造成的 HttpCache ActiveEntry 排队被 unique URL 基准修正；在特定旧负载中增加 Engine 数量曾未提高吞吐。unique URL 后历史并发 32 为 737→1,294 req/s，128 为 377→1,227 req/s；1/2/4 Engine 在该轮都约 2,250 req/s。另一次 asyncio drain-64 插桩中 96% 的唤醒只有一个事件可取，未见收益并已丢弃。它们否定的是这些具体方案/工作负载，不能据此否定新的 batch API。出处：`docs/PROJECT_STATUS.md` 的“阶段 3 第二项：并发倒挂已定位”与 ABI v16 验收。
+
+2026-12-30 用 `tools/bench-core-baseline.py --concurrency-only --mode sync|async` 对 1/4 Engine × 1/4 shards 做了三轮换序 loopback 矩阵，每格 768 个唯一 URL 请求；每个 mode 和组合都在自己的子进程测量。本机 8 个逻辑 CPU，affinity 为 8，load average 约 2.6–2.7 / 2.7 / 3.2，桌面/浏览器进程仍运行。1 Engine 下 1→4 shards：sync 中位吞吐 4,463→3,659 req/s（−18.0%），async 5,324→5,329（持平）；4 Engine 下 sync 4,159→3,925（−5.6%），async 4,986→4,778（−4.2%）。4 Engine 的 CPU/request 在 4 shards 时更高（sync 0.457→0.529 ms，async 0.397→0.450 ms）；p99 没有跨模式一致改善。该轮**不支持**改 shard 默认值或宣称 0.3.0 并发收益。原始数据见 `docs/perf/core-shard-load-20261230.json`。
+
+桌面参考项目也没有解除这一证据缺口。`wreq-python` 的可借鉴项是明确的 runtime/client 所有权、按字节限额的流队列和固定 worker 基准方法；它依赖 Tokio，不能移植到本仓库。`cyCronet` 的 callback-to-Future 形式与现有 Rust token/wakeup bridge 已解决的问题重叠，其无界流队列、每请求 executor 与可定制 TLS profile 不适合作为范本。可迁移的是调度职责和队列预算要清楚、测量要固定，不是换掉 Chromium Core 或复制其 profile 逻辑。
+
+用户补充的真实问题是 chrome-client 在高负载时触发 HTTP 403/429/验证码，而两个桌面参考项目在其测试中没有观察到限制。当前仓库、两个参考项目和其本机记录里**没有同目标、同 IP/代理、同 URL/方法/请求头/cookie、同请求数/并发/RPS/突发节奏的三方对照**；因此“参考客户端不受限制”尚不是可比较的性能或协议证据。wreq 文档里的 tls.peet.ws/本地 echo 基准只验证诊断端点或本地吞吐；cyCronet README 的规避/匹配说法也不等于目标站验收。
+
+对应用层拒绝，先检查请求身份和工作负载：chrome-client 未指定 profile 时选择本仓库最新 Chrome profile（当前 159），默认身份平台为 Windows；wreq 的 profile/platform 是可选且其 Emulation 构造默认 Chrome 100 + macOS；cyCronet 的 Python 默认 chrometls="chrome_152"，但随包 Cronet Linux runtime 标记为 144.0.7506.0。版本、平台、TLS/ALPN/H2/H3、请求头和重定向序列因此可能不同，但实际 wire 结果需要抓取，不能仅凭配置推断。429/验证码也可能来自请求速率、短时突发、会话或出口 IP 信誉；403 还可能来自缺失认证、cookie、CSRF/referrer、目标策略或跨站跳转行为。
+
+并发数不是速率。chrome-client 的 AsyncSession `max_clients` 是可选的在途请求准入数，不是 requests/second；未设置时无该准入上限。它也不限制 `asyncio.gather()` 预先创建的 Task，流式请求的该许可在响应头返回时释放。wreq 暴露 runtime/worker 与连接池配置但无目标站速率限制参数；cyCronet 的 `active_requests` 是监控计数，不是并发 semaphore，流队列无界。因而相同 worker 数、并发数或请求总数仍可形成不同的实测 RPS 和 burst；比较前必须按时间窗口测出实际完成速率、在途峰值和突发分布。调用方可用固定 worker + 有界队列限制提交，再按目标服务允许的节奏发请求；这属于负载控制，不应伪装成网络指纹优化。
+
+0.3.0 的限制诊断应保留原始状态码、响应头与可读 body，并按 redacted 形式记录 Retry-After、Set-Cookie、挑战/验证码标记、最终 URL、redirect hop、所用 profile/platform、协商协议、实际 RPS、1 秒/10 秒窗口内的最大突发、在途峰值、请求总数和持续时间。相邻 A/B 要先固定相同出口、请求配方和实际速率/突发，仅变更一个变量；TLS/H1/H2/H3 读回用于证明 wire 差异，目标响应才用于证明拒绝行为。真实目标的验收数据缺失时，不得把提高 shard、H1 连接上限、添加请求重试或更换 TLS 参数写成修复。
 
 更完整的源码路径与原始数据见[现状审计](ARCHITECTURE_REFACTOR_AUDIT.md)、[此前 PyPI 对照](perf/pypi-compare-py312-20261217.md)和[Core 体积分析](CORE_BINARY_SIZE_PLAN.md)。
 
@@ -67,7 +79,7 @@ Python 只负责公开 API 的输入/输出表达。将选项归一化一次为�
 
 ### 4. 并行网络 lane：高并发的高收益/高风险原型
 
-若观测证明单一 `MiniCronetNet` sequence 是饱和点，构建 1/2/4/N 个 Chromium network lane，每 lane 绑定其 URLRequestContext 与连接资源；按稳定 affinity 把请求路由到 lane。先测 session-sticky：同一 Session 的请求固定到一个 context，能保留该 context 的 cookie/cache/TLS 状态，但不会并行化同一 Session 的 network sequence。origin-sticky 会把一个 Session 的状态分散到多个 context，不能在未解决共享状态前当作等价方案；它只能作为 Core 内共享状态或明确隔离语义的独立原型。
+若观测证明单一 `MiniCronetNet` sequence 是饱和点，继续验证 1/2/4/N 个 Chromium network lane，每 lane 绑定其 URLRequestContext 与连接资源；现有 Core 已有 Engine→runner 轮询分配，尚未提供同一逻辑 Session 的跨 lane 并发池。先测 session-sticky：同一 Session 的请求固定到一个 context，能保留该 context 的 cookie/cache/TLS 状态，但不会并行化同一 Session 的 network sequence。origin-sticky 会把一个 Session 的状态分散到多个 context，不能在未解决共享状态前当作等价方案；它只能作为 Core 内共享状态或明确隔离语义的独立原型。多 runner 对多 Engine 曾在 2026-12-20 / 22 的有限本机样本中表现更快，但 2026-12-30 的每 mode 独立进程矩阵未复现收益，反而观测到更高 CPU/request；因此现阶段把 shard 数视为部署调参，不作为 0.3.0 默认优化，也不把增加 Engine 当成等义的单 Session 扩容。
 
 多 lane 只有在以下条件都过关后才可成为默认架构：Chromium 对象满足 lane thread affinity；跨 lane 的 cookie、cache、proxy、TLS session 与证书状态符合产品语义；RSS 增长可接受；相同连接生命周期下 wire 验证通过。Cookie、SameSite、partition、redirect 与 TLS/cache 规则必须继续由 Chromium/Core 实现；Python coordinator 不得复制或模拟 cookie jar。若现有 Core 无法安全共享这些状态，origin-sticky 方案就不满足等价语义，应淘汰或先在 Core 实现并验证共享机制。跨 lane redirect 要保留重定向链、认证隔离与必要顺序；基准要覆盖同 Session 同 origin、多 origin、多 Session 与并发 cookie 更新。否则保留单 lane 并优化 callback/event path。不得假设“Engine 多了”就等于“网络并行了”。
 
@@ -87,6 +99,8 @@ Python 只负责公开 API 的输入/输出表达。将选项归一化一次为�
 
 ## 五种架构候选与选型
 
+**当前建议**：0.3.0 保留 Chromium Core 单一协议实现，暂不改变默认 IO shard 数、H1 连接行为或 Engine cookie/cache 所有权。单 Session 同 origin 的短请求优先用已验证 profile 的 H2/H3 多路复用，并让调用方以固定 worker + 有界队列控制提交规模；已有工具与测试能覆盖这两项，且不靠增大 H1 socket cap 改指纹。单 Session 的 Core 多 lane 是后续高并发原型，须先设计 Core-owned 的 cookie/cache/TLS 状态协调和 lane affinity，再谈默认启用。对多 Session/多 Engine，保留显式 `MINICRONET_CORE_SHARDS` 调参，但生产建议只能从匹配部署负载的复测得出。
+
 | 候选 | 主要变化 | 预期收益（待测） | 主要代价 |
 | --- | --- | --- | --- |
 | A. 固定 callback shards + interpreter/loop async driver | 目标移除每请求 Python notify callable；单 Core 网络 lane | 可能减少 Python 对象与通知开销，具体 PostTask/分配变化待测 | 同 shard 队头阻塞、控制事件保留、队列正确性和 loop 归属需重证 |
@@ -98,6 +112,8 @@ Python 只负责公开 API 的输入/输出表达。将选项归一化一次为�
 目标设计可组合 A–E，但每个增量必须分别度量。A/D/E 主要削减每请求成本与内存；B 是突破网络序列上限的激进候选；C 针对单个精简 SKU 的尺寸。最终选型按 Pareto 前沿：任何候选必须在吞吐或资源一项有可重复收益，同时稳定 wire 行为不偏移；目标冲突时公开量化代价，不隐藏回归。
 
 ## 审核结论与优先级
+
+遇到 HTTP 403/429/验证码时，先执行上文的限制响应诊断与同配方 A/B；它和本地吞吐优化是两个验收目标。不得通过提高并发、socket cap 或重试次数来掩盖 429，也不得把单个指纹诊断端点正常误写成目标站可用。
 
 当前设计仍有优化空间，**现有证据不足以选定多 lane、固定 callback shards 或 leased memoryview 为默认实现**。建议按以下顺序决策：
 

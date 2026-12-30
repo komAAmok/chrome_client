@@ -1,7 +1,36 @@
 # chrome_client 项目状态
 
-记录时间：2026-12-28。本文覆盖已完成、进行中、已知缺陷和后续计划。数字都来自本机
+记录时间：2026-12-30。本文覆盖已完成、进行中、已知缺陷和后续计划。数字都来自本机
 实测，可用 `tools/` 下的脚本复现。
+
+## 0.3.0 并发架构复核（2026-12-30）
+
+复核 `wreq-python`、`cyCronet` 与当前 Core 后，没有采用它们的网络调度器或 TLS profile 实现。
+`wreq-python` runtime 依赖 Tokio，与仓库执行器禁令冲突；cyCronet 的流式队列无界，且每请求
+创建 executor。可借鉴固定 worker/独立进程基准方法与按字节背压原则。
+
+Core 已支持 `MINICRONET_CORE_SHARDS=1..16`，Engine 创建时轮询固定到一个 IO runner。给
+`tools/bench-core-baseline.py` 增加 `--concurrency-only`、`--mode both|sync|async` 与 CPU/load
+环境记录后，做了 1/4 Engine × 1/4 shards、每格 768 个唯一 URL、sync 64 / async 128 并发、
+三轮换序测试。每个模式在独立进程运行。1 Engine 时 4 shards 的 sync 中位吞吐低 18%，async
+持平；4 Engine 时 sync 低 5.6%、async 低 4.2%，且 CPU/request 更高。p99 没有一致变化。
+本机桌面负载活跃，这组结果不外推为所有机器都更慢；它不支持调整默认 shard 数，也不支持
+宣称 0.3.0 吞吐提升。数据、测试方法和局限见
+[`PERF_TEST_AND_LEAK.md`](PERF_TEST_AND_LEAK.md) 与
+[`core-shard-load-20261230.json`](perf/core-shard-load-20261230.json)。
+
+0.3.0 设计据此将单 Session 多 network lane 保留为独立原型：先处理 Core 内 cookie/cache/TLS
+状态一致性和线程归属，再测试 H2/H3 与逐 profile wire 行为。当前 shard 保持显式部署调参；
+H1 默认连接上限不为性能而提高。
+
+用户进一步说明实际问题是目标站对 chrome-client 返回 403/429/验证码，而其测试中 cyCronet 与
+wreq-python 没出现相同现象。三者目前没有同目标、同代理/出口 IP、同请求配方、同 cookie/会话、
+同并发与节奏的对照。源码可确认它们的身份配置入口不同：chrome-client 默认最新已登记 Chrome
+profile（当前 159）且平台默认 Windows；wreq profile/platform 需显式选择，其 Emulation 对象的
+构造默认 Chrome 100/macOS，但 Client 不会自动构造该 Emulation；cyCronet 默认声明 chrome_152，
+随包 Linux Cronet runtime 标记 144.0.7506.0。以上只是需抓取核验的差异，不能据此断定封禁原因。
+403/429/验证码还可能由出口 IP、频率、会话、认证/cookie/CSRF、跳转链和目标策略造成。没有目标
+域名、响应 body/headers、代理与请求节奏样本前，不把提高并发、H1 socket cap 或重试当作修复。
 
 ## 九平台构建与并发修复（2026-12-28）
 

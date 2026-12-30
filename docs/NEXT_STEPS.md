@@ -4,7 +4,7 @@
 “已存在的文件”与“已验证的能力”之间的区别；没有通过对应命令或真实目标机
 测试的项目不能标记为完成。
 
-**当前状态快照（2026-12-28）**：主线 ABI 为 v20，包含 36 个导出符号；九个平台 Core
+**当前状态快照（2026-12-30）**：主线 ABI 为 v20，包含 36 个导出符号；九个平台 Core
 产物按当前源码构建并通过 ABI、payload、源码指纹和尺寸门禁。Edge Windows 95–159 的 65 个证据单元已接入
 capture-only family catalog，其中可运行范围为 95–104、114–159；该范围不代表 Linux/macOS Edge 或真实 Edge 到 Core 的 L3 对照。版本号从根
 `Cargo.toml` 读取，本文不重复当前发布号。下文中按旧版本命名的章节保留当时的实测记录；
@@ -46,6 +46,17 @@ Opera Windows `opera_76`–`opera_142` 已登记 67 个 capture-derived 单元�
    跨 loop 共享 Session 时分别创建 connector，不交接已连接 socket。继续在实际部署的 loop
    管理方式下复测 teardown 与取消顺序。历史 25.17% 的 gate 测量只描述初版实现；审查版与两条冻结
    基线的当前单 loop 数据见 `perf/session-gate-review-20261227.json`，不作为 HTTP/WS 吞吐结论。
+5. 0.3.0 shard 复核见 `perf/core-shard-load-20261230.json`。当前 1/4 Engine × 1/4 shards
+   三轮 loopback 数据没有显示 4 shards 稳定提升，且 CPU/request 更高；不要直接更改默认 shard
+   数。下一项是换到空闲/隔离机器重跑，并补真实 H2/H3、同 Session 单 Engine 与多 origin 负载；
+   只有确认 Core network sequence 是饱和点后，再原型化同 Session 多 lane 和 Core-owned 状态协调。
+   H1 默认每 host 连接上限属于指纹行为，不用它当默认并发旋钮。基准支持 `--concurrency-only`
+   与 `--mode sync|async`，每个模式/配置独立进程，并记录机器 load。
+6. 目标站 403/429/验证码单独进入应用层响应诊断：记录脱敏后的状态码/body/headers、Retry-After、
+   Set-Cookie、跳转链、profile/platform/协商协议、代理出口、实测 RPS、1/10 秒最大突发和在途峰值；
+   只在同一目标、出口、请求配方、会话和实际速率/突发下做低速单变量 A/B。`max_clients` 是在途
+   准入值而不是 RPS；相同并发数不等于相同时间窗口负载。不能用本地 throughput 或 tls.peet.ws 成功
+   代替目标站验收，也不能用提高并发、H1 socket cap 或自动重试掩盖 429。
 
 ## 约束
 
