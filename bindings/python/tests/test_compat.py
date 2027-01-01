@@ -5050,6 +5050,26 @@ class ProxyCredentialScopeTests(unittest.TestCase):
         self.assertTrue(Challenger.seen, "the per-request proxy was never used")
         self.assertEqual([value for value in Challenger.seen if value is not None], [])
 
+    def test_request_only_scheme_does_not_inherit_session_credentials(self):
+        # A configured session mapping owns proxy_auth even when its HTTP entry
+        # does not match this HTTPS URL. A per-request HTTPS entry must not turn
+        # the request's proxy into a credential owner.
+        request_proxy = "http://127.0.0.1:19091"
+        with chrome_client.Session(
+                proxies={"http": self.proxy_url},
+                proxy_auth=("pooluser", "poolpass")) as session:
+            self.assertFalse(session._proxy_auth_applies(
+                request_proxy, "https://proxy-target.test/hello",
+                {"https": request_proxy}))
+
+    def test_direct_session_proxy_mapping_does_not_authenticate_request_proxy(self):
+        with chrome_client.Session(
+                proxies={"http": None},
+                proxy_auth=("pooluser", "poolpass")) as session:
+            self.assertFalse(session._proxy_auth_applies(
+                "http://127.0.0.1:19092", "https://proxy-target.test/hello",
+                {"https": "http://127.0.0.1:19092"}))
+
     def test_a_per_request_proxies_mapping_does_not_receive_them_either(self):
         """Both override spellings must be scoped, not only `proxy=`.
 

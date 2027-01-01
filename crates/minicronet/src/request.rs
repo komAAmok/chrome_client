@@ -485,6 +485,7 @@ struct RequestShared {
     state: Mutex<RequestState>,
     changed: Condvar,
     event_callback: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    event_callback_installed: AtomicBool,
     callback_ref_live: AtomicBool,
 }
 
@@ -511,6 +512,7 @@ impl RequestShared {
             state: Mutex::new(RequestState::default()),
             changed: Condvar::new(),
             event_callback: Mutex::new(None),
+            event_callback_installed: AtomicBool::new(false),
             callback_ref_live: AtomicBool::new(true),
         }
     }
@@ -569,6 +571,13 @@ impl RequestShared {
     }
 
     fn schedule_event(&self) {
+        // Synchronous requests never install a notification hook. Body callbacks
+        // can arrive many times per response, so avoid taking the callback mutex
+        // on that common path. The mutex remains authoritative after the fast
+        // check: a concurrent clear may make the slot empty before the clone.
+        if !self.event_callback_installed.load(Ordering::Acquire) {
+            return;
+        }
         // The callback only schedules work on the consumer's event loop. It
         // must not perform user work or wait for network progress here.
         //
@@ -585,11 +594,47 @@ impl RequestShared {
             // re-invoke the hook -- it is the thing that just failed.
             if catch_unwind(AssertUnwindSafe(|| callback())).is_err() {
                 self.record_callback_panic();
-                // Drop the broken hook so later callbacks stop re-running it.
-                let broken = lock(&self.event_callback).take();
+                // Drop the broken hook so later callbacks stop re-running it,
+                // but preserve a replacement installed while the old callback
+                // ran. The hook executes without this lock by design, so a
+                // replacement can race with its panic.
+                let broken = {
+                    let mut slot = lock(&self.event_callback);
+                    if slot
+                        .as_ref()
+                        .is_some_and(|installed| Arc::ptr_eq(installed, &callback))
+                    {
+                        let broken = slot.take();
+                        self.event_callback_installed
+                            .store(false, Ordering::Release);
+                        broken
+                    } else {
+                        None
+                    }
+                };
                 drop(broken);
             }
         }
+    }
+
+    fn set_event_callback(&self, callback: Arc<dyn Fn() + Send + Sync>) {
+        let mut slot = lock(&self.event_callback);
+        // Publish before the slot while still holding the mutex. A concurrent
+        // callback that sees true then waits on this lock and clones the fully
+        // installed hook; one that saw false happened before installation.
+        self.event_callback_installed.store(true, Ordering::Release);
+        *slot = Some(callback);
+    }
+
+    fn clear_event_callback(&self) {
+        let callback = {
+            let mut slot = lock(&self.event_callback);
+            let callback = slot.take();
+            self.event_callback_installed
+                .store(false, Ordering::Release);
+            callback
+        };
+        drop(callback);
     }
 
     /// Marks the request failed because a Rust callback panicked, returning
@@ -846,14 +891,13 @@ impl Request {
     /// Installs a lightweight notification hook for event-driven bindings.
     /// The hook is invoked from Core callback threads and must return quickly.
     pub fn set_event_callback(&self, callback: Arc<dyn Fn() + Send + Sync>) {
-        *lock(&self.0.shared.event_callback) = Some(callback);
+        self.0.shared.set_event_callback(callback);
     }
 
     /// Removes the binding notification hook and releases captured loop
     /// objects after completion or cancellation.
     pub fn clear_event_callback(&self) {
-        let callback = lock(&self.0.shared.event_callback).take();
-        drop(callback);
+        self.0.shared.clear_event_callback();
     }
 
     pub fn cancel(&self) -> Result<(), Error> {
@@ -1562,7 +1606,7 @@ mod tests {
         let observed = Arc::new(AtomicBool::new(false));
         let hook_shared = Arc::downgrade(&shared);
         let hook_observed = Arc::clone(&observed);
-        *lock(&shared.event_callback) = Some(Arc::new(move || {
+        shared.set_event_callback(Arc::new(move || {
             let Some(shared) = hook_shared.upgrade() else {
                 return;
             };
@@ -1580,6 +1624,109 @@ mod tests {
             observed.load(Ordering::Acquire),
             "schedule_event held event_callback while invoking the hook"
         );
+    }
+
+    #[test]
+    fn sync_callback_fast_path_does_not_wait_for_empty_hook_mutex() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let shared = Arc::new(RequestShared::new());
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let holder = Arc::clone(&shared);
+        let holder_thread = std::thread::spawn(move || {
+            let _guard = lock(&holder.event_callback);
+            locked_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        locked_rx.recv().unwrap();
+
+        let scheduled = Arc::clone(&shared);
+        let (done_tx, done_rx) = mpsc::channel();
+        let caller_thread = std::thread::spawn(move || {
+            scheduled.schedule_event();
+            done_tx.send(()).unwrap();
+        });
+        let returned_without_lock = done_rx.recv_timeout(Duration::from_secs(1)).is_ok();
+        release_tx.send(()).unwrap();
+        holder_thread.join().unwrap();
+        caller_thread.join().unwrap();
+        assert!(
+            returned_without_lock,
+            "a synchronous callback touched the empty event-hook mutex"
+        );
+    }
+
+    #[test]
+    fn callback_flag_tracks_serialized_install_and_clear() {
+        let shared = Arc::new(RequestShared::new());
+        assert!(!shared.event_callback_installed.load(Ordering::Acquire));
+        shared.set_event_callback(Arc::new(|| {}));
+        assert!(shared.event_callback_installed.load(Ordering::Acquire));
+        shared.schedule_event();
+        shared.clear_event_callback();
+        assert!(!shared.event_callback_installed.load(Ordering::Acquire));
+        shared.schedule_event();
+        assert!(lock(&shared.event_callback).is_none());
+    }
+
+    #[test]
+    fn concurrent_hook_replacement_and_clear_leave_flag_consistent() {
+        let shared = Arc::new(RequestShared::new());
+        let mut workers = Vec::new();
+        for index in 0..4 {
+            let shared = Arc::clone(&shared);
+            workers.push(std::thread::spawn(move || {
+                for _ in 0..250 {
+                    if index % 2 == 0 {
+                        shared.set_event_callback(Arc::new(|| {}));
+                    } else {
+                        shared.clear_event_callback();
+                    }
+                    shared.schedule_event();
+                }
+            }));
+        }
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        let present = lock(&shared.event_callback).is_some();
+        assert_eq!(
+            shared.event_callback_installed.load(Ordering::Acquire),
+            present
+        );
+    }
+
+    #[test]
+    fn a_panicking_hook_does_not_remove_its_replacement() {
+        use std::sync::mpsc;
+
+        let shared = Arc::new(RequestShared::new());
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = std::sync::Mutex::new(release_rx);
+        shared.set_event_callback(Arc::new(move || {
+            entered_tx.send(()).unwrap();
+            release_rx.lock().unwrap().recv().unwrap();
+            panic!("old hook exploded");
+        }));
+
+        let scheduled = Arc::clone(&shared);
+        let worker = std::thread::spawn(move || scheduled.schedule_event());
+        entered_rx.recv().unwrap();
+        let replacements = Arc::new(AtomicBool::new(false));
+        let count = Arc::clone(&replacements);
+        shared.set_event_callback(Arc::new(move || {
+            count.store(true, Ordering::SeqCst);
+        }));
+        release_tx.send(()).unwrap();
+        worker.join().unwrap();
+
+        assert!(lock(&shared.event_callback).is_some());
+        assert!(shared.event_callback_installed.load(Ordering::Acquire));
+        shared.schedule_event();
+        assert!(replacements.load(Ordering::SeqCst));
     }
 
     #[test]
@@ -1888,7 +2035,7 @@ mod abi_regressions {
         let shared = Arc::new(RequestShared::new());
         let panics = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&panics);
-        *lock(&shared.event_callback) = Some(Arc::new(move || {
+        shared.set_event_callback(Arc::new(move || {
             counter.fetch_add(1, Ordering::SeqCst);
             panic!("hook exploded");
         }));
@@ -1901,6 +2048,7 @@ mod abi_regressions {
             lock(&shared.event_callback).is_none(),
             "the broken hook is dropped so it cannot re-run on every callback"
         );
+        assert!(!shared.event_callback_installed.load(Ordering::Acquire));
         let state = lock(&shared.state);
         match state.terminal {
             Some(Err(error)) => assert_eq!(error.error, Error::CallbackPanic),

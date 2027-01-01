@@ -4494,8 +4494,8 @@ class BaseSession(object):
         pool.
 
         The session names its proxy directly (``proxy=``) or through the
-        ``proxies`` mapping, and a single call may override mapping entries.
-        When none of the session spellings names a proxy there is
+        ``proxies`` mapping. Per-request overrides do not become credential
+        owners. When none of the session spellings names a proxy there is
         nothing to scope against and the request's own proxy is the only
         candidate, which is what makes the credentials apply there.
         """
@@ -4504,20 +4504,23 @@ class BaseSession(object):
         # configured, so treating it as an owner of proxy_auth is exactly the
         # leak this method exists to prevent.
         candidates = []
+        session_proxy_configured = self.proxy is not None or bool(self.proxies)
         if self.proxy is not None:
             candidates.append(self.proxy)
         if self.proxies:
-            mapping = dict(self.proxies)
-            if request_proxies:
-                # A per-request mapping overrides individual keys; the
-                # session's remaining entries still name its proxy.
-                mapping.update({key: value for key, value in request_proxies.items()
-                                if key not in self.proxies})
-            selected = proxy_from_proxies(url, mapping) if url is not None else None
+            # Session credentials are owned by the session's configuration.
+            # A per-request mapping can select a different proxy, but it cannot
+            # become an owner of the session's credentials. Passing the session
+            # mapping directly also avoids a copy plus a request-only merge on
+            # every request; proxy_from_proxies performs the one normalization
+            # needed to preserve requests-style key matching.
+            selected = proxy_from_proxies(url, self.proxies) if url is not None else None
             if selected is not None:
                 candidates.append(selected)
-        if not candidates:
+        if not session_proxy_configured:
             return True
+        if not candidates:
+            return False
         for candidate in candidates:
             try:
                 configured, _, _ = normalize_proxy_url(candidate)

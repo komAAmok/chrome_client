@@ -29,6 +29,8 @@ Brave Windows 已登记 Chromium 97–159 全部 63 个 capture-derived 单元�
 Brave Linux/macOS 仍待各自三协议六条采集；浏览器子资源顶层站点、Shields 设置和站点例外不在当前声明内。
 Opera Windows `opera_76`–`opera_142` 已登记 67 个 capture-derived 单元；H3 仅 `opera_86`–`opera_135` 可用。`opera_76`–`opera_85` 有 Core 不支持的历史 QUIC `user_agent` 参数，`opera_136`–`opera_142` 的 H3 payload 未被采集；`opera_42`–`opera_75` 缺 H3 样本，因此没有登记。Opera Linux/macOS 仍待各自三协议六条采集。
 
+2027-01-01 复核补充：无事件 hook 的同步 Core callback 现在通过原子 flag 跳过通知 mutex；代理 session 的 proxy_auth 只匹配 session 自己配置的 proxy，per-request mapping 不再复制进认证候选。对应 request callbacks 与 ProxyCredentialScopeTests 通过。该代理判断微基准的中位差约 2.5%、区间相交；不宣称稳定网络吞吐收益。
+
 ## 并发后续验证（2026-12-27）
 
 已完成原生 WS 限时接收、分片恢复、流式缓存提示修复、两套扩展的二进制发送优化，及

@@ -3706,3 +3706,19 @@ TCP TLS 投影用于 H3 采集时，还把不适用的空投影误当成已验�
 仅有与 profile 和协议相符的缺失证据时才测试预定拒绝，拒绝结果不计作发包匹配。
 
 **门禁**：`test_live_fingerprint_matrix.py` 离线覆盖空矩阵、缺 SETTINGS、观察到的空 SETTINGS、缺样本和预定/无证据拒绝；单 profile 对齐也覆盖缺字段。批量探测只开放有上限的 profile 并发，默认串行，因为全量 H3 曾被跨版本请求量限流。
+
+## 123. 无事件 hook 的 Core callback 不应锁通知槽
+
+**现象**：同步请求的 response/body/redirect/complete callback 在每次调用时都锁定 event_callback，即使同步请求从未安装 asyncio hook。一个分片 body 因此重复承担无用的 mutex 竞争。
+
+**规则**：用原子标记表示 hook 是否已安装，false 时 callback 直接返回；真实 hook 的读写仍在 mutex 下完成，标记更新也在该锁区内发布。
+
+**门禁**：request::tests 验证空 hook 被锁持有时 callback 仍能返回、并发 install/clear 后标记与槽一致，且既有 hook 无锁调用和 panic 清理测试继续通过。
+
+## 124. Session 代理认证不由 per-request proxy 获得
+
+**现象**：session 配置了某 scheme 的代理和 proxy_auth，但请求走另一 scheme 的 per-request-only proxy 时，合并映射可能把 session 凭据附给后者。该路径每次还复制 session mapping 并合并 request keys。
+
+**规则**：只用 session 自己的 proxy / proxies 判断 session credentials 的归属；没有 session 代理配置时才允许 per-request proxy 作为唯一候选。
+
+**门禁**：ProxyCredentialScopeTests 覆盖跨 scheme、显式直连、request-only proxy、session proxy 自身认证和真实代理收到的 Proxy-Authorization。
