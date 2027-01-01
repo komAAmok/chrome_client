@@ -2160,8 +2160,23 @@ class AsyncSession(BaseSession):
         ...     return responses
     """
 
-    max_clients: Optional[int]
-    max_active_streams: Optional[int]
+    @property
+    def max_clients(self) -> Optional[int]:
+        """Configured in-flight ceiling; construction-time and read-only.
+
+        Returns:
+            The configured positive integer, or ``0``/``None`` when unbounded.
+        """
+        ...
+
+    @property
+    def max_active_streams(self) -> Optional[int]:
+        """Configured active-stream ceiling; construction-time and read-only.
+
+        Returns:
+            The configured positive integer, or ``None`` when unbounded.
+        """
+        ...
 
     @property  # type: ignore[override]  # the same int flag at runtime; here it is narrowed so `async with` types
     def stream(self) -> _AsyncStreamFlag:

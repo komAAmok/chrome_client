@@ -162,6 +162,30 @@ class MaxClientsGateTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             chrome_client.Session(max_clients=2)
 
+    def test_limits_are_validated_and_fixed_at_construction(self):
+        for value in (-1, 1.5, True):
+            with self.subTest(max_clients=value):
+                with self.assertRaises(ValueError):
+                    chrome_client.AsyncSession(max_clients=value)
+        for value in (0, -1, 1.5, True):
+            with self.subTest(max_active_streams=value):
+                with self.assertRaises(ValueError):
+                    chrome_client.AsyncSession(max_active_streams=value)
+
+        session = chrome_client.AsyncSession(max_clients=2,
+                                             max_active_streams=3)
+        try:
+            self.assertEqual(session.max_clients, 2)
+            self.assertEqual(session.max_active_streams, 3)
+            with self.assertRaises(AttributeError):
+                session.max_clients = 0
+            with self.assertRaises(AttributeError):
+                session.max_active_streams = 0
+            self.assertEqual(session.max_clients, 2)
+            self.assertEqual(session.max_active_streams, 3)
+        finally:
+            session.close()
+
     def test_buffered_requests_are_bounded_end_to_end(self):
         self.fixture.drain()
 

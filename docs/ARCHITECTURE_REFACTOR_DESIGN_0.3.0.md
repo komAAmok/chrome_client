@@ -31,6 +31,24 @@
 
 并发数不是速率。chrome-client 的 AsyncSession `max_clients` 是可选的在途请求准入数，不是 requests/second；未设置时无该准入上限。它也不限制 `asyncio.gather()` 预先创建的 Task，流式请求的该许可在响应头返回时释放。wreq 暴露 runtime/worker 与连接池配置但无目标站速率限制参数；cyCronet 的 `active_requests` 是监控计数，不是并发 semaphore，流队列无界。因而相同 worker 数、并发数或请求总数仍可形成不同的实测 RPS 和 burst；比较前必须按时间窗口测出实际完成速率、在途峰值和突发分布。调用方可用固定 worker + 有界队列限制提交，再按目标服务允许的节奏发请求；这属于负载控制，不应伪装成网络指纹优化。
 
+### GitHub 参考候选：Context-identity Routing + Bounded Admission Scheduler
+
+这是一条组合思路：先按不可变线路/状态身份将请求送到其 Core Engine/URLRequestContext，再由独立 admission scheduler 决定排队、在途许可和可选请求启动速率。当前每个 Session 的 EngineCache 已以完整 EngineConfig 复用 context；本候选首先要求保持这条身份路由，不是新建 process-global context/connection pool。不同 CookieMonster、HTTP cache、TLS session cache 或 proxy/profile identity 的 context 不得合并；同一 Session 也不得为扩并发而复制状态 context。
+
+[CEF request context](https://github.com/chromiumembedded/cef/blob/master/libcef/browser/request_context_impl.cc#L719-L813) 按现存共享对象或 cache path 复用 BrowserContext，否则创建隔离 context；[Electron Session::FromPartition](https://github.com/electron/electron/blob/main/shell/browser/api/electron_api_session.cc#L1816-L1839) 用 partition 选择可复用的 BrowserContext。可移植的原则是“上下文身份定义状态归属，请求在归属上下文内调度”。本仓库用自己的 per-Session EngineCache 与 Engine/URLRequestContext 表达该边界；不引入 CEF/Electron UI、BrowserContext 或 StoragePartition。参考代码复用 context 的存在也不能作为共享 Cookie/cache/TLS 状态语义相同的证明。
+
+[curl_cffi AsyncSession](https://github.com/lexiforest/curl_cffi/blob/main/curl_cffi/requests/session.py#L1200-L1219) 与 [其有界 Curl handle 队列](https://github.com/lexiforest/curl_cffi/blob/main/curl_cffi/requests/session.py#L1303-L1338) 将 max_clients 作为可复用 handle/在途容量，并把 handle 到 Future 的登记交给 AsyncCurl。可借鉴有界容量、复用与完成状态分离；不可借鉴其 libcurl/TLS/HTTP 实现。该项目也没有证明相同高负载下不会触发目标站限制。
+
+在这层上，再独立评估以下准入信号：最大 pending 数、最大 in-flight 数，以及显式配置的 start rate/burst。取消要能移除 pending work，pending 上限到达要明确拒绝或背压，且队列等待不能占住 Chromium network sequence。这个模型兼容现有 EngineCache，但不把 max_engines 或 Core shards 当请求速率限制器。
+
+参考 [p-queue 的启动速率选项](https://github.com/sindresorhus/p-queue/blob/main/source/options.ts#L40-L103) 与 [Scrapy AutoThrottle 的反馈规则](https://github.com/scrapy/scrapy/blob/master/scrapy/extensions/throttle.py#L100-L125)，为 0.3.0 评估一个**Core-owned、默认关闭、按 origin 分组**的请求准入器。p-queue 把并发与 interval start cap 分成独立预算，并指出固定窗口会在窗口交界处瞬间翻倍，严格滑动窗口需要保存每次启动时间；因此候选应优先评估单调时钟令牌桶（显式 start rate + burst capacity），或在必须严格限制任意窗口时评估有界滑动窗口。Scrapy 的错误响应保护有同一条经验：非 200 页面很小、返回很快，不能据此缩短 delay 让请求更快。
+
+候选 ABI 契约按三项分别表达：最大在途请求数、每 origin 的请求启动速率/可用 burst、等待队列上限。它们不能揉成一个 concurrency 数。排队必须不阻塞 Chromium network sequence；取消要从等待队列移除；队列满时返回明确 backpressure 结果。Core 负责 URL origin 分组、单调时钟与启动顺序，Rust 负责新增 ABI 的所有权/取消/错误映射，绑定只传配置和呈现结果。无参数时行为与当前完全一致；不加入 Python/Tokio limiter，也不按隐藏启发式替调用方设目标速率。
+
+第一步只做低开销观测：按 origin 输出 queue wait、开始时间、1 秒/10 秒实际 start RPS、窗口 burst 峰值、active peak、最终状态、Retry-After 和 redirect count；凭据、Cookie、挑战 token 与完整 body 不进入遥测。第二步才允许调用方 opt in 设置预算。收到 429 时可在显式策略下暂停该 origin 后续新准入，Retry-After 仅作等待建议并按上限解析；当前 429 响应原样返回，**不自动重试**。403、验证码不会触发自动降速或重试，避免把业务身份/挑战错误当成速率信号。可参考 [urllib3 Retry-After 解析](https://github.com/urllib3/urllib3/blob/main/src/urllib3/util/retry.py#L346-L378)，但不复制其 retry 行为。
+
+该思路是负载控制与观测，不是反指纹机制，也不证明原问题由速率导致。只有同目标、相同出口、相同请求和会话配方下，固定并发并改变显式 rate/burst 后，目标的 403/429/挑战比例与真实 RPS/突发可重复变化，才支持把它列为解决该限制的手段。实现门槛包括时间预算精度、不同 origin 隔离、取消/关闭/队列溢出、跨语言一致性、Retry-After 秒数和 HTTP-date 边界，以及 profile wire 字段逐项不变。
+
 0.3.0 的限制诊断应保留原始状态码、响应头与可读 body，并按 redacted 形式记录 Retry-After、Set-Cookie、挑战/验证码标记、最终 URL、redirect hop、所用 profile/platform、协商协议、实际 RPS、1 秒/10 秒窗口内的最大突发、在途峰值、请求总数和持续时间。相邻 A/B 要先固定相同出口、请求配方和实际速率/突发，仅变更一个变量；TLS/H1/H2/H3 读回用于证明 wire 差异，目标响应才用于证明拒绝行为。真实目标的验收数据缺失时，不得把提高 shard、H1 连接上限、添加请求重试或更换 TLS 参数写成修复。
 
 更完整的源码路径与原始数据见[现状审计](ARCHITECTURE_REFACTOR_AUDIT.md)、[此前 PyPI 对照](perf/pypi-compare-py312-20261217.md)和[Core 体积分析](CORE_BINARY_SIZE_PLAN.md)。
@@ -97,9 +115,9 @@ Python 只负责公开 API 的输入/输出表达。将选项归一化一次为�
 
 若单一完整 Core 已到可证明的精简边界，可评估 capability-sliced SKU：每个精简 wheel 必须有机器可读的能力清单，并对缺失能力 fail-closed；完整 wheel 仍提供完整能力。分别报告单个 Core、wheel、所有 SKU 合计分发体积、安装占用、首次加载映射 RSS，不能把拆成多个动态组件后主文件变小冒充总占用下降。已知 HSTS preload 表约 0.75 MiB，移除会让预载域 HTTP 不再自动升级，与真实 Chrome 行为不同；信任根、Brotli、QUIC/H3、WebSocket 等裁剪也会改变校验语义或能力。`use_partition_alloc_as_malloc=false` 的旧实测只给出约 336,559 B 的符号上限，实际净收益未测，且会改变分配器并失去 BackupRefPtr 的 UAF 缓解；`enable_safe_libcxx=false` 的旧 Linux 测量约省 73,728 B，同时关闭 libc++ extensive hardening。它们是安全/运行时行为取舍，必须独立列为非默认 SKU 候选并对照崩溃、内存、性能与大小，不能写成无行为变化的精简。具体数值来自 `docs/CORE_BINARY_SIZE_PLAN.md` 的历史构建，重测前不得当成当前产物承诺。完整能力、同一 wheel 的显著缩小和行为完全一致可能无法同时达成，必须分清 SKU 目标。
 
-## 五种架构候选与选型
+## 六种架构候选与选型
 
-**当前建议**：0.3.0 保留 Chromium Core 单一协议实现，暂不改变默认 IO shard 数、H1 连接行为或 Engine cookie/cache 所有权。单 Session 同 origin 的短请求优先用已验证 profile 的 H2/H3 多路复用，并让调用方以固定 worker + 有界队列控制提交规模；已有工具与测试能覆盖这两项，且不靠增大 H1 socket cap 改指纹。单 Session 的 Core 多 lane 是后续高并发原型，须先设计 Core-owned 的 cookie/cache/TLS 状态协调和 lane affinity，再谈默认启用。对多 Session/多 Engine，保留显式 `MINICRONET_CORE_SHARDS` 调参，但生产建议只能从匹配部署负载的复测得出。
+**当前建议**：0.3.0 保留 Chromium Core 单一协议实现，暂不改变默认 IO shard 数、H1 连接行为或 Engine cookie/cache 所有权。单 Session 同 origin 的短请求优先用已验证 profile 的 H2/H3 多路复用，并让调用方以固定 worker + 有界队列控制提交规模；已有工具与测试能覆盖这两项，且不靠增大 H1 socket cap 改指纹。Context-identity routing + bounded admission 是最贴近高负载症状的设计方向：继续命中各 Session 现有 EngineConfig 对应的 context，再按观测结果评估 opt-in pending/in-flight/rate/burst；不另建跨 Session 状态池，也不自动复制 Engine 来扩大单 Session 并发。单 Session 的 Core 多 lane 是后续高并发原型，须先设计 Core-owned 的 cookie/cache/TLS 状态协调和 lane affinity，再谈默认启用。对多 Session/多 Engine，保留显式 `MINICRONET_CORE_SHARDS` 调参，但生产建议只能从匹配部署负载的复测得出。此候选不能预先承诺解决未证实的指纹或账户策略问题。
 
 | 候选 | 主要变化 | 预期收益（待测） | 主要代价 |
 | --- | --- | --- | --- |
@@ -108,8 +126,9 @@ Python 只负责公开 API 的输入/输出表达。将选项归一化一次为�
 | C. capability-sliced Core | 多种能力清单的构建/发布 SKU | 精简 SKU 的 Core 和安装体积可能显著下降 | 功能矩阵、构建/发布/测试成本增加；不再有单一完整 wheel |
 | D. Native batch submit | 一次 FFI 提交多条独立 RequestPlan；同步/async 共用 batch 创建器 | 大批短请求时减少 GIL 切换、Python→PyO3 调用和计划对象过渡 | 不减少每请求网络工作；批内依赖、错误返回、取消和部分失败需要清晰契约 |
 | E. 读前 byte credits + leased buffers | 在可控的客户端 body buffer 上做读前准入；stream 以 buffer view 消费 | 限制 library-owned body buffers，减少部分中间复制 | 不代表进程 RSS 上限；慢消费者 pin buffer；read pacing 可能改变 H2/H3 flow-control 观测 |
+| F. Context-identity routing + bounded admission | 复用当前 per-Session immutable identity 对应的 Engine/URLRequestContext，并分离 pending、in-flight、rate/burst | 让并发与目标请求速率独立可控，减少同一 Session 内错误建/丢 context 引起的连接与 TLS cache churn | 不能把隔离状态合并成池；队列、取消、公平性和跨语言契约复杂；相同并发不保证同样目标 RPS |
 
-目标设计可组合 A–E，但每个增量必须分别度量。A/D/E 主要削减每请求成本与内存；B 是突破网络序列上限的激进候选；C 针对单个精简 SKU 的尺寸。最终选型按 Pareto 前沿：任何候选必须在吞吐或资源一项有可重复收益，同时稳定 wire 行为不偏移；目标冲突时公开量化代价，不隐藏回归。
+目标设计可组合 A–F，但每个增量必须分别度量。A/D/E 主要削减每请求成本与内存；B 是突破网络序列上限的激进候选；C 针对单个精简 SKU 的尺寸；F 管 context 复用与提交负载，不改变 TLS/HTTP 序列化。最终选型按 Pareto 前沿：任何候选必须在吞吐或资源一项有可重复收益，同时稳定 wire 行为不偏移；目标冲突时公开量化代价，不隐藏回归。
 
 ## 审核结论与优先级
 

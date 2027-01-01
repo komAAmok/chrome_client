@@ -6571,8 +6571,15 @@ class AsyncSession(BaseSession):
                  proxy_chain=None, platform=None, max_sockets_per_group=0,
                  header_policy=None, header_allow=None,
                  max_active_streams=None, cache_max_bytes=None):
+        if max_clients is not None and (
+                not isinstance(max_clients, int)
+                or isinstance(max_clients, bool) or max_clients < 0):
+            raise ValueError(
+                "max_clients must be a non-negative integer or None")
         if max_active_streams is not None:
-            if not isinstance(max_active_streams, int) or max_active_streams < 1:
+            if (not isinstance(max_active_streams, int)
+                    or isinstance(max_active_streams, bool)
+                    or max_active_streams < 1):
                 raise ValueError("max_active_streams must be a positive integer "
                                  "or None")
         BaseSession.__init__(
@@ -6598,11 +6605,24 @@ class AsyncSession(BaseSession):
             take_body_buffers=take_body_buffers,
             cache_max_bytes=cache_max_bytes,
         )
-        self.max_clients = max_clients
+        # Admission budgets determine the lifetime contract of their gates.
+        # Keep the public values read-only so a later assignment cannot make
+        # the displayed limit diverge from the already-created gate.
+        self._max_clients = max_clients
         self._gate = None
-        self.max_active_streams = max_active_streams
+        self._max_active_streams = max_active_streams
         self._stream_gate = None
         self._gate_lock = threading.Lock()
+
+    @property
+    def max_clients(self):
+        """Configured request admission ceiling (0 or None is unbounded)."""
+        return self._max_clients
+
+    @property
+    def max_active_streams(self):
+        """Configured body-lifetime stream ceiling, or None if unbounded."""
+        return self._max_active_streams
 
     def _init_gate(self, name, limit):
         with self._gate_lock:

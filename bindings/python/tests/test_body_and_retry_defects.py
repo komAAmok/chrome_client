@@ -211,6 +211,212 @@ class AsyncClaimedReaderCancellationTests(Base):
             "assigning .content after aiter_content() took the reader did not "
             "cancel the download: the origin sent %d of %d bytes" % (sent, BODY_SIZE))
 
+    def test_assigning_content_from_another_thread_uses_the_owner_loop(self):
+        ready = threading.Event()
+        first_chunk = threading.Event()
+        resume_body = threading.Event()
+        box = {}
+        loop = asyncio.new_event_loop()
+        loop.set_debug(True)
+
+        class PausedHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(BODY_SIZE))
+                self.end_headers()
+                try:
+                    self.wfile.write(b"x" * CHUNK)
+                    self.wfile.flush()
+                    first_chunk.set()
+                    resume_body.wait(5)
+                    for _ in range(BODY_SIZE // CHUNK - 1):
+                        self.wfile.write(b"x" * CHUNK)
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), PausedHandler)
+        server.daemon_threads = True
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+
+        def run_loop():
+            asyncio.set_event_loop(loop)
+
+            async def setup():
+                session = chrome_client.AsyncSession()
+                response = await session.get(
+                    "http://127.0.0.1:%d/" % server.server_port,
+                    stream=True, timeout=10)
+                iterator = response.aiter_content(CHUNK)
+                await iterator.__anext__()
+                waiting = loop.create_task(iterator.__anext__())
+                box.update(session=session, response=response, iterator=iterator,
+                           waiting=waiting, reader=response._claimed_async_reader)
+                # Let the second read reach its asyncio.Event before the
+                # main thread replaces the body.
+                await asyncio.sleep(0.02)
+
+            loop.run_until_complete(setup())
+            ready.set()
+            loop.run_forever()
+
+        thread = threading.Thread(target=run_loop)
+        thread.start()
+        self.assertTrue(ready.wait(10), "async loop did not start the stream")
+        try:
+            self.assertTrue(first_chunk.wait(5), "server did not send first chunk")
+            # On a running foreign loop, direct release used to call
+            # asyncio.Event.set() from this thread and raise in debug mode.
+            box["response"].content = b"replacement"
+
+            async def consume_waiter():
+                try:
+                    await asyncio.wait_for(box["waiting"], timeout=5)
+                except BaseException as error:
+                    return error
+                return None
+
+            outcome = asyncio.run_coroutine_threadsafe(
+                consume_waiter(), loop).result(10)
+            self.assertIsInstance(outcome, chrome_client.StreamConsumedError)
+            self.assertEqual(box["response"].content, b"replacement")
+        finally:
+            async def cleanup():
+                try:
+                    await box["iterator"].aclose()
+                except BaseException:
+                    pass
+                await box["session"].aclose()
+
+            asyncio.run_coroutine_threadsafe(cleanup(), loop).result(10)
+            loop.call_soon_threadsafe(loop.stop)
+            thread.join(timeout=10)
+            loop.close()
+            resume_body.set()
+            server.shutdown()
+            server.server_close()
+            server_thread.join(timeout=5)
+
+    def test_assigning_content_falls_back_if_owner_loop_stops_before_schedule(self):
+        from unittest.mock import patch
+        import gc
+        import warnings
+
+        ready = threading.Event()
+        stopped = threading.Event()
+        first_chunk = threading.Event()
+        resume_body = threading.Event()
+        box = {}
+        loop = asyncio.new_event_loop()
+        loop.set_debug(True)
+
+        class PausedHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(BODY_SIZE))
+                self.end_headers()
+                try:
+                    self.wfile.write(b"x" * CHUNK)
+                    self.wfile.flush()
+                    first_chunk.set()
+                    resume_body.wait(5)
+                    for _ in range(BODY_SIZE // CHUNK - 1):
+                        self.wfile.write(b"x" * CHUNK)
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), PausedHandler)
+        server.daemon_threads = True
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+
+        def run_loop():
+            asyncio.set_event_loop(loop)
+
+            async def setup():
+                session = chrome_client.AsyncSession()
+                response = await session.get(
+                    "http://127.0.0.1:%d/" % server.server_port,
+                    stream=True, timeout=10)
+                iterator = response.aiter_content(CHUNK)
+                await iterator.__anext__()
+                waiting = loop.create_task(iterator.__anext__())
+                box.update(session=session, response=response, iterator=iterator,
+                           waiting=waiting, reader=response._claimed_async_reader)
+                await asyncio.sleep(0.02)
+
+            try:
+                loop.run_until_complete(setup())
+                ready.set()
+                loop.run_forever()
+            finally:
+                stopped.set()
+
+        thread = threading.Thread(target=run_loop)
+        thread.start()
+        self.assertTrue(ready.wait(10), "async loop did not start the stream")
+        try:
+            self.assertTrue(first_chunk.wait(5), "server did not send first chunk")
+
+            def stop_then_fail(_coro, owner_loop):
+                # Run the loop's stop callback to completion after the caller's
+                # is_running() check, reproducing the narrow teardown window.
+                owner_loop.call_soon_threadsafe(owner_loop.stop)
+                self.assertTrue(stopped.wait(5), "owner loop did not stop")
+                raise RuntimeError("Event loop is closed")
+
+            with warnings.catch_warnings(record=True) as seen:
+                warnings.simplefilter("always")
+                with patch(
+                    "chrome_client._python_impl.models.asyncio.run_coroutine_threadsafe",
+                    side_effect=stop_then_fail):
+                    box["response"].content = b"replacement"
+                gc.collect()
+
+            self.assertTrue(box["reader"]._closed,
+                            "the content replacement did not tear down its reader")
+            self.assertEqual(box["response"].content, b"replacement")
+            self.assertFalse(
+                any(issubclass(item.category, RuntimeWarning) and
+                    "never awaited" in str(item.message) for item in seen),
+                "the failed handoff left an unawaited close coroutine")
+
+            # Synchronous teardown signals the event while the loop is stopped;
+            # restarting it lets the already-waiting iterator observe closure.
+            with self.assertRaises(chrome_client.StreamConsumedError):
+                loop.run_until_complete(box["waiting"])
+
+            async def cleanup():
+                try:
+                    await box["iterator"].aclose()
+                except BaseException:
+                    pass
+                await box["session"].aclose()
+
+            loop.run_until_complete(cleanup())
+        finally:
+            if loop.is_running():
+                loop.call_soon_threadsafe(loop.stop)
+            thread.join(timeout=10)
+            if not loop.is_closed():
+                loop.close()
+            resume_body.set()
+            server.shutdown()
+            server.server_close()
+            server_thread.join(timeout=5)
+
     def test_a_full_async_stream_still_reads_every_byte(self):
         async def run():
             session = chrome_client.AsyncSession()

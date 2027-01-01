@@ -1518,16 +1518,11 @@ class AsyncResponse(Response):
         # Same rule as the synchronous setter, for the asynchronous reader:
         # leaving it alive made ``aiter_content()`` stream the discarded native
         # body while ``.content`` reported the assigned bytes. ``aclose()`` is a
-        # coroutine and a property setter cannot await one, so the synchronous
-        # release path is used: it cancels the Core request without a loop.
-        if self._async_body_reader is not None:
-            reader, self._async_body_reader = self._async_body_reader, None
-            reader.release_without_loop(cancel=True)
-        # And the reader an ``aiter_content()`` call already claimed, for the
-        # same reason: it is no longer reachable through the field above.
-        if self._claimed_async_reader is not None:
-            reader, self._claimed_async_reader = self._claimed_async_reader, None
-            reader.release_without_loop(cancel=True)
+        # coroutine and a property setter cannot await one, so use the same
+        # loop-aware release path as ``close()``. A direct synchronous release
+        # is safe on the owning loop or after it stops, but mutates asyncio
+        # waiters from the wrong thread while that loop is running.
+        self._release_async_body()
         Response.content.fset(self, value)
 
     async def aiter_lines(self, chunk_size=None, decode_unicode=False, delimiter=None):
@@ -1610,7 +1605,17 @@ class AsyncResponse(Response):
             return
         if loop.is_running():
             # Another thread owns the loop; hop onto it.
-            asyncio.run_coroutine_threadsafe(reader.aclose(cancel=True), loop)
+            close_coro = reader.aclose(cancel=True)
+            try:
+                asyncio.run_coroutine_threadsafe(close_coro, loop)
+            except RuntimeError:
+                # The loop can stop between is_running() above and
+                # call_soon_threadsafe() inside run_coroutine_threadsafe(). In
+                # that window scheduling raises and leaves close_coro unawaited.
+                # Close it before using the synchronous teardown, which is the
+                # safe path once the loop no longer accepts callbacks.
+                close_coro.close()
+                reader.release_without_loop(cancel=True)
             return
         # The loop exists but is not running, so nothing would ever await a
         # scheduled coroutine: `run_coroutine_threadsafe` succeeds, the future

@@ -57,6 +57,14 @@ Opera Windows `opera_76`–`opera_142` 已登记 67 个 capture-derived 单元�
    只在同一目标、出口、请求配方、会话和实际速率/突发下做低速单变量 A/B。`max_clients` 是在途
    准入值而不是 RPS；相同并发数不等于相同时间窗口负载。不能用本地 throughput 或 tls.peet.ws 成功
    代替目标站验收，也不能用提高并发、H1 socket cap 或自动重试掩盖 429。
+7. 评估 0.3.0 Profile-scoped Context Pool + Bounded Admission Scheduler（CEF/Electron 的
+   context reuse、curl_cffi 的有界 handle pool，以及 p-queue/Scrapy 的速率/反馈规则）：只复用
+   现有 immutable identity 对应的 Core Engine/URLRequestContext，不复制 context 扩大单 Session
+   并发；先只记录每 origin queue wait、实际 RPS、1/10 秒 burst、active peak 和状态。只有目标 A/B
+   支持速率因果后，才做独立 opt-in 的 in-flight、start-rate/burst、pending-queue budgets。无默认
+   隐式速率；取消移除排队项，超队列上限显式 backpressure；429 的 Retry-After 只在显式策略下
+   暂停后续准入，不自动重试当前请求。跨语言语义须一致，binding 只映射配置与事件，不维护第二份
+   origin/rate 规则，也不引入第二套网络栈。
 
 ## 约束
 

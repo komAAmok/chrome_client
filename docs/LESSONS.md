@@ -3678,3 +3678,18 @@ submitted”字节，但终态路径只清理了 channel，没有区分这两种
 
 **门禁**：`profile_feature_probe` 覆盖 reservation 清理与并发上限；发送实现对
 `CHANNEL_DELETED` 立即返回，遵守 Chromium 对可能自删对象的生命周期约束。
+
+## 121. 并发配额不能与已创建的 gate 分离
+
+**现象**：`AsyncSession.max_clients` 和 `max_active_streams` 是普通可写属性，但对应 gate
+只在首次请求时创建。先用 `max_clients=1` 发请求，再赋值 `0` 会让后续请求绕开仍然存在
+的旧 gate；赋成更小的正数则表面配置与实际 permits 不一致。负数、浮点数和布尔值也可能
+被接受到请求开始后才失败，或被 Python 的真假规则意外解释。
+
+**规则**：调度配额是 Session 的构造时配置，生命周期内只读。接受值必须在构造时校验；
+`max_clients` 的 `None`/`0` 表示不设上限，非零值和 `max_active_streams` 都是正整数，
+且不接受 bool。
+
+**门禁**：`test_max_clients_gate.py::MaxClientsGateTests::test_limits_are_validated_and_fixed_at_construction`
+锁定输入校验和不可变属性；同文件的真实 loopback 并发测试继续验证配置的 gate 确实约束
+服务端观测到的在途请求数。

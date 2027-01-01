@@ -1183,6 +1183,13 @@ it is browser semantics rather than a binding limit.
 a request is admitted and released when the facade stops waiting on that request,
 which is not the same instant in the two modes:
 
+`max_clients` and `max_active_streams` are construction-time settings. They are
+read-only for the Session lifetime because changing the displayed value after a
+gate is created cannot safely resize permits already held or queued across event
+loops. `max_clients=None` and `max_clients=0` both mean unbounded; otherwise it
+must be a positive integer. `max_active_streams`, when set, must be a positive
+integer. Booleans are rejected even though Python treats them as integers.
+
 - a buffered call (`stream=False`) is released after the **whole response** has
   arrived, so it is bounded end to end;
 - a `stream=True` call is released **right after the headers**, so only its
