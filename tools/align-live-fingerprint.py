@@ -35,6 +35,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import profile_captures as pc
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+_MISSING = object()
 PROBE = ROOT / "target" / "release" / "examples" / "fingerprint_probe"
 # Each protocol was captured against a different endpoint, and the endpoint is
 # part of what the ClientHello contains: an h3 request has to go to the QUIC
@@ -58,12 +59,35 @@ def is_grease(value):
 
 
 def degrease(values):
+    if values is _MISSING:
+        return _MISSING
     return [v for v in values if not is_grease(v)]
 
 
 def extension_values(record, wanted_id, key):
-    item = pc.extension(record, wanted_id)
-    return list(item.get(key) or []) if item else []
+    extensions = (record.get("tls") or {}).get("extensions") or []
+    item = next((candidate for candidate in extensions
+                 if candidate.get("id") == wanted_id), None)
+    if item is None:
+        item = pc.extension(record, wanted_id)
+    if item is None:
+        return _MISSING
+    if key in item and item[key] is not None:
+        value = item[key]
+    else:
+        value = item.get("data", _MISSING)
+    if isinstance(value, dict):
+        aliases = {
+            "supported_groups": ("supported_groups",),
+            "signature_algorithms": ("signature_algorithms",),
+            "protocols": ("protocol_name_list", "protocols"),
+            "versions": ("versions",),
+        }
+        value = next((value[name] for name in aliases.get(key, (key,))
+                      if name in value), _MISSING)
+    if value is _MISSING or value is None:
+        return _MISSING
+    return list(value)
 
 
 def fingerprint(record):
@@ -74,22 +98,41 @@ def fingerprint(record):
     settings = None
     for frame in frames:
         if frame.get("frame_type") == "SETTINGS":
-            settings = frame.get("settings")
+            settings = frame.get("settings", _MISSING)
+            if settings is None:
+                settings = _MISSING
             break
+    extensions = tls.get("extensions", _MISSING)
+    cipher_values = tls.get("ciphers", _MISSING)
+    if cipher_values is _MISSING or cipher_values is None:
+        suites = tls.get("cipher_suites", _MISSING)
+        cipher_values = ([item.get("name") for item in suites]
+                         if suites is not _MISSING and suites is not None
+                         else _MISSING)
+    versions = extension_values(record, 43, "versions")
+    protocols = extension_values(record, 16, "protocols")
+    supported_groups = extension_values(record, 10, "supported_groups")
+    signatures = extension_values(record, 13, "signature_algorithms")
+    ua = record.get("user_agent", _MISSING)
+    ua_version = (pc.user_agent_chrome_version(record)
+                  if ua is not _MISSING and isinstance(ua, str) else _MISSING)
+    if ua_version is None:
+        ua_version = _MISSING
     return {
-        "ciphers": degrease(tls.get("ciphers") or []),
-        "extension_set": sorted(
-            name.split(" (")[0] for name in pc.extension_names(record)
-            if not is_grease(name)),
-        "supported_groups": degrease(extension_values(record, 10, "supported_groups")),
-        "signature_algorithms": degrease(
-            extension_values(record, 13, "signature_algorithms")),
-        "supported_versions": degrease(pc.supported_versions(record) or []),
-        "alpn": sorted(sum([p.get("protocols") or []
-                            for p in [pc.extension(record, 16)] if p], [])),
-        "padding_data_length": pc.padding_length(record),
-        "http2_settings": settings,
-        "user_agent": pc.user_agent_chrome_version(record),
+        "ciphers": degrease(cipher_values) if cipher_values is not _MISSING else _MISSING,
+        "extension_set": (_MISSING if extensions is _MISSING or extensions is None
+                          else sorted(name.split(" (")[0]
+                                      for name in pc.extension_names(record)
+                                      if not is_grease(name))),
+        "supported_groups": degrease(supported_groups),
+        "signature_algorithms": degrease(signatures),
+        "supported_versions": degrease(versions),
+        "alpn": sorted(protocols) if protocols is not _MISSING else _MISSING,
+        "padding_data_length": (pc.padding_length(record)
+                                if extensions is not _MISSING and extensions is not None
+                                else _MISSING),
+        "http2_settings": settings if settings is not None else _MISSING,
+        "user_agent": ua_version,
     }
 
 
@@ -140,12 +183,33 @@ def tolerated_values(major, protocol, field, reference_records):
 
 def compare(reference_records, actual_records, major, protocol):
     """Field-by-field verdicts for one protocol and release."""
+    if not reference_records or not actual_records:
+        return [{"field": "samples", "status": "UNCOMPARABLE",
+                 "expected": len(reference_records), "actual": len(actual_records),
+                 "reason": "comparison requires reference and observed samples"}]
     results = []
+    reference_views = [fingerprint(record) for record in reference_records]
+    actual_views = [fingerprint(record) for record in actual_records]
     for field in STABLE_FIELDS:
-        expected = {json.dumps(fingerprint(r)[field], sort_keys=True)
-                    for r in reference_records}
-        actual = {json.dumps(fingerprint(r)[field], sort_keys=True)
-                  for r in actual_records}
+        if field == "http2_settings" and protocol != "h2":
+            continue
+        expected_values = [view[field] for view in reference_views]
+        actual_values = [view[field] for view in actual_views]
+        expected = {json.dumps(value, sort_keys=True) for value in expected_values
+                    if value is not _MISSING}
+        actual = {json.dumps(value, sort_keys=True) for value in actual_values
+                  if value is not _MISSING}
+        missing_reference = any(value is _MISSING for value in expected_values)
+        missing_actual = any(value is _MISSING for value in actual_values)
+        if missing_reference:
+            results.append({
+                "field": field,
+                "status": "UNCOMPARABLE",
+                "expected": sorted(expected),
+                "actual": sorted(actual),
+                "reason": "required reference field is missing from one or more samples",
+            })
+            continue
         allowed = tolerated_values(major, protocol, field,
                                    reference_records)
         if allowed is not None:
@@ -156,14 +220,26 @@ def compare(reference_records, actual_records, major, protocol):
                 v if isinstance(v, str) else json.dumps(v, sort_keys=True)
                 for v in allowed}
             outside = {v for v in actual if v not in allowed_text}
+            status = ("FAIL" if outside else
+                      "UNCOMPARABLE" if missing_actual else "PASS")
             results.append({
                 "field": field,
-                "status": "PASS" if not outside else "FAIL",
+                "status": status,
                 "expected": sorted(allowed_text),
                 "actual": sorted(actual),
                 "reason": "this era pads conditionally: the extension is "
                           "present only when the ECH GREASE payload leaves "
                           "the ClientHello inside the 256..511 window",
+            })
+            continue
+        if missing_reference or missing_actual:
+            outside = expected and actual and not actual.issubset(expected)
+            results.append({
+                "field": field,
+                "status": "FAIL" if outside else "UNCOMPARABLE",
+                "expected": sorted(expected),
+                "actual": sorted(actual),
+                "reason": "required field is missing from one or more samples",
             })
             continue
         if len(expected) != 1:
@@ -258,14 +334,6 @@ def run_probe(profile, protocol, url, repeat):
     return records
 
 
-def profile_dir_unsupported(major, protocol):
-    path = pc.profile_dir(major) / protocol / "unsupported.json"
-    if not path.is_file():
-        return None
-    document = json.loads(path.read_text(encoding="utf-8"))
-    return document.get("reason")
-
-
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", required=True,
@@ -280,6 +348,10 @@ def main(argv):
     parser.add_argument("--out", type=pathlib.Path,
                         help="write the verdict document here")
     args = parser.parse_args(argv)
+    if args.repeat < 1:
+        parser.error("--repeat must be at least 1")
+    if not args.profile.startswith("chrome_"):
+        parser.error("--profile must be chrome_<major>")
 
     _, _, suffix = args.profile.partition("_")
     if not suffix.isdigit():
@@ -294,10 +366,14 @@ def main(argv):
         # No captures for this release and protocol. That is only acceptable if
         # the Core refuses the combination -- otherwise we would be shipping a
         # profile that claims a protocol it cannot reproduce.
-        unsupported = profile_dir_unsupported(major, args.protocol)
+        unsupported = pc.unsupported_reason(major, args.protocol)
+        if not unsupported:
+            print(f"chrome_{major} has no {args.protocol} captures or matching "
+                  "unsupported.json", file=sys.stderr)
+            return 1
         if args.offline:
             print(f"chrome_{major} has no {args.protocol} captures "
-                  f"({unsupported or 'no unsupported.json either'})",
+                  f"({unsupported})",
                   file=sys.stderr)
             print("--offline: nothing to compare against", file=sys.stderr)
             return 2

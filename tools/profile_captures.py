@@ -77,6 +77,23 @@ def load_protocol(major: int, protocol: str):
     return read_records(path)
 
 
+def unsupported_reason(major: int, protocol: str):
+    """Return the reason from a matching unsupported marker, if available."""
+    path = profile_dir(major) / protocol / "unsupported.json"
+    try:
+        marker = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (isinstance(marker, dict)
+            and marker.get("schema") == "chrome_client.profile_unsupported.v1"
+            and marker.get("profile_id") == f"chrome_{major}"
+            and marker.get("protocol") == protocol):
+        reason = marker.get("reason")
+        if isinstance(reason, str) and reason.strip():
+            return reason
+    return None
+
+
 def capture_dirs(major: int):
     """Protocols that actually have captures for this release."""
     return [p for p in PROTOCOLS if captures_path(major, p).is_file()]

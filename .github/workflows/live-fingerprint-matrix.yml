@@ -24,6 +24,10 @@ on:
         description: Connections per profile and protocol
         required: true
         default: "1"
+      jobs:
+        description: Profiles probed concurrently (1-8; higher values may trigger endpoint rate limits)
+        required: true
+        default: "1"
       delay:
         description: Seconds between connections and retries
         required: true
@@ -47,6 +51,7 @@ jobs:
       PROTOCOLS: ${{ github.event.inputs.protocols || 'h1,h2,h3' }}
       REPEAT: ${{ github.event.inputs.repeat || '1' }}
       DELAY: ${{ github.event.inputs.delay || '0.5' }}
+      JOBS: ${{ github.event.inputs.jobs || '1' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -77,19 +82,19 @@ jobs:
             --protocols "$PROTOCOLS" \
             --repeat "$REPEAT" \
             --delay "$DELAY" \
+            --jobs "$JOBS" \
             --retry 3 \
             --out live-fingerprint-matrix.json
           code=$?
           set -e
-          # 1 means a stable client field differed: that must fail the job.
-          # 2 means PARTIAL or BLOCKED: keep the artifact, but do not pretend
-          # the range passed.
+          # 1 means FAIL (mismatched fields or invalid reference evidence).
+          # 2 means PARTIAL, BLOCKED or UNSUPPORTED; retain the evidence.
           if [ "$code" -eq 1 ]; then
             echo "::error::live fingerprint matrix reported FAIL"
             exit 1
           fi
           if [ "$code" -eq 2 ]; then
-            echo "::warning::live fingerprint matrix is PARTIAL or BLOCKED; inspect the artifact"
+            echo "::warning::live fingerprint matrix is PARTIAL, BLOCKED or UNSUPPORTED; inspect the artifact"
           fi
 
       - name: Upload the matrix

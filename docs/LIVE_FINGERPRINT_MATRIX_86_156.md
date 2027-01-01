@@ -24,7 +24,7 @@ Command:
 python3 tools/audit-live-fingerprint-matrix.py \
   --from-major 86 --to-major 156 \
   --protocols h1,h2,h3 \
-  --repeat 1 --delay 0.5 --retry 3 \
+  --repeat 1 --delay 0.5 --retry 3 --jobs 1 \
   --out live-fingerprint-matrix.json
 ```
 
@@ -37,6 +37,12 @@ python3 tools/audit-live-fingerprint-matrix.py \
 | H3 (forced) | 7 | 64 | 0 | 0 |
 
 Overall: **7 PASS, 64 PARTIAL, 0 BLOCKED, 0 FAIL**.
+
+These are the historical verdicts from the run above. The current checker
+reports an evidenced refusal as `UNSUPPORTED`, and a missing required field or
+incomplete set of observations cannot count as a pass. In particular, the
+historical TCP-shaped TLS projection did not verify the QUIC TLS extension
+IDs, groups, versions, signature algorithms, ALPN or padding listed below.
 
 `PARTIAL` is not a pass. In this run it means the client-side fields matched,
 but the endpoint's new HTTP/3 frame set makes the old full `h3_text`/`h3_hash`
@@ -54,6 +60,14 @@ All 71 profiles matched their captured references on:
 - ALPN
 - padding length
 - H2 SETTINGS (H2 only)
+
+The checker distinguishes an absent required field from a present empty value:
+missing SETTINGS is UNCOMPARABLE, while an observed empty SETTINGS list is a
+real mismatch. The optional --jobs setting can overlap independent profile
+probes (bounded to 1–8, default 1); use it only for an endpoint known to tolerate
+concurrent requests. Cross-version QUIC bursts have triggered
+ERR_QUIC_PROTOCOL_ERROR (-356) in past full-range runs, so the workflow remains
+serial by default.
 
 H2 negotiated successfully from the GitHub runner and produced the expected
 SETTINGS. The earlier Volcengine cloud-host run could not be used for H1/H2:

@@ -12,6 +12,8 @@ the whole range and keeps three outcomes apart:
              intercepted the connection, or the endpoint stopped negotiating
              the protocol the reference was captured with.
   FAIL       a stable client field differs from the reference.
+  UNSUPPORTED  an evidenced unsupported protocol was correctly refused;
+               no fingerprint was observed.
 
 A BLOCKED or PARTIAL result is not a pass.  It is also not a fingerprint
 mismatch, and conflating the two is how an endpoint change becomes a false bug
@@ -42,6 +44,7 @@ import re
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -63,6 +66,7 @@ PROBE_PROTOCOL = {"h1": "h1", "h2": "native", "h3": "h3"}
 # it through 106 and sends it from 107.  profiles/linux/identity.json records
 # that boundary as the fact source; never hard-code a major here.
 ACTIVE_PLATFORM = "windows"
+_MISSING = object()
 
 
 def linux_identity(major):
@@ -122,6 +126,8 @@ def is_grease(value) -> bool:
 
 
 def degrease(values):
+    if values is _MISSING:
+        return _MISSING
     if values is None:
         return None
     if isinstance(values, str):
@@ -150,24 +156,29 @@ def value_id(value):
 
 def extension_values(record, wanted_id: int):
     item = pc.extension(record, wanted_id)
-    if not item:
-        return []
+    if item is None:
+        return _MISSING
     for key in ("supported_groups", "signature_algorithms", "protocols",
                 "versions", "data"):
-        value = item.get(key)
-        if value is not None:
+        if key in item and item[key] is not None:
+            value = item[key]
             if isinstance(value, dict):
-                value = (value.get("protocol_name_list")
-                         or value.get("versions")
-                         or value.get("supported_groups")
-                         or value.get("signature_algorithms"))
+                nested = ("protocol_name_list", "versions", "supported_groups",
+                          "signature_algorithms")
+                value = next((value[name] for name in nested if name in value),
+                             _MISSING)
+                if value is _MISSING:
+                    continue
             return list(value or [])
-    return []
+    return _MISSING
 
 
 def extension_ids(record):
+    extensions = (record.get("tls") or {}).get("extensions", _MISSING)
+    if extensions is _MISSING or extensions is None:
+        return _MISSING
     result = []
-    for item in (record.get("tls") or {}).get("extensions") or []:
+    for item in extensions:
         name = item.get("name", "")
         if is_grease(name):
             continue
@@ -181,24 +192,38 @@ def tls_view(record):
     tls = record.get("tls") or {}
     ciphers = tls.get("ciphers")
     if ciphers is None:
-        ciphers = [item.get("name") for item in tls.get("cipher_suites") or []]
+        suites = tls.get("cipher_suites", _MISSING)
+        ciphers = ([item.get("name") for item in suites]
+                   if suites is not _MISSING and suites is not None else _MISSING)
+    groups = extension_values(record, 10)
+    signatures = extension_values(record, 13)
+    protocols = extension_values(record, 16)
+    version_extension = pc.extension(record, 43)
+    versions = (version_extension.get("versions", _MISSING)
+                if version_extension is not None else _MISSING)
+    extensions = tls.get("extensions", _MISSING)
+    padding = pc.padding_length(record) if extensions is not _MISSING and extensions is not None else _MISSING
     return {
         "ciphers": degrease(ciphers),
         "extension_ids": extension_ids(record),
-        "supported_versions": degrease(pc.supported_versions(record) or []),
-        "supported_groups": degrease([value_id(v) for v in extension_values(record, 10)]),
-        "signature_algorithms": degrease(
-            [value_id(v) for v in extension_values(record, 13)]),
-        "alpn": sorted(str(v) for v in extension_values(record, 16)),
-        "padding_data_length": pc.padding_length(record),
+        "supported_versions": (_MISSING if versions is _MISSING or versions is None
+                               else degrease(versions)),
+        "supported_groups": (_MISSING if groups is _MISSING else
+                             degrease([value_id(v) for v in groups])),
+        "signature_algorithms": (_MISSING if signatures is _MISSING else
+                                 degrease([value_id(v) for v in signatures])),
+        "alpn": (_MISSING if protocols is _MISSING else
+                 sorted(str(v) for v in protocols)),
+        "padding_data_length": padding,
     }
 
 
 def http2_settings(record):
     for frame in (record.get("http2") or {}).get("sent_frames") or []:
         if frame.get("frame_type") == "SETTINGS":
-            return frame.get("settings")
-    return None
+            settings = frame.get("settings", _MISSING)
+            return _MISSING if settings is None else settings
+    return _MISSING
 
 
 def h3_settings(record):
@@ -212,7 +237,10 @@ def h3_settings(record):
         if str(frame.get("name", "")).upper() != "SETTINGS":
             continue
         kept = []
-        for setting in frame.get("settings") or []:
+        settings = frame.get("settings", _MISSING)
+        if settings is _MISSING or settings is None:
+            return _MISSING
+        for setting in settings:
             name = str(setting.get("name") or "")
             if "GREASE" in name.upper() or is_grease(name):
                 continue
@@ -220,16 +248,19 @@ def h3_settings(record):
                 continue
             kept.append([setting.get("id"), setting.get("value")])
         return kept
-    return None
+    return _MISSING
 
 
 def h3_text_prefix(record):
     text = record.get("h3_text")
-    return text.split("|", 1)[0] if isinstance(text, str) else None
+    return text.split("|", 1)[0] if isinstance(text, str) else _MISSING
 
 
 def h3_frame_names(record):
-    return [str(frame.get("name", "")) for frame in record.get("http3") or []]
+    frames = record.get("http3", _MISSING)
+    if frames is _MISSING or frames is None:
+        return _MISSING
+    return [str(frame.get("name", "")) for frame in frames]
 
 
 def stable_json(value):
@@ -237,12 +268,40 @@ def stable_json(value):
 
 
 def field_check(name, reference, actual, getter, allowed=None):
-    actual_values = {stable_json(getter(record)) for record in actual}
+    expected_samples = [getter(record) for record in reference]
+    actual_samples = [getter(record) for record in actual]
+    return field_check_values(name, expected_samples, actual_samples,
+                              allowed=allowed)
+
+
+def field_check_values(name, expected_samples, actual_samples, allowed=None):
+    expected_values = {stable_json(value) for value in expected_samples
+                       if value is not _MISSING}
+    actual_values = {stable_json(value) for value in actual_samples
+                     if value is not _MISSING}
+
+    def uncomparable(detail):
+        return {
+            "field": name, "status": "UNCOMPARABLE",
+            "expected": [json.loads(value) for value in sorted(expected_values)],
+            "actual": [json.loads(value) for value in sorted(actual_values)],
+            "detail": detail,
+        }
+
+    if not expected_samples or any(value is _MISSING for value in expected_samples):
+        return uncomparable("required reference samples or field are missing")
+    if not actual_values:
+        return uncomparable("no observation of this field")
+    incomplete = any(value is _MISSING for value in actual_samples)
     if allowed is not None:
         # A known conditional field: every actual value must be one of the
         # values the reference era permits.  This is a narrowed exception, not
         # a general "anything in the reference passes" rule.
         outside = actual_values - allowed
+        if any(value is _MISSING for value in expected_samples):
+            return uncomparable("conditional reference field was not observable")
+        if not outside and incomplete:
+            return uncomparable("some observations omit this field")
         return {
             "field": name,
             "status": "PASS" if not outside else "FAIL",
@@ -251,7 +310,6 @@ def field_check(name, reference, actual, getter, allowed=None):
             "detail": "conditional padding era: the extension and its length "
                       "move together with the ECH GREASE payload",
         }
-    expected_values = {stable_json(getter(record)) for record in reference}
     if len(expected_values) != 1:
         return {
             "field": name,
@@ -262,6 +320,8 @@ def field_check(name, reference, actual, getter, allowed=None):
         }
     expected = next(iter(expected_values))
     if actual_values == {expected}:
+        if incomplete:
+            return uncomparable("some observations omit this field")
         return {
             "field": name,
             "status": "PASS",
@@ -297,6 +357,8 @@ def conditional_padding_allowed(major, protocol, field, reference):
         allowed = set()
         for record in reference:
             ids = tls_view(record)["extension_ids"]
+            if ids is _MISSING:
+                return None
             allowed.add(stable_json(ids))
             # The padding extension is id 21.  Some releases' captures contain
             # only the non-padded variant (122/123 h2), yet a live connection
@@ -326,11 +388,18 @@ H2_FIELDS = TLS_FIELDS + (
     ("http2_settings", http2_settings),
 )
 
-H3_FIELDS = TLS_FIELDS + (
-    ("ja4", lambda record: record.get("ja4")),
-    ("quic_version", lambda record: (record.get("quic") or {}).get("version")),
+# These captures use a different TLS schema from the TCP collector. Only
+# the cipher list is read from that projection; empty TCP projections do not
+# attest the other QUIC TLS fields.
+H3_FIELDS = (TLS_FIELDS[0],
+    ("ja4", lambda record: record.get("ja4") if record.get("ja4") is not None else _MISSING),
+    ("quic_version", lambda record: ((record.get("quic") or {}).get("version")
+                                     if (record.get("quic") or {}).get("version") is not None
+                                     else _MISSING)),
     ("transport_parameters",
-     lambda record: (record.get("quic") or {}).get("transport_parameters")),
+     lambda record: ((record.get("quic") or {}).get("transport_parameters")
+                     if (record.get("quic") or {}).get("transport_parameters") is not None
+                     else _MISSING)),
     ("h3_settings", h3_settings),
     ("h3_text_prefix", h3_text_prefix),
 )
@@ -338,11 +407,22 @@ H3_FIELDS = TLS_FIELDS + (
 
 def classify_checks(checks):
     statuses = {check["status"] for check in checks}
+    if not statuses:
+        return "BLOCKED"
     if "FAIL" in statuses or "REFERENCE_UNSTABLE" in statuses:
         return "FAIL"
     if "BLOCKED" in statuses or "UNCOMPARABLE" in statuses:
         return "PARTIAL"
     return "PASS"
+
+
+def check_sample_count(checks, records, repeat):
+    if len(records) < repeat:
+        checks.append({
+            "field": "sample_count", "status": "UNCOMPARABLE",
+            "expected": repeat, "actual": len(records),
+            "detail": "fewer comparable connections than requested",
+        })
 
 
 def probe_env():
@@ -374,9 +454,19 @@ def run_probe(profile, protocol, url, timeout=120):
             "-p minicronet --example fingerprint_probe")
     env = probe_env()
     env["MINICRONET_PROTOCOL"] = PROBE_PROTOCOL[protocol]
-    completed = subprocess.run(
-        [str(PROBE), profile, url],
-        capture_output=True, text=True, env=env, timeout=timeout)
+    try:
+        completed = subprocess.run(
+            [str(PROBE), profile, url],
+            capture_output=True, text=True, env=env, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, {
+            "exit": None,
+            "error": f"probe timed out after {timeout} seconds",
+            "timeout": True,
+            "profile_unsupported": False,
+            "quic_protocol_error": False,
+            "alpn_error": False,
+        }
     if completed.returncode != 0:
         text = ((completed.stderr or "") + "\n" + (completed.stdout or "")).strip()
         return None, {
@@ -464,20 +554,39 @@ def blocked_network(protocol, issuer):
 
 def compare_h2(major, reference, records):
     """Stable-field checks for records that actually negotiated HTTP/2."""
+    if not reference or not records:
+        return [field_check(name, reference, records, getter,
+                            conditional_padding_allowed(major, "h2", name, reference))
+                for name, getter in H2_FIELDS]
+    expected_tls = [tls_view(record) for record in reference]
+    actual_tls = [tls_view(record) for record in records]
     checks = []
     for name, getter in H2_FIELDS:
-        checks.append(field_check(
-            name, reference, records, getter,
+        if expected_tls and name in expected_tls[0]:
+            expected_values = [view[name] for view in expected_tls]
+            actual_values = [view[name] for view in actual_tls]
+        else:
+            expected_values = [getter(record) for record in reference]
+            actual_values = [getter(record) for record in records]
+        checks.append(field_check_values(
+            name, expected_values, actual_values,
             conditional_padding_allowed(major, "h2", name, reference)))
     return checks
 
 
 def compare_h1(major, reference, records):
     """Stable-field checks for a forced HTTP/1.1 ClientHello."""
+    if not reference or not records:
+        return [field_check(name, reference, records, getter,
+                            conditional_padding_allowed(major, "h1", name, reference))
+                for name, getter in TLS_FIELDS]
+    expected_tls = [tls_view(record) for record in reference]
+    actual_tls = [tls_view(record) for record in records]
     checks = []
-    for name, getter in TLS_FIELDS:
-        checks.append(field_check(
-            name, reference, records, getter,
+    for name, _ in TLS_FIELDS:
+        checks.append(field_check_values(
+            name, [view[name] for view in expected_tls],
+            [view[name] for view in actual_tls],
             conditional_padding_allowed(major, "h1", name, reference)))
     return checks
 
@@ -549,6 +658,7 @@ def check_h2(major, profile, issuer, repeat, delay, retry):
 
     reference = adapt_reference_for_platform(major, "h2", reference)
     checks = compare_h2(major, reference, http2_records)
+    check_sample_count(checks, http2_records, repeat)
     return {
         "protocol": "h2",
         "status": classify_checks(checks),
@@ -597,6 +707,7 @@ def check_h1(major, profile, issuer, repeat, delay, retry):
             "facts": {"errors": errors},
         }
     checks = compare_h1(major, reference, records)
+    check_sample_count(checks, records, repeat)
     return {
         "protocol": "h1",
         "status": classify_checks(checks),
@@ -616,10 +727,26 @@ def compare_h3(reference, records):
     """
     checks = [field_check(name, reference, records, getter)
               for name, getter in H3_FIELDS]
+    checks.append({
+        "field": "quic_tls_details", "status": "UNCOMPARABLE",
+        "detail": "this comparator does not read QUIC TLS extension IDs, "
+                  "groups, versions, signature algorithms or ALPN",
+    })
 
-    reference_frames = {tuple(h3_frame_names(record)) for record in reference}
-    actual_frames = {tuple(h3_frame_names(record)) for record in records}
-    if len(reference_frames) != 1:
+    reference_frame_samples = [h3_frame_names(record) for record in reference]
+    actual_frame_samples = [h3_frame_names(record) for record in records]
+    reference_frames = {tuple(value) for value in reference_frame_samples
+                        if value is not _MISSING}
+    actual_frames = {tuple(value) for value in actual_frame_samples
+                     if value is not _MISSING}
+    if (not reference_frames or not actual_frames
+            or any(value is _MISSING for value in reference_frame_samples + actual_frame_samples)):
+        checks.append({
+            "field": "http3_frames", "status": "UNCOMPARABLE",
+            "expected": sorted(reference_frames), "actual": sorted(actual_frames),
+            "detail": "control-frame observations are missing",
+        })
+    elif len(reference_frames) != 1:
         checks.append({
             "field": "http3_frames",
             "status": "REFERENCE_UNSTABLE",
@@ -627,7 +754,7 @@ def compare_h3(reference, records):
             "actual": sorted(actual_frames),
             "detail": "the captured h3 references disagree on their frame set",
         })
-    elif actual_frames == reference_frames:
+    elif len(reference_frames) == 1 and actual_frames == reference_frames:
         checks.append({
             "field": "http3_frames",
             "status": "PASS",
@@ -647,20 +774,21 @@ def compare_h3(reference, records):
                       "the client SETTINGS are still checked separately",
         })
 
-    reference_text = {stable_json(record.get("h3_text")) for record in reference}
-    actual_text = {stable_json(record.get("h3_text")) for record in records}
-    if reference_text == actual_text:
+    reference_text = {stable_json(record.get("h3_text")) for record in reference
+                      if record.get("h3_text") not in (None, "")}
+    actual_text = {stable_json(record.get("h3_text")) for record in records
+                   if record.get("h3_text") not in (None, "")}
+    if reference_text and reference_text == actual_text and not (
+            {stable_json(None), stable_json("")} & reference_text):
         checks.append(field_check("h3_hash", reference, records,
-                                  lambda record: record.get("h3_hash")))
+                                  lambda record: record.get("h3_hash", _MISSING)))
     else:
         checks.append({
             "field": "h3_hash",
             "status": "UNCOMPARABLE",
             "expected": sorted(reference_text),
             "actual": sorted(actual_text),
-            "detail": "h3_text now carries extra control-stream segments, so "
-                      "the old h3_hash is not comparable; h3_text_prefix and "
-                      "h3_settings are checked instead",
+            "detail": "h3_text is missing or differs; the full hash is not comparable",
         })
     return checks
 
@@ -668,11 +796,22 @@ def compare_h3(reference, records):
 def check_h3(major, profile, issuer, repeat, delay, retry):
     reference = pc.load_protocol(major, "h3")
     if reference is None:
-        record, error = run_probe(profile, "h3", DEFAULT_URL["h3"])
+        reason = pc.unsupported_reason(major, "h3")
+        if not reason:
+            return {
+                "protocol": "h3", "status": "FAIL",
+                "checks": [{
+                    "field": "reference", "status": "FAIL",
+                    "expected": "H3 captures or a matching unsupported.json",
+                    "actual": None, "detail": "no usable H3 reference evidence",
+                }],
+                "facts": {},
+            }
+        _, error = run_probe(profile, "h3", DEFAULT_URL["h3"])
         if error and error.get("profile_unsupported"):
             return {
                 "protocol": "h3",
-                "status": "PASS",
+                "status": "UNSUPPORTED",
                 "checks": [{
                     "field": "engine_refusal",
                     "status": "PASS",
@@ -680,7 +819,7 @@ def check_h3(major, profile, issuer, repeat, delay, retry):
                     "actual": "MN_ERROR_PROFILE_UNSUPPORTED",
                     "detail": "no h3 capture; the Core must refuse this profile",
                 }],
-                "facts": {"unsupported_reason": error.get("error", "")[-300:]},
+                "facts": {"unsupported_reason": reason},
             }
         return {
             "protocol": "h3",
@@ -713,6 +852,7 @@ def check_h3(major, profile, issuer, repeat, delay, retry):
         }
 
     checks = compare_h3(reference, records)
+    check_sample_count(checks, records, repeat)
     return {
         "protocol": "h3",
         "status": classify_checks(checks),
@@ -722,6 +862,8 @@ def check_h3(major, profile, issuer, repeat, delay, retry):
 
 
 def select_majors(from_major, to_major, profiles):
+    if from_major > to_major:
+        raise SystemExit("--from-major must be less than or equal to --to-major")
     by_id = {entry["profile_id"]: entry for entry in profiles}
     majors = []
     for major in range(from_major, to_major + 1):
@@ -733,15 +875,23 @@ def select_majors(from_major, to_major, profiles):
 
 
 def summarize(results):
-    counts = {"PASS": 0, "PARTIAL": 0, "BLOCKED": 0, "FAIL": 0}
+    counts = {"PASS": 0, "PARTIAL": 0, "BLOCKED": 0, "FAIL": 0, "UNSUPPORTED": 0}
     for result in results:
         counts[result["status"]] = counts.get(result["status"], 0) + 1
+    if counts["FAIL"]:
+        status = "FAIL"
+    elif counts["BLOCKED"] or not results:
+        status = "BLOCKED"
+    elif counts["PARTIAL"] or (counts["PASS"] and counts["UNSUPPORTED"]):
+        status = "PARTIAL"
+    elif counts["UNSUPPORTED"]:
+        status = "UNSUPPORTED"
+    else:
+        status = "PASS"
     return {
         "profiles": len(results),
         **counts,
-        "result": ("FAIL" if counts["FAIL"] else
-                    "BLOCKED" if counts["BLOCKED"] else
-                    "PARTIAL" if counts["PARTIAL"] else "PASS"),
+        "result": status,
     }
 
 
@@ -761,6 +911,8 @@ def main(argv):
                         help="seconds between connections and retries")
     parser.add_argument("--retry", type=int, default=0,
                         help="retries for ERR_QUIC_PROTOCOL_ERROR (-356)")
+    parser.add_argument("--jobs", type=int, default=1,
+                        help="profiles to probe concurrently (1-8; default 1; higher values may trigger endpoint rate limits)")
     parser.add_argument("--out", type=pathlib.Path)
     parser.add_argument("--summary-only", action="store_true")
     parser.add_argument("--fail-fast", action="store_true")
@@ -768,11 +920,21 @@ def main(argv):
     ACTIVE_PLATFORM = args.platform
 
     protocols = [p.strip() for p in args.protocols.split(",") if p.strip()]
+    if not protocols:
+        raise SystemExit("--protocols must select at least one protocol")
     unknown = [p for p in protocols if p not in DEFAULT_URL]
     if unknown:
         raise SystemExit(f"unknown protocol(s): {', '.join(unknown)}")
     if args.repeat < 1:
         raise SystemExit("--repeat must be at least 1")
+    if args.delay < 0:
+        raise SystemExit("--delay must be non-negative")
+    if args.retry < 0:
+        raise SystemExit("--retry must be non-negative")
+    if not 1 <= args.jobs <= 8:
+        raise SystemExit("--jobs must be between 1 and 8")
+    if args.fail_fast and args.jobs != 1:
+        raise SystemExit("--fail-fast requires --jobs 1")
 
     profiles = json.loads(
         (ROOT / "profiles/normalized_profiles.json").read_text())["profiles"]
@@ -780,8 +942,7 @@ def main(argv):
 
     issuer = tcp_issuer("tls.peet.ws")
     intercepted = tcp_is_intercepted(issuer)
-    results = []
-    for major in majors:
+    def run_major(major):
         profile = f"chrome_{major}"
         checks = {}
         for protocol in protocols:
@@ -803,17 +964,36 @@ def main(argv):
             status = "PARTIAL"
         elif "BLOCKED" in statuses:
             status = "BLOCKED"
+        elif "UNSUPPORTED" in statuses:
+            status = "PARTIAL" if "PASS" in statuses else "UNSUPPORTED"
         else:
             status = "PASS"
         result = {"profile": profile, "major": major,
                   "status": status, "protocols": checks}
-        results.append(result)
+        return result
+
+    if args.jobs == 1:
+        results = []
+        for major in majors:
+            result = run_major(major)
+            results.append(result)
+            if not args.summary_only:
+                detail = ", ".join(f"{name}={check['status']}"
+                                   for name, check in result["protocols"].items())
+                print(f"{result['profile']} {result['status']} ({detail})")
+            if args.fail_fast and result["status"] == "FAIL":
+                break
+    else:
+        # Keep protocols serial per profile but overlap independent profiles.
+        # Jobs are opt-in because cross-version QUIC bursts can trigger endpoint
+        # rate limits (-356), while result order remains the requested major order.
+        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            results = list(pool.map(run_major, majors))
         if not args.summary_only:
-            detail = ", ".join(f"{name}={check['status']}"
-                               for name, check in checks.items())
-            print(f"{profile} {status} ({detail})")
-        if args.fail_fast and status == "FAIL":
-            break
+            for result in results:
+                detail = ", ".join(f"{name}={check['status']}"
+                                   for name, check in result["protocols"].items())
+                print(f"{result['profile']} {result['status']} ({detail})")
 
     summary = summarize(results)
     document = {
@@ -840,7 +1020,7 @@ def main(argv):
     print("summary:", json.dumps(summary, ensure_ascii=True))
     if summary["result"] == "FAIL":
         return 1
-    if summary["result"] in ("BLOCKED", "PARTIAL"):
+    if summary["result"] in ("BLOCKED", "PARTIAL", "UNSUPPORTED"):
         return 2
     return 0
 
