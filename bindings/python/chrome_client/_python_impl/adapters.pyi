@@ -5,9 +5,8 @@
 :meth:`Session.send` delegates to a mounted adapter whose ``send`` is not
 ``HTTPAdapter``'s, so code that mounts a custom adapter keeps working.
 
-:class:`HTTPAdapter` itself is a marker.  Its urllib3 pool arguments are recorded
-but cannot be honoured: Chromium owns the socket pools, and reporting otherwise
-would be a lie.
+:class:`HTTPAdapter` itself is a marker. Chromium owns socket pools; its
+constructor does not accept pool or retry settings.
 """
 
 from typing import Any, Mapping, Optional
@@ -71,40 +70,19 @@ class BaseAdapter:
 class HTTPAdapter(BaseAdapter):
     """Default adapter; a marker that the Core should handle the request.
 
-    ``pool_connections``, ``pool_maxsize`` and ``pool_block`` are accepted for
-    source compatibility and recorded on the instance.  Chromium's
-    ``HttpNetworkSession`` owns connection limits, so setting them here changes
-    nothing -- pass ``max_engines`` to the session if the intent was to bound
-    resource use.
+    Chromium owns connection limits. Set the Session's ``max_engines`` option
+    to bound the number of contexts.
 
     Attributes:
-        max_retries: Recorded for compatibility; retries come from the session's
-            ``retry=`` setting.
         config: Empty mapping, present for parity with requests.
         proxy_manager: Mapping of proxy URL to a placeholder, present for parity.
     """
 
-    max_retries: Any
     config: Mapping[str, Any]
     proxy_manager: Mapping[str, Any]
 
-    def __init__(
-        self,
-        pool_connections: int = 10,
-        pool_maxsize: int = 10,
-        max_retries: Any = 0,
-        pool_block: bool = False,
-    ) -> None:
-        """Records the pool settings that this transport cannot apply.
-
-        Args:
-            pool_connections: Accepted and stored; Chromium decides connection
-                reuse.
-            pool_maxsize: Accepted and stored; Chromium decides the per-host
-                ceiling (six for HTTP/1.1).
-            max_retries: Accepted and stored.
-            pool_block: Accepted and stored.
-        """
+    def __init__(self) -> None:
+        """Creates the default marker adapter."""
         ...
 
     def __repr__(self) -> str:
@@ -115,12 +93,12 @@ class HTTPAdapter(BaseAdapter):
         ...
 
     def init_poolmanager(self, connections: int, maxsize: int, block: bool = False, **pool_kwargs: Any) -> None:
-        """Records pool sizing; the Core owns the real pools.
+        """Receives the requests hook; Chromium owns the real pools.
 
         Args:
-            connections: Number of pools; recorded.
-            maxsize: Connections per pool; recorded.
-            block: Whether to block when the pool is full; recorded.
+            connections: Number of pools the caller requested.
+            maxsize: Connections per pool the caller requested.
+            block: Whether the caller requested blocking on a full pool.
             **pool_kwargs: Ignored.
         """
         ...

@@ -221,7 +221,7 @@ Session(impersonate="chrome_86", platform="auto")     # 显式跟随宿主
 
   单独 `platform="linux"` 而不给 `impersonate` 不会加载 86–159 的抓包头集。
 
-* 不再有 `chrome_86_linux` 这类 id；`profile_major`/`header_plan`/`available_profiles()`
+* 不再有 `chrome_86_linux` 这类 id；`profile_major`/`available_profiles()`
 
   的 `chrome_<major>` 解析保持不变。
 
@@ -616,11 +616,7 @@ session_params.send_http2_enable_push_setting =
 
 * 新增 `platform` 相关文档，不新增 `available_linux_profiles()`。
 
-1. `header_plan.py`：
-
-* `NAVIGATION_DOCUMENT_ORDER` 仍从 `CAPTURED_HEADERS[158]` 取；
-
-* 158 的字段名 / 顺序两平台相同，plan 复用，值走 `browser_headers` 的 platform 覆盖。
+1. 历史 Python 原型 `header_plan.py` 已由 ABI v19 的 Core 请求上下文实现替代并删除。
 
 1. `api.pyi`/ 类型桩：
 

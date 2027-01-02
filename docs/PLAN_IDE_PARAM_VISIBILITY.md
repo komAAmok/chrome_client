@@ -28,9 +28,9 @@
 | `requests.get(url, params=None, **kwargs)` | `url`、`params` | 其余 **38 个** |
 | `requests.post(url, data=None, json=None, **kwargs)` | `url`、`data`、`json` | 其余 **38 个** |
 | `requests.put/patch(url, data=None, **kwargs)` | `url`、`data` | 其余 38 个 |
-| `requests.delete/head/options/trace/query(url, **kwargs)` | `url` | 其余 38 个 |
-| `session.get(...)`（同上 9 个 verb） | 同 requests | 同 requests |
-| `AsyncSession` 的 9 个 verb | 同上 | 同上 |
+| `requests.delete/head/options(url, **kwargs)` | `url` | 其余 38 个 |
+| `session.get(...)`（同上 7 个 verb） | 同 requests | 同 requests |
+| `AsyncSession` 的 7 个 verb | 同上 | 同上 |
 | `chrome_client.session(**kwargs)` / `async_session(**kwargs)` | 无 | **全部 38 个构造参数** |
 | `session.stream("GET", url, **kwargs)` | `method`、`url` | 其余 38 个 |
 
@@ -52,8 +52,8 @@ thread, debug
 
 | 参数 | 出现在哪些 verb | 运行期行为 |
 | --- | --- | --- |
-| `json` | get / put / patch / delete / head / options / trace / query | 转发给 `request(json=...)`，**正常生效** |
-| `data` | get / delete / head / options / trace / query | 转发给 `request(data=...)`，**正常生效** |
+| `json` | get / put / patch / delete / head / options | 转发给 `request(json=...)`，**正常生效** |
+| `data` | get / delete / head / options | 转发给 `request(data=...)`，**正常生效** |
 
 这一类比第 2 类更糟：`session.get(url, json={...})` 在 IDE 里**直接标红**，但运行期是完全正确的
 （`RequestOptions` 里没有 `json`/`data`，因为它们在 `request()` 里是显式参数，PEP 692 不允许
@@ -169,13 +169,13 @@ def get(
     ...
 ```
 
-**覆盖清单（共 29 个方法 + 3 处）**
+**覆盖清单**
 
 | 位置 | 方法 | 数量 |
 | --- | --- | --- |
-| 模块级 `api.pyi` | get, post, put, patch, delete, head, options, trace, query | 9 |
-| `sessions.pyi` `Session` | 同上 9 个 | 9 |
-| `sessions.pyi` `AsyncSession` | 同上 9 个（`async def`） | 9 |
+| 模块级 `api.pyi` | get, post, put, patch, delete, head, options | 7 |
+| `sessions.pyi` `Session` | 同上 7 个 | 7 |
+| `sessions.pyi` `AsyncSession` | 同上 7 个（`async def`） | 7 |
 | `api.pyi` | `session()`, `async_session()` → 展开 `SessionOptions` | 2 |
 | `sessions.pyi` | `_StreamFlag.__call__`, `_AsyncStreamFlag.__call__` | 2 |
 
@@ -297,6 +297,10 @@ PyCharm 里依旧只有 `url`/`params`。
 - 破坏性验证：删掉 `Session.get` 的 `impersonate`，审计立刻报
   `stale: Session.get (sessions.pyi)`。
 
+## 2027-01：无用方法清理
+
+运行时和类型存根中的 trace/query 固定 method 包装，以及同步/异步 upkeep no-op 已移除。
+README 与兼容边界记录了迁移方式。2026-09 上面的 verb 数量与调用形状是当时的历史快照。
 **未做（待定）**：被 ABI v8 拒绝的 `cert`/`ja3`/`akamai`/`perk`/`interface`/`doh_url`/
 `curl_options`/`thread`/`debug` 目前类型仍是 `Optional[str]`/`Any`（写真值不报错，运行期
 抛 `UnsupportedFeature`）。收窄成 `None` 的改动此前以 `11bf899` 提交过、后按用户要求撤销；

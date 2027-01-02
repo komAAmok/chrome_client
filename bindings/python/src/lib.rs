@@ -769,17 +769,6 @@ impl PyRequest {
             .copied()
             .unwrap_or((None, None))
     }
-    /// The parsed header fields of the response head, duplicates preserved.
-    fn header_fields(&self) -> Option<Vec<(String, String)>> {
-        self.inner
-            .response_head()
-            .map(|head| header_pairs(head.header_fields))
-    }
-
-    /// The reason phrase the Core extracted, if a response has started.
-    fn reason_phrase(&self) -> Option<String> {
-        self.inner.response_head().map(|head| head.reason_phrase)
-    }
 
     /// Read-side queue measurements: (queued, peak, pauses, paused).
     ///
@@ -1193,16 +1182,10 @@ struct PyEngine {
 impl PyEngine {
     /// ABI 16: registers the batch wakeup consumer for this engine.
     ///
-    /// The compatibility `notify_batch` argument is accepted for the existing
-    /// binding ABI. The native bridge uses one private callable that drains a
-    /// shared pending queue, so consecutive Core reports can share one
-    /// `call_soon_threadsafe` while the event loop is busy.
-    fn set_wakeup_batch(
-        &self,
-        py: Python<'_>,
-        loop_: Py<PyAny>,
-        _notify_batch: Py<PyAny>,
-    ) -> PyResult<()> {
+    /// The native bridge uses one private callable that drains a shared pending
+    /// queue, so consecutive Core reports can share one `call_soon_threadsafe`
+    /// while the event loop is busy.
+    fn set_wakeup_batch(&self, py: Python<'_>, loop_: Py<PyAny>) -> PyResult<()> {
         if self.batch.bind(py, &loop_)? && !self.batch.http_active.load(Ordering::Acquire) {
             let registry = Arc::clone(&self.batch);
             self.inner

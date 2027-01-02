@@ -228,11 +228,6 @@ def default_accept_language(profile, platform=None):
     Returns:
         The header value, or ``None`` when *profile* is not a pinned profile.
     """
-    if profile and profile.startswith("edge_"):
-        # Edge family headers, including Accept-Language, are emitted by Core
-        # from the capture-derived table. Returning a second value here would
-        # make the facade inject a duplicate header block.
-        return None
     major = profile_major(profile)
     if major is None:
         return None
@@ -264,12 +259,6 @@ _FULL_HEADER_ORDER_CACHE = {}
 _CACHE_LIMIT = 256
 
 
-def _family_headers(profile, platform):
-    """Family headers are emitted by Core from its compiled capture table."""
-    del profile, platform
-    return ()
-
-
 def browser_headers(profile, accept_language=None, platform=None):
     """Returns the ordered headers Chrome of *profile* would send.
 
@@ -286,8 +275,6 @@ def browser_headers(profile, accept_language=None, platform=None):
         A list of ``(name, value)`` pairs in capture order, or an empty list when
         *profile* is not a pinned profile.
     """
-    if profile and profile.startswith("edge_"):
-        return list(_family_headers(profile, _effective_platform(platform)))
     major = profile_major(profile)
     if major is None:
         return []

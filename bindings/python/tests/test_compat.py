@@ -5059,16 +5059,14 @@ class ProxyCredentialScopeTests(unittest.TestCase):
                 proxies={"http": self.proxy_url},
                 proxy_auth=("pooluser", "poolpass")) as session:
             self.assertFalse(session._proxy_auth_applies(
-                request_proxy, "https://proxy-target.test/hello",
-                {"https": request_proxy}))
+                request_proxy, "https://proxy-target.test/hello"))
 
     def test_direct_session_proxy_mapping_does_not_authenticate_request_proxy(self):
         with chrome_client.Session(
                 proxies={"http": None},
                 proxy_auth=("pooluser", "poolpass")) as session:
             self.assertFalse(session._proxy_auth_applies(
-                "http://127.0.0.1:19092", "https://proxy-target.test/hello",
-                {"https": "http://127.0.0.1:19092"}))
+                "http://127.0.0.1:19092", "https://proxy-target.test/hello"))
 
     def test_a_per_request_proxies_mapping_does_not_receive_them_either(self):
         """Both override spellings must be scoped, not only `proxy=`.

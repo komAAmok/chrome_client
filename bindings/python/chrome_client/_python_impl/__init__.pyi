@@ -33,11 +33,9 @@ from .api import (
     patch as patch,
     post as post,
     put as put,
-    query as query,
     request as request,
     session as session,
     shared_session as shared_session,
-    trace as trace,
 )
 from .auth import (
     AuthBase as AuthBase,

@@ -749,14 +749,6 @@ class RequestsCookieJar(cookielib.CookieJar, MutableMapping):
                              ", ".join("%s=%s" % item for item in self.items()))
 
     # -- lookup helpers -----------------------------------------------------
-    def _find(self, name, domain=None, path=None):
-        for cookie in iter(self):
-            if cookie.name == name:
-                if domain is None or cookie.domain == domain:
-                    if path is None or cookie.path == path:
-                        return cookie.value
-        raise KeyError("name=%r, domain=%r, path=%r" % (name, domain, path))
-
     def _find_no_duplicates(self, name, domain=None, path=None):
         found = None
         for cookie in iter(self):

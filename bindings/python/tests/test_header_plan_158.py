@@ -6,7 +6,6 @@ not a hand-written "looks like Chrome" order.  Host and Connection are included
 because the probe server sees the final wire, including net's prefix block.
 """
 
-import json
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,7 +24,6 @@ class _Handler(BaseHTTPRequestHandler):
         for name, value in self.headers.items():
             lines.append("%s: %s" % (name, value))
         self.server.seen.append(lines)
-        return lines
 
     def _send(self, body, ctype="text/html; charset=utf-8", status=200):
         self.send_response(status)
@@ -39,8 +37,10 @@ class _Handler(BaseHTTPRequestHandler):
         self._record()
         self._send(b"ok")
 
+    do_TRACE = do_QUERY = do_GET
+
     def do_POST(self):
-        lines = self._record()
+        self._record()
         length = int(self.headers.get("Content-Length") or 0)
         if length:
             self.rfile.read(length)
@@ -158,12 +158,16 @@ class HeaderPlan158Tests(unittest.TestCase):
     def test_media_uses_identity_encoding_and_range(self):
         with chrome_client.Session(impersonate="chrome_158", platform="windows",
                                    trust_env=False) as session:
-            session.get(self.base + "/media/sample.webm", stream=True)
-        values = self._values()
-        self.assertEqual(values["Sec-Fetch-Dest"], "video")
-        self.assertEqual(values["Accept-Encoding"], "identity")
-        self.assertEqual(values["Range"], "bytes=0-")
-        self.assertEqual(self._names()[-1], "Range")
+            for suffix, dest, stream in (("webm", "video", True),
+                                         ("mp3", "audio", False)):
+                with self.subTest(suffix=suffix):
+                    with session.get(self.base + "/media/sample." + suffix,
+                                     stream=stream):
+                        values = self._values()
+                        self.assertEqual(values["Sec-Fetch-Dest"], dest)
+                        self.assertEqual(values["Accept-Encoding"], "identity")
+                        self.assertEqual(values["Range"], "bytes=0-")
+                        self.assertEqual(self._names()[-1], "Range")
 
 
     def test_oklink_signature_fields_keep_their_measured_anchors(self):
@@ -255,6 +259,8 @@ class HeaderPlan158Tests(unittest.TestCase):
         """
         with chrome_client.Session(impersonate="chrome_158", platform="windows",
                                    trust_env=False) as session:
+            session.get(self.base + "/")
+            document_accept = self._values()["Accept"]
             session.post(self.base + "/form", data={"a": "1"},
                          request_context="form_navigation")
         names = self._names()
@@ -262,32 +268,14 @@ class HeaderPlan158Tests(unittest.TestCase):
         self.assertLess(names.index("Accept"), names.index("Content-Type"))
         self.assertLess(names.index("Content-Type"), names.index("Sec-Fetch-Site"))
         self.assertEqual(self._values()["Upgrade-Insecure-Requests"], "1")
+        self.assertEqual(self._values()["Accept"], document_accept)
         self.assertEqual(self._values()["Content-Type"],
                          "application/x-www-form-urlencoded")
-
-    def test_form_navigation_plan_has_no_nested_tuple_value(self):
-        """The base capture copy used to wrap values a second time.
-
-        A field the form branch did not overwrite reached Headers as
-        ``("Upgrade-Insecure-Requests", "1")`` and was serialized as the repr
-        of that tuple.  Every plan pair is a plain string pair.
-        """
-        from chrome_client._python_impl.header_plan import build_plan
-        plan = build_plan("chrome_158", "form_navigation", "POST",
-                          "https://example.test/form", (),
-                          platform="windows", data_body=True)
-        self.assertTrue(all(isinstance(name, str) and isinstance(value, str)
-                            for name, value in plan))
-        self.assertIn(("Upgrade-Insecure-Requests", "1"), plan)
 
     def test_raw_bytes_are_not_labelled_as_form_data(self):
         """``data=`` is not always a form.
 
-        ``data=b"raw"`` becomes a fixed bytes body with no form encoding;
-        passing that through as the plan's ``data_body`` used to make the plan
-        assert ``application/x-www-form-urlencoded`` for a request the facade
-        had not encoded as a form.  A future Chrome value (for example a
-        text/plain default) is allowed; inventing a form type is not.
+        ``data=b"raw"`` becomes a fixed bytes body with no form encoding.
         """
         with chrome_client.Session(impersonate="chrome_158", platform="windows",
                                    trust_env=False) as session:
@@ -313,93 +301,28 @@ class HeaderPlan158Tests(unittest.TestCase):
                          "application/x-www-form-urlencoded")
 
     def test_origin_omits_a_default_port(self):
-        """Origin serialization drops 80/443 but keeps a non-default port."""
-        from chrome_client._python_impl.header_plan import build_plan
-        cases = {
-            "https://example.com:443/a": "https://example.com",
-            "http://example.com:80/a": "http://example.com",
-            "https://example.com:8443/a": "https://example.com:8443",
-            "http://[::1]:80/a": "http://[::1]",
-        }
-        for url, expected in cases.items():
-            with self.subTest(url=url):
-                plan = build_plan("chrome_158", "fetch_cors_post", "POST", url,
-                                  (), platform="windows", json_body=True)
-                values = {name.lower(): value for name, value in plan}
-                self.assertEqual(values["origin"], expected)
-    def test_navigation_order_is_derived_from_the_capture_table(self):
-        """The plan follows the capture table instead of restating it.
+        # Use the loopback server as a recording proxy so the request URL can
+        # name the default port without binding a privileged local port.
+        with chrome_client.Session(impersonate="chrome_158", platform="windows",
+                                   proxy=self.base, trust_env=False) as session:
+            response = session.post("http://origin.test:80/api/json", json={"a": 1})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self._values()["Origin"], "http://origin.test")
 
-        ``NAVIGATION_DOCUMENT_ORDER`` was a second, hand-typed copy of the
-        twelve names ``client_hints.CAPTURED_HEADERS[158]`` already carries.
-        The two were equal and nothing kept them so, while only the table is
-        pinned to the six h1 captures of that release
-        (``tools/audit-client-hints.py``).  The order is derived now; the
-        measured sequence is spelled here, once, so a re-capture that reorders
-        the table reaches a reader instead of silently rewriting the plan.
-        """
-        from chrome_client._python_impl import header_plan
-        from chrome_client._python_impl.client_hints import CAPTURED_HEADERS
+    def test_request_accepts_trace_and_query_without_verb_wrappers(self):
+        import asyncio
 
-        self.assertEqual(
-            header_plan.NAVIGATION_DOCUMENT_ORDER,
-            tuple(name.lower() for name, _value in CAPTURED_HEADERS[158]),
-            "the plan must follow the table it is derived from")
-        self.assertEqual(header_plan.NAVIGATION_DOCUMENT_ORDER, (
-            "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform",
-            "upgrade-insecure-requests", "user-agent", "accept",
-            "sec-fetch-site", "sec-fetch-mode", "sec-fetch-user",
-            "sec-fetch-dest", "accept-encoding", "accept-language",
-        ), "the measured navigation order changed; check the capture first")
+        for method in ("TRACE", "QUERY"):
+            with self.subTest(method=method):
+                response = chrome_client.request(method, self.base, trust_env=False)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(self.server.seen[-1][0].split()[0], method)
 
-    def test_form_navigation_sends_the_document_accept(self):
-        """One ``Accept`` string, shared by both branches, not two literals.
+        async def run():
+            async with chrome_client.AsyncSession(trust_env=False) as session:
+                for method in ("TRACE", "QUERY"):
+                    response = await session.request(method, self.base)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(self.server.seen[-1][0].split()[0], method)
 
-        The form branch carried its own copy of the 145-character navigation
-        value.  Two copies of one string is how two branches that agree today
-        stop agreeing tomorrow with no capture saying so.
-        """
-        from chrome_client._python_impl import header_plan
-        from chrome_client._python_impl.header_plan import build_plan
-
-        self.assertIs(header_plan.FORM_ACCEPT, header_plan.NAVIGATION_ACCEPT)
-        self.assertEqual(len(header_plan.NAVIGATION_ACCEPT), 145)
-        document = dict(build_plan("chrome_158", "navigation_document", "GET",
-                                   "https://example.test/a", (),
-                                   platform="windows"))
-        form = dict(build_plan("chrome_158", "form_navigation", "POST",
-                               "https://example.test/a", (),
-                               platform="windows", data_body=True))
-        self.assertEqual(document["Accept"], form["Accept"])
-
-    def test_the_audio_suffixes_are_one_tuple_read_by_both_branches(self):
-        """``infer_context`` reads one audio list, not two copies of it.
-
-        The eight audio suffixes were written out at both media branches -- the
-        ``stream=True`` one and the plain one.  Redirecting the module tuple has
-        to move both: a copy left behind would keep answering ``media_video``
-        for a suffix the other branch calls audio.
-        """
-        from chrome_client._python_impl import header_plan
-
-        original = header_plan._AUDIO_SUFFIXES
-        header_plan._AUDIO_SUFFIXES = (".mp4",)
-        try:
-            self.assertEqual(
-                header_plan.infer_context("GET", "https://example.test/a.mp4",
-                                          stream=True),
-                "media_audio", "the stream branch reads the shared tuple")
-            self.assertEqual(
-                header_plan.infer_context("GET", "https://example.test/a.mp4"),
-                "media_audio", "the plain branch reads the shared tuple")
-        finally:
-            header_plan._AUDIO_SUFFIXES = original
-        self.assertEqual(header_plan._AUDIO_SUFFIXES, (
-            ".wav", ".mp3", ".m4a", ".ogg", ".oga", ".opus", ".flac", ".aac"))
-        self.assertEqual(
-            header_plan.infer_context("GET", "https://example.test/a.mp4"),
-            "media_video", "a video suffix is still video once the tuple is back")
-        self.assertEqual(
-            header_plan.infer_context("GET", "https://example.test/a.mp3"),
-            "media_audio")
-
+        asyncio.run(run())

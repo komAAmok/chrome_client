@@ -153,8 +153,8 @@ Reference points on the same machine and fixture: `cycronet` 0.529 / 0.540 /
 base build reproduces the release, so the comparison is between the change and
 what people actually run.
 
-**The whole delta is PR1's header-plan cache, and it needs repeating header
-values.** Profiling the head build with a per-request nonce calls
+**The whole delta was PR1's former Python header-plan cache, and it needed
+repeating header values.** Profiling that build with a per-request nonce calls
 `_browser_headers_uncached` 300 times out of 300: every request misses,
 because the key has to carry caller values (`build_plan` copies them into the
 plan). With a constant header the same function disappears from the profile
@@ -168,7 +168,9 @@ or signature in every request. Both are common.
 
 Absolute numbers here are not comparable with the 1.18 ms in section 1: that
 run and this one are different sessions on the same VM, and only paired
-deltas within one session mean anything.
+deltas within one session mean anything. ABI v19 later moved context inference
+and generated headers to Core; the Python plan and cache method/body inputs
+were removed in the current cleanup.
 
 ### What the hosted A/B did and did not settle
 
@@ -223,12 +225,9 @@ use. `_seed_store_from_jar` now checks the already-seeded slot before acquiring
 `prepare_request` also skips an intermediate empty cookie jar when `cookies=` is
 absent or empty, while retaining the empty `PreparedRequest._cookies` view.
 
-The header cache key now omits the query string and fragment. The header planner
-uses the path for context inference and the origin for `Origin`; neither uses
-query or fragment data. The full path, scheme, authority, explicit context,
-caller header values, method and body markers remain in the key. A regression
-test checks that query-only variations reuse the result and a different origin
-still receives its own `Origin` value.
+At the time, the header cache key stopped including the query string and
+fragment. The path, scheme, authority, explicit context, caller header values,
+method and body markers were still part of the key for this measurement.
 
 A paired local run using 1,600 distinct-URL requests per cell, in
 old/new/new/old order, measured sync concurrency 32 at 1,606 vs 1,655 requests/s
@@ -361,6 +360,10 @@ measured 131.7 requests/s, which remains subject to fixture and profiler noise.
 The no-order header path was measured separately and deliberately remains on
 `Headers.multi_items()`, because rebuilding that list in Python was 20% slower
 for bare requests.
+
+Current behavior: the facade caches the header merge before body preparation.
+The key has no URL, method, or body fields. `PreparedRequest` handles body
+headers, and Core uses the final URL and method for request context and Origin.
 
 ## 16. Preordered profile header emission, 2026-12-19
 

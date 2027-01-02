@@ -442,8 +442,11 @@ with Session(impersonate="chrome_155") as session:
   cookie；需要隔离就显式建 `Session`。
 - **`Response.raw`** 是覆盖 `read`/`stream`/`close` 的文件对象，不是 urllib3
   `HTTPResponse`；`Response.ok` 用 requests 语义（`status_code < 400`）。
-- **`HTTPAdapter(pool_connections=..., pool_maxsize=...)`** 接受但不生效，连接池由
-  Chromium 拥有；`HTTPDigestAuth` 需要用 `parse_challenge()`/`handle_401()` 显式驱动。
+- `upkeep()` 原先不操作连接，现已移除；Chromium 会管理空闲连接。
+  `trace()` 和 `query()` 改用 `request("TRACE", url, ...)` 或
+  `request("QUERY", url, ...)`。
+- `HTTPAdapter()` 不接受 urllib3 的连接池或重试参数；连接池由 Chromium 管理，
+  需要限制资源时设置 Session 的 `max_engines`。`HTTPDigestAuth` 需显式驱动。
 - **`platform` 默认值变了（行为变化）**：不传 `platform` 过去跟随宿主，现在固定
   Windows 身份；`platform="linux"` 过去只换 UA 组与 `sec-ch-ua-platform` 的混合体，
   现在是该版本 Linux 抓包的 exact 身份。需要旧行为请显式写 `platform="auto"`。

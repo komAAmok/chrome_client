@@ -2436,19 +2436,6 @@ class _AsyncBodyReader(object):
 _WAKEUP_BATCH_DISABLED = os.environ.get("CHROME_CLIENT_WAKEUP_BATCH", "1") == "0"
 
 
-def _batch_drain(notifies):
-    """Drains one Core batch on the loop thread for legacy native modules.
-
-    Current native modules use a private coalescing callback in the extension;
-    this function remains the ABI-compatible callable passed by older modules.
-
-    Args:
-        notifies: The per-request notify callables for this batch.
-    """
-    for notify in notifies:
-        notify()
-
-
 class _AsyncState(object):
     """Per-request asyncio bridge.
 
@@ -2554,10 +2541,8 @@ class _AsyncState(object):
                 # The Core parsed the block; the binding hands the fields and
                 # the reason phrase over in this event because the response head
                 # it took them from is consumed by the same call. Reading them
-                # off the request instead (header_fields() / reason_phrase())
-                # answered None on every asynchronous response, so _finalize
-                # fell back to parse_raw_headers and the facade redid the Core's
-                # grammar in Python -- measured, one parse per response.
+                # off the request answered None on every asynchronous response,
+                # so the facade used to reparse the block in Python.
                 #
                 # Both extensions report the fields and the phrase: the cp36 crate
                 # used to send an empty list and a None message, which made this
@@ -2761,28 +2746,6 @@ class _AsyncState(object):
         self._signal()
         if self.future is not None and not self.future.done():
             self.future.cancel()
-
-
-def _data_body(request):
-    """True when the body is form-encoded, the plan's signal for ``Origin``.
-
-    ``data_body`` is not "some bytes exist".  A raw string/bytes body and a
-    streamed upload have no form Content-Type; treating them as form data made
-    the plan assert ``application/x-www-form-urlencoded`` for a body that never
-    had it.
-
-    Args:
-        request: The caller's :class:`Request`.
-
-    Returns:
-        ``True`` when ``data=`` produced a form-encoded body.
-    """
-    data = getattr(request, "data", None)
-    return bool(data) \
-        and getattr(request, "json", None) is None \
-        and not getattr(request, "files", None) \
-        and not isinstance(data, (str, bytes, bytearray, memoryview)) \
-        and not _multipart.is_stream_body(data)
 
 
 class _RequestExecution(object):
@@ -3694,10 +3657,7 @@ class BaseSession(object):
                            and type(defaults) is dict and not defaults else
                            merge_setting(params, defaults, dict_class=dict))
         prepared_url = build_url(self._absolute_url(request.url), prepared_params)
-        # Header planning and final preparation share this normalized URL. This
-        # avoids re-coercing bytes/custom inputs and keeps URL errors owned by
-        # ``build_url`` instead of the optional header cache.
-        prepared._header_url = prepared_url
+        # PreparedRequest.prepare() can use this URL without normalizing it again.
         prepared._url_ready = True
         # The body-framing decision belongs to the request (it is the only place
         # that knows whether a body exists), but which policy applies is the
@@ -3818,20 +3778,19 @@ class BaseSession(object):
             if len(hints) > _CACHE_HINT_SIZE:
                 hints.popitem(last=False)
 
-    def _header_cache_key(self, request, prepared, data_body):
+    def _header_cache_key(self, request, prepared):
         """Returns the identity of a compiled header set, or ``None``.
 
         Every input :meth:`_browser_headers_uncached` reads is in the key,
         including the caller's *values*: a key built from names alone could
-        hand one request another request's Referer or Origin. The captured
-        blocks are URL-independent, and ABI v19 generates URL-dependent context
-        fields in the Core from each native request's final URL. Neither path
-        needs the URL in this cache key.
+        hand one request another request's Referer. The captured
+        blocks are URL-independent. Core derives context fields from each
+        native request, and body preparation sets Content-Type separately;
+        the facade's cached header merge does not depend on URL, method or body.
 
         Args:
             request: The caller's :class:`Request`.
             prepared: The :class:`PreparedRequest` being built.
-            data_body: Whether the body is form-encoded, already computed.
 
         Returns:
             A hashable tuple, or ``None`` when an input is not a string -- the
@@ -3872,12 +3831,9 @@ class BaseSession(object):
             session_headers._cache_token,
             session_headers._version,
             prepared.header_order,
-            request.method.upper() if request.method else "GET",
             request_context,
             caller_pairs,
             caller_deleted,
-            getattr(request, "json", None) is not None,
-            data_body,
         )
         try:
             hash(key)
@@ -3903,7 +3859,6 @@ class BaseSession(object):
         Returns:
             The merged :class:`Headers`.
         """
-        data_body = _data_body(request)
         # With no caller fields, the Core context path has no header block to
         # cache. Avoid key construction, LRU locking and snapshot cloning for
         # this empty input. Custom fields retain the merged-header cache.
@@ -3916,14 +3871,11 @@ class BaseSession(object):
                               and requested_context.strip().lower().replace("-", "_")
                               == "legacy")
             if profile == "chrome_158" and not legacy_context:
-                return self._browser_headers_uncached(request, prepared, data_body)
+                return self._browser_headers_uncached(request, prepared)
         static_shape = (
             request.headers is None
             and getattr(request, "request_context", None) is None
             and not prepared.header_order
-            and (request.method or "GET").upper() == "GET"
-            and request.json is None
-            and not data_body
         )
         if static_shape:
             session_headers = self.headers
@@ -3931,19 +3883,19 @@ class BaseSession(object):
                 prepared._prepared_profile, bool(self.default_headers),
                 self._accept_language_state, prepared._prepared_platform or self.platform,
                 session_headers._cache_token, session_headers._version,
-                self.header_order,
+                prepared.header_order,
             )
             memo = self._static_header_cache
             if memo is not None and signature == memo[0]:
                 key = memo[1]
             else:
-                key = self._header_cache_key(request, prepared, data_body)
+                key = self._header_cache_key(request, prepared)
                 # The identity and key must become visible together. Separate
                 # stores let another worker pair this signature with the old
                 # key and reuse headers from before a completed session edit.
                 self._static_header_cache = (signature, key)
         else:
-            key = self._header_cache_key(request, prepared, data_body)
+            key = self._header_cache_key(request, prepared)
         cache = self._header_cache
         if key is not None:
             # A cache below its bounded capacity cannot evict anything, so a
@@ -3972,7 +3924,7 @@ class BaseSession(object):
                 return Headers._from_cached(
                     entries, store, pairs, deleted=deleted, isolated=True,
                     policy_clean_for=policy_clean_for)
-        headers = self._browser_headers_uncached(request, prepared, data_body)
+        headers = self._browser_headers_uncached(request, prepared)
         if key is not None and headers is not None:
             snapshot = (tuple(headers._list),
                         headers._store.copy(),
@@ -3991,7 +3943,7 @@ class BaseSession(object):
                     cache[key] = snapshot
         return headers
 
-    def _browser_headers_uncached(self, request, prepared, data_body):
+    def _browser_headers_uncached(self, request, prepared):
         """Merges the profile's captured header set under the caller's headers.
 
         ``impersonate=`` used to own only the ``User-Agent`` version string, so a
@@ -4021,8 +3973,6 @@ class BaseSession(object):
             prepared: The :class:`PreparedRequest` being built; its
                 ``header_order`` is set from the profile when the caller did not
                 pick an order of its own.
-            data_body: Whether ``data=`` produced a form-encoded body; see
-                :func:`_data_body`.
 
         Returns:
             The merged :class:`Headers`.
@@ -4261,14 +4211,6 @@ class BaseSession(object):
         snapshot["max_engines"] = self._engines.max_engines
         return snapshot
 
-    def upkeep(self):
-        """curl_cffi parity hook. Chromium keeps idle sockets warm itself.
-
-        Returns:
-            Always ``0``: there is no facade-level pool to prune.
-        """
-        return 0
-
     def _ensure_open(self):
         if self._closed:
             raise SessionClosed("Session is closed")
@@ -4308,8 +4250,7 @@ class BaseSession(object):
                 "proxies= mapping; pass binding(url)")
         return self._binding(None, proxy, None, None, url)
 
-    def _binding(self, impersonate, proxy, verify, http_version, url=None,
-                 request_proxies=None, *,
+    def _binding(self, impersonate, proxy, verify, http_version, url=None, *,
                  result_type=SessionBinding):
         """Resolves one request into the transport context it will use.
 
@@ -4323,7 +4264,6 @@ class BaseSession(object):
             verify: Per-request certificate policy, or ``None``.
             http_version: Per-request protocol pin, or ``None``.
             url: The request URL, for ``proxy_auth`` scoping.
-            request_proxies: The caller's per-request ``proxies=`` mapping.
             result_type: ``SessionBinding`` for callers, ``EngineConfig`` for
                 the cache. Both take the same resolved fields by keyword.
 
@@ -4359,7 +4299,7 @@ class BaseSession(object):
             verify_flag = bool(verify)
         username, password = url_user, url_password
         if username is None and self.proxy_auth \
-                and self._proxy_auth_applies(proxy, url, request_proxies):
+                and self._proxy_auth_applies(proxy, url):
             username, password = self.proxy_auth
         profile = normalize_impersonate(
             impersonate if impersonate is not None else self.impersonate)
@@ -4459,8 +4399,7 @@ class BaseSession(object):
                 return default_accept_language(profile, self.platform)
         return language
 
-    def _engine_config(self, impersonate, proxy, verify, http_version, url=None,
-                        request_proxies=None):
+    def _engine_config(self, impersonate, proxy, verify, http_version, url=None):
         """Wraps the resolved binding in the engine cache key.
 
         The key is the binding, and nothing else: every
@@ -4473,7 +4412,6 @@ class BaseSession(object):
             verify: Per-request certificate policy, or ``None``.
             http_version: Per-request protocol pin, or ``None``.
             url: The request URL, for ``proxy_auth`` scoping.
-            request_proxies: The caller's per-request ``proxies=`` mapping.
 
         Returns:
             An :class:`EngineConfig` for these settings.
@@ -4481,10 +4419,9 @@ class BaseSession(object):
         # Build only the object the cache needs, not a second keyed object
         # plus an intermediate dict on every request (including cache hits).
         return self._binding(impersonate, proxy, verify, http_version, url,
-                             request_proxies,
                              result_type=EngineConfig)
 
-    def _proxy_auth_applies(self, rule, url=None, request_proxies=None):
+    def _proxy_auth_applies(self, rule, url=None):
         """True when *rule* is the proxy this session's ``proxy_auth`` belongs to.
 
         ``proxy_auth`` is configured once on the session, while an Engine -- and
@@ -4606,12 +4543,9 @@ class BaseSession(object):
             The matching :class:`EngineSlot`.
         """
         self._ensure_open()
-        # The per-request proxy= / proxies= have to reach _engine_config too:
-        # proxy_auth may only be attached to the proxy the session itself
-        # configured, and a per-request mapping can select a different one.
         config = self._engine_config(
             impersonate, self._effective_proxy(url, proxy, proxies), verify,
-            http_version, url, proxies)
+            http_version, url)
         return self._engines.get(config)
 
     def _lease(self, url, impersonate, proxy, proxies, verify, http_version):
@@ -4638,7 +4572,7 @@ class BaseSession(object):
         self._ensure_open()
         config = self._engine_config(
             impersonate, self._effective_proxy(url, proxy, proxies), verify,
-            http_version, url, proxies)
+            http_version, url)
         return self._engines.acquire(config)
 
     def _throwaway_slot(self, config):
@@ -6357,12 +6291,6 @@ class Session(BaseSession):
     def delete(self, url, **kwargs):
         return self.request("DELETE", url, **kwargs)
 
-    def trace(self, url, **kwargs):
-        return self.request("TRACE", url, **kwargs)
-
-    def query(self, url, **kwargs):
-        return self.request("QUERY", url, **kwargs)
-
     def resolve_redirects(self, response, request, stream=False, timeout=None,
                           verify=True, cert=None, proxies=None, yield_requests=False,
                           **kwargs):
@@ -6863,7 +6791,7 @@ class AsyncSession(BaseSession):
         follow = execution.follow
         native = execution.native_request()
         batch = (not stream and not prepared.stream_body and not _WAKEUP_BATCH_DISABLED
-                 and slot.use_wakeup_batch(loop, _batch_drain))
+                 and slot.use_wakeup_batch(loop))
         state = _AsyncState(native, loop, stream, limit, timeout, follow)
         try:
             if prepared.stream_body:
@@ -6984,12 +6912,6 @@ class AsyncSession(BaseSession):
     async def delete(self, url, **kwargs):
         return await self.request("DELETE", url, **kwargs)
 
-    async def trace(self, url, **kwargs):
-        return await self.request("TRACE", url, **kwargs)
-
-    async def query(self, url, **kwargs):
-        return await self.request("QUERY", url, **kwargs)
-
     def _stream_context(self, method, url, **kwargs):
         kwargs["stream"] = True
         return _AsyncStreamContext(self.request(method, url, **kwargs))
@@ -7027,9 +6949,6 @@ class AsyncSession(BaseSession):
         return AsyncWebSocketConnector(_open)
 
     ws_connect = websocket
-
-    async def upkeep(self):
-        return 0
 
     async def aclose(self):
         self.close()

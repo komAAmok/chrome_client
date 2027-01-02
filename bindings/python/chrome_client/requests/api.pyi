@@ -19,6 +19,4 @@ from .._python_impl.api import (
     put as put,
     patch as patch,
     delete as delete,
-    trace as trace,
-    query as query,
 )

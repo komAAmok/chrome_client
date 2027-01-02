@@ -111,8 +111,8 @@ docstring（Args/Returns/Yields/Raises/Example）。剩下 14 个是**故意**�
   `AsyncSession` 的 verb 与 `Session.request` 一致，**没有**那 10 个；`session()` /
   `async_session()` 与 `BaseSession.__init__` 一致；`head` 的 `allow_redirects`
   默认 `False`（运行期强制）；`stream(method, url, …)` 不列 `stream`（被强制打开）。
-- 29 个 verb 方法 + 2 个 `send()` × ~50 个参数由 `tools/expand-verb-signatures.py` 生成，
-  `--check` 已并入 `tools/audit-python-stubs.py`（CI 会跑）。手写 30 多份迟早漂移，工具不会。
+- 便捷请求方法和 `send()` 的参数由 `tools/expand-verb-signatures.py` 生成，
+  `--check` 由 `tools/audit-python-stubs.py` 执行。
 - `send(request, ...)` 的 Core options 是 `request()` 参数的**子集**（body/header 已含在
   `PreparedRequest` 里），并包含运行时消费的 `allow_redirects`。这些选项只能按关键字传入。
   Core 路径会拒绝未识别的名字；挂载的自定义 adapter 可以接收自己的扩展关键字。
@@ -144,7 +144,6 @@ verb 与 `request()` 的签名保持封闭：拼错的选项报 `Unexpected keyw
 | `RequestsCookieJar` 类头 | `cookielib.CookieJar` 与 `MutableMapping` 对 `__iter__` 的定义冲突（`for c in jar` 产出 `Cookie`），requests 本身也是这个形状 |
 | `RequestsCookieJar.get/keys/values/items/update` | requests 额外支持 `domain`/`path` 过滤并返回 `list`，与 `Mapping` 的签名不同 |
 | `Headers.update` | 允许 `Headers`、映射、键值对序列三种入参 |
-| `AsyncSession.upkeep` | curl_cffi 里是 async 协程，基类实现是同步 |
 | `AsyncSession.stream` | 运行期是同一个 `int` 子类；存根把它收窄成异步流上下文，`async with session.stream(...)` 才能推断出 `AsyncResponse` |
 
 ## 校验方式
@@ -188,7 +187,7 @@ python3 tools/expand-verb-signatures.py --check
    必须存在（否则类型检查器会直接忽略整套存根）。
 5. **派生部分**：调用 `tools/generate-python-stubs.py --check`。它重算 profile `Literal`
    与全部门面存根，任何一处与运行时常量或 `_python_impl` 的公开名不一致都算失败。
-6. **verb 参数表**：调用 `tools/expand-verb-signatures.py --check`。29 个 verb 方法
+6. **verb 参数表**：调用 `tools/expand-verb-signatures.py --check`。27 个 verb 方法
    （含 `session()`/`async_session()`/两个 `stream.__call__`）的参数集合必须与它们转发
    的 `request()`/`__init__` 一致——显式参数方案下唯一的漂移风险就在这里，实测删掉
    `Session.get` 的 `impersonate` 会被立刻拦下。

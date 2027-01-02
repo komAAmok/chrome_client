@@ -1587,8 +1587,9 @@ Chromium 侧 0.564 ms 不可改（改它就是换实现），我们的 0.347 ms 
 **补充（2026-12-18）**：上面的“绑定层能做的都做完了”是当时测量后的判断，不是永久结论。
 后续在同步与异步共用路径发现两处可复现的重复工作：普通请求每次都为已播种的 Cookie
 store 获取同一把锁；头部缓存键保留了不参与头部推导的 query/fragment，使每请求 ID 变化时
-重复编译相同头部。现已分别加已播种槽位快速返回，并让缓存键保留 scheme/authority/path
-而忽略 query/fragment。见 `docs/PERF_BINDING_LAYER_PROGRESS.md` 末尾的 A/B 数据与范围。
+重复编译相同头部。当时增加了已播种槽位快速返回，并从缓存键去掉 query/fragment。
+Core 接管请求上下文后，缓存键也去掉了 URL 的其余部分、method 和 body 类型；
+Content-Type 由 PreparedRequest 添加，URL 推导的 Origin 由 Core 为每个请求生成。
 
 **补充（2026-12-19）**：缓存命中后原先还会把同一组头部逐字段复制进
 `PreparedRequest`，造成同步线程和异步事件循环重复持有 GIL。现在缓存/规划器产生的私有

@@ -146,7 +146,6 @@ async def async_use() -> None:
             "wss://echo.example.com", max_queue_events=32,
             max_queue_bytes=65536)
         await standalone.close()
-        await session.upkeep()
         await session.aclose()
 
 

@@ -256,7 +256,7 @@ signed_fetch              带签名头的 fetch
 
 ### P1：数据模型与 ABI
 
-1. 新增 `bindings/python/chrome_client/_python_impl/header_plan.py`：
+1. 当时新增、现在已删除的 Python 原型 `bindings/python/chrome_client/_python_impl/header_plan.py`：
    - `HeaderContext`
    - `HeaderPlan`
    - `build_semantic_pairs()`
@@ -265,7 +265,7 @@ signed_fetch              带签名头的 fetch
 4. `PreparedRequest.wire_headers()` 不再用 rank 表；改为调用 plan + order engine。
 5. `_browser_headers()` 只负责构造语义集合，不再决定顺序。
 
-### P2：替换 Core 注入
+### P2：替换 Core 注入（ABI v19 后完成，旧方案已被 Core 代码取代）
 
 1. `core/source/request.cc` 支持 preordered 输入：
    - 跳过 `BrowserHeaderSet` 的循环；
@@ -274,7 +274,7 @@ signed_fetch              带签名头的 fetch
 2. 删除 `_reorder_wire_prefix()` 的默认路径；前缀由 net 层真实产生。
 3. `header_policy` 过滤在 Python 语义集合阶段完成，过滤后重新排序。
 
-### P3：逐类型值与自动上下文
+### P3：逐类型值与自动上下文（当前由 Core 推断与生成）
 
 1. 为每个 context 实现值规则：
    - `navigation_document`：`Accept: text/html,...`，`Sec-Fetch-Dest: document`，`Sec-Fetch-User: ?1`
@@ -289,7 +289,7 @@ signed_fetch              带签名头的 fetch
 2. PDF/XLSX/DOCX 仍按 `navigation_document` 处理；预览/下载由响应 `Content-Type` / `Content-Disposition` 决定，不是请求头。
 3. `platform` 必须与 profile capture 的平台一致；不要用 Windows capture 配 Linux UA。为每个平台生成独立 plan。
 
-### P4：H2 与门禁
+### P4：H2 与门禁（Python plan 已由 Core runtime 检查替代）
 
 1. 增加 `profiles/chrome_<major>/h2/plans.json`。
 2. H2 线序单独抓 `HTTP2_SESSION_SEND_HEADERS`：伪头、全小写、末尾 `priority`（导航是 `u=0, i`，OKLink XHR 是 `u=1, i`，值取决于请求优先级）。
@@ -299,7 +299,7 @@ signed_fetch              带签名头的 fetch
 
 | 文件 / 接口 | 改动 |
 |---|---|
-| `bindings/python/chrome_client/_python_impl/header_plan.py`（新增） | `HeaderContext`、`HeaderPlan`、语义 header 集合、自动上下文推断 |
+| `bindings/python/chrome_client/_python_impl/header_plan.py`（历史原型，现已删除） | `HeaderContext`、`HeaderPlan`、语义 header 集合、自动上下文推断 |
 | `bindings/python/chrome_client/_python_impl/header_order.py`（新增） | `BlinkHeaderMap`、`HashString24` / case folding / 容量与探测；按名字集合缓存 |
 | `bindings/python/chrome_client/_python_impl/browser_headers.py` | 只保留 capture 数据和值替换；删除 `full_header_order()` 作为默认排序入口 |
 | `bindings/python/chrome_client/_python_impl/models.py` | `PreparedRequest.wire_headers()` 改为 `plan.semantic_pairs()` → `order_engine()`；`header_order` 降级为显式调试覆盖 |
@@ -448,7 +448,7 @@ git checkout
 
 实现内容：
 
-- 新增 `bindings/python/chrome_client/_python_impl/header_plan.py`：
+- 最初新增 `bindings/python/chrome_client/_python_impl/header_plan.py`：
   - `NAVIGATION_DOCUMENT` / `NAVIGATION_CLICK` / `IMAGE` / `FETCH_CORS` /
     `FETCH_CORS_POST` / `SIGNED_FETCH` / `MEDIA_VIDEO` / `MEDIA_AUDIO` /
     `FORM_NAVIGATION` 九种上下文；
@@ -483,7 +483,7 @@ git checkout
 
 测试：
 
-- `bindings/python/tests/test_header_plan_158.py`：15 个用例，覆盖导航、点击、图片、JSON POST、签名锚点、OKLink、单个自定义头、媒体、上下文推断和显式表单顺序。
+- `bindings/python/tests/test_header_plan_158.py`：当时 15 个用例，覆盖导航、点击、图片、JSON POST、签名锚点、OKLink、单个自定义头、媒体、上下文推断和显式表单顺序。Core 接管上下文后，保留的 live Core 线路回归继续放在该文件。
 - 云端 Python 全量：`697 passed, 9 skipped, 192 subtests passed`（全项目审查新增的流式
   `Content-Length`、per-call `cert=`、per-call 空 profile + `header_policy="profile"`、
   自定义 adapter 传输默认，以及 adapter 子类/异步 adapter/response hook 回归也包含在内）。
@@ -518,7 +518,7 @@ git checkout
 
 新增测试：
 
-- `bindings/python/tests/test_header_plan_h2_158.py`：读取
+- `bindings/python/tests/test_header_plan_h2_158.py`（后被 Core 运行期 H2 采集测试替代并删除）：读取
   `profiles/chrome_158/h2/captures.json`，断言
   `伪头 + build_plan(navigation_document) + priority` 与真实 HEADERS 逐项相等；
   另断言 Python plan 不携带 `Host`/`Connection`/`Transfer-Encoding`/`Content-Length`，

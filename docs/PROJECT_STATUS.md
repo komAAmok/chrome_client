@@ -430,7 +430,7 @@ strip）本来就在 `core/build-args/` 与 `tools/build-core-*.sh` 里，本轮
 
 | 主题 | 内容 | 主要文件 |
 | --- | --- | --- |
-| Chrome 158 请求头上下文计划 | 新增 `header_plan.py`：按调用上下文（导航 / 子资源 / fetch）决定 `Sec-Fetch-*`、`sec-ch-ua` 与顺序，并作为默认 profile 的策略来源 | `_python_impl/header_plan.py`(+565)、`docs/HEADER_ORDERING_PLAN.md`(+588)、`test_header_plan_158.py`、`test_header_plan_h2_158.py`、`test_profile_header_matrix.py` |
+| Chrome 158 请求头上下文计划 | 当时新增的 `header_plan.py` Python 原型由 ABI v19 的 Core 实现替代，现已删除；同步/异步与其他绑定共用 Core 上下文推断、Origin 与头顺序 | `core/source/request.cc`、`test_header_plan_158.py`（live Core）、`test_h2_profile_priority.py` |
 | per-call 空 profile | `get(url, impersonate="")` 曾回退到 session profile；现在按 `is not None` 读取，空串走 `normalize_impersonate` 得 `None`，策略层拒绝 | `sessions.py`、`test_per_call_impersonate.py`、`COMPATIBILITY_BOUNDARY.md` |
 | 自定义 adapter 语义 | `Session`/`AsyncSession` 共用 `_uses_core_adapter()` / `_adapter_send_options()` / `_finish_response()`：异步也走 adapter、跑 hooks 与 `raise_for_status`、补齐 session 传输默认、持久化 adapter 响应的 cookie | `sessions.py`、`adapters.py`、`test_compat.py` |
 | Digest 并发与预授权 | 预授权范围内的并发请求共用 challenge 结果；`.netrc` 未命中也有缓存（只缓存展开、不缓存 stat） | `auth.py`(+156)、`utils.py`、`test_digest_auth.py`(+435)、`test_netrc_cache.py` |

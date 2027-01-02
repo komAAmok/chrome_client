@@ -23,7 +23,7 @@ class BatchWakeupTests(unittest.TestCase):
         if not hasattr(engine, "set_wakeup_batch"):
             self.skipTest("this extension uses direct per-request notifications")
         loop = _QueuedLoop()
-        engine.set_wakeup_batch(loop, lambda *_args: None)
+        engine.set_wakeup_batch(loop)
         request = engine.request("GET", "http://127.0.0.1:1/", timeout=2)
 
         def notify():
@@ -44,7 +44,7 @@ class BatchWakeupTests(unittest.TestCase):
         if not hasattr(engine, "set_wakeup_batch"):
             self.skipTest("this extension uses direct per-request notifications")
         loop = _QueuedLoop()
-        engine.set_wakeup_batch(loop, lambda *_args: None)
+        engine.set_wakeup_batch(loop)
         seen = []
 
         def fail():

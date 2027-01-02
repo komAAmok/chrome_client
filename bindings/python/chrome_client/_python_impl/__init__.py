@@ -17,7 +17,7 @@ from . import models, multipart, sessions, status_codes, structures, utils, webs
 from ._native import native as _native
 from .adapters import BaseAdapter, HTTPAdapter
 from .api import (async_session, close_shared_session, delete, get, head, options,
-                  patch, post, put, query, request, session, shared_session, trace)
+                  patch, post, put, request, session, shared_session)
 from .auth import AuthBase, HTTPBasicAuth, HTTPDigestAuth, HTTPProxyAuth
 from .cookies import (Cookie, CookieJar, Cookies, RequestsCookieJar,
                       add_dict_to_cookiejar, cookiejar_from_dict, create_cookie,
@@ -92,8 +92,8 @@ __all__ = [
     "ResponseTooLarge", "UnsupportedFeature", "WebSocketError", "WebSocketClosed",
     "WebSocketTimeout", "WebSocketBackpressure",
     # module-level api
-    "request", "get", "options", "head", "post", "put", "patch", "delete", "trace",
-    "query", "session", "async_session", "shared_session", "close_shared_session",
+    "request", "get", "options", "head", "post", "put", "patch", "delete",
+    "session", "async_session", "shared_session", "close_shared_session",
     "codes", "available_profiles", "core_version", "abi_version", "capabilities",
     "CAPABILITY_QUIC_PROXY",
     "normalize_impersonate", "normalize_http_version",

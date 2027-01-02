@@ -477,9 +477,12 @@ are deliberate:
 - **`Response.raw`** is a file object overriding `read`/`stream`/`close`, not an
   urllib3 `HTTPResponse`; `Response.ok` uses requests semantics
   (`status_code < 400`).
-- **`HTTPAdapter(pool_connections=..., pool_maxsize=...)`** is accepted but inert —
-  Chromium owns the connection pool; `HTTPDigestAuth` needs an explicit
-  `parse_challenge()`/`handle_401()` drive.
+- `upkeep()` did not touch connections and has been removed. Chromium manages
+  idle connections. Replace `trace()` and `query()` with
+  `request("TRACE", url, ...)` or `request("QUERY", url, ...)`.
+- `HTTPAdapter()` accepts no urllib3 pool or retry settings; Chromium owns the
+  connection pool. Set the Session's `max_engines` option to bound resources.
+  `HTTPDigestAuth` needs an explicit `parse_challenge()`/`handle_401()` drive.
 - **The `platform` default changed (behaviour change)**: omitting `platform` used to
   follow the host and now pins the Windows identity; `platform="linux"` used to swap
   only the UA group and `sec-ch-ua-platform` (a mixed identity) and now sends the

@@ -667,7 +667,7 @@ class EngineSlot(object):
         #: section, without recursive acquisition.
         self._cert_cond = threading.Condition(self._lock)
 
-    def use_wakeup_batch(self, loop, drain):
+    def use_wakeup_batch(self, loop):
         """Keep the one engine-wide callback bound to its original loop.
 
         Other loops use per-request notifications. Even a temporarily stopped
@@ -679,7 +679,7 @@ class EngineSlot(object):
                 return False
             with self._lock:
                 if self._batch_loop is None:
-                    register(loop, drain)
+                    register(loop)
                     self._batch_loop = loop
         return self._batch_loop is loop
 

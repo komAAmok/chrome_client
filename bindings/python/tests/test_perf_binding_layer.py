@@ -6,7 +6,7 @@ headers through the cache -- but nothing asserted the two failures that would
 be silent:
 
 * a cached header set answering for a *different* request.  The key has to
-  carry the caller's values (`build_plan` copies them into its output), so a
+  carry the caller's header values, so a
   key built from field names alone would let one request's ``Referer`` reach
   another, and every existing response test would still pass.
 * a learned cache ceiling overruling a mode the caller asked for.  The ceiling
@@ -97,9 +97,9 @@ class HeaderCacheTests(unittest.TestCase):
         misses = []
         original = self.session._browser_headers_uncached
 
-        def counting(request, prepared, data_body):
+        def counting(request, prepared):
             misses.append(request.url)
-            return original(request, prepared, data_body)
+            return original(request, prepared)
 
         self.session._browser_headers_uncached = counting
         try:
@@ -114,7 +114,7 @@ class HeaderCacheTests(unittest.TestCase):
                          "query-only URL changes rebuilt identical headers")
         self.assertEqual(first.headers.multi_items(), second.headers.multi_items())
 
-    def test_different_origins_do_not_reuse_the_header_plan(self):
+    def test_origin_is_left_to_core(self):
         with chrome_client.Session(impersonate="chrome_158", platform="windows",
                                    trust_env=False) as session:
             first = session.prepare_request(chrome_client.Request(
@@ -132,14 +132,19 @@ class HeaderCacheTests(unittest.TestCase):
         self.assertNotIn("Origin", first.headers)
         self.assertNotIn("Origin", second.headers)
 
-    def test_a_form_body_does_not_read_the_cached_get_entry(self):
-        # ``data=`` is in the key: the plan asserts a form Content-Type for it,
-        # and a GET cached under the same URL/headers must not answer for it.
-        get = self.prepared().headers
+    def test_body_content_type_stays_local_to_each_prepared_request(self):
+        url = "https://example.com/page"
+        get = self.prepared()
         form = self.session.prepare_request(chrome_client.Request(
-            "POST", "https://example.com/page", data={"a": "1"})).headers
-        self.assertEqual(form["Content-Type"], "application/x-www-form-urlencoded")
-        self.assertNotIn("Content-Type", get)
+            "POST", url, data={"a": "1"}))
+        json_request = self.session.prepare_request(chrome_client.Request(
+            "PUT", url, json={"a": "1"}))
+        self.assertEqual(form.headers["Content-Type"],
+                         "application/x-www-form-urlencoded")
+        self.assertEqual(json_request.headers["Content-Type"], "application/json")
+        self.assertNotIn("Content-Type", get.headers)
+        self.assertNotIn("Content-Type", self.prepared().headers)
+        self.assertEqual(len(self.session._header_cache), 1)
 
     def test_session_headers_changing_between_requests_is_seen(self):
         first = self.prepared().headers
@@ -157,9 +162,9 @@ class HeaderCacheTests(unittest.TestCase):
         calls = []
         original = self.session._header_cache_key
 
-        def counting(request, prepared, data_body):
+        def counting(request, prepared):
             calls.append(1)
-            return original(request, prepared, data_body)
+            return original(request, prepared)
 
         self.session._header_cache_key = counting
         try:
@@ -245,9 +250,9 @@ class HeaderCacheTests(unittest.TestCase):
             self.prepared(**{"X-Nonce": str(index)})
         misses = []
 
-        def counting(request, prepared, data_body):
+        def counting(request, prepared):
             misses.append(prepared.url)
-            return original(request, prepared, data_body)
+            return original(request, prepared)
 
         original = self.session._browser_headers_uncached
         self.session._browser_headers_uncached = counting

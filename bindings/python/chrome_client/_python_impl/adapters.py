@@ -28,33 +28,22 @@ class BaseAdapter(object):
 class HTTPAdapter(BaseAdapter):
     """Default adapter; a marker that the Core should handle the request.
 
-    ``pool_connections``, ``pool_maxsize`` and ``pool_block`` are accepted for
-    source compatibility and recorded on the instance.  Chromium's
-    ``HttpNetworkSession`` owns connection limits, so setting them here changes
-    nothing -- pass ``max_engines`` to the session if the intent was to bound
-    resource use.
+    Chromium owns connection limits. Set the Session's ``max_engines`` option
+    to bound the number of contexts.
     """
 
-    __attrs__ = ["max_retries", "config", "_pool_connections", "_pool_maxsize",
-                 "_pool_block"]
+    __attrs__ = ["config"]
 
-    def __init__(self, pool_connections=10, pool_maxsize=10, max_retries=0,
-                 pool_block=False):
+    def __init__(self):
         super(HTTPAdapter, self).__init__()
-        self.max_retries = max_retries
         self.config = {}
         self.proxy_manager = {}
-        self._pool_connections = pool_connections
-        self._pool_maxsize = pool_maxsize
-        self._pool_block = pool_block
 
     def __repr__(self):
         return "<%s>" % type(self).__name__
 
     def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
-        self._pool_connections = connections
-        self._pool_maxsize = maxsize
-        self._pool_block = block
+        return None
 
     def proxy_manager_for(self, proxy, **proxy_kwargs):
         return self.proxy_manager.setdefault(proxy, {})

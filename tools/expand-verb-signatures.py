@@ -44,8 +44,6 @@ LEADING_API = {
     "put": ["url", "data"],
     "patch": ["url", "data"],
     "delete": ["url"],
-    "trace": ["url"],
-    "query": ["url"],
 }
 # Session 级与模块级一致：put/patch 只有 url/data 是位置参数，json 走关键字。
 # （运行期 ``put(self, url, data=None, **kwargs)`` 也没有 json 位置参数，requests 的
@@ -331,7 +329,8 @@ def main() -> int:
                 print("  stale: %s" % item)
             print("run: python3 tools/expand-verb-signatures.py")
             return 1
-        print("verb 参数表与 request() 一致（api 9 + session 20 + 4 处）")
+        print("verb 参数表与 request() 一致（api %d + session %d 处；共 %d 个 verb）"
+              % (len(api_jobs), len(sess_jobs), len(api_jobs) + len(sess_jobs)))
         return 0
 
     print("已重写 %d 处 verb 签名" % len(stale) if stale else "verb 签名已是最新")

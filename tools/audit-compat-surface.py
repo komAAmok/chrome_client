@@ -20,17 +20,9 @@ verdict must describe a keyword that still exists:
 A keyword with no verdict fails, a verdict whose keyword is gone fails, and a
 name on REMOVED that reappears in a signature fails.
 
-The same reasoning applies one level out, to HTTPAdapter. Its four constructor
-arguments and six hooks are requests' adapter protocol, not this Core's:
-requests.Session.mount takes the object, and callers construct it with
-pool_maxsize= and friends. Every one of them is inert here (Chromium owns
-connection limits, retries go through RetryStrategy), and that is precisely why
-they are dangerous to remove: nothing in the suite mounts an adapter with
-arguments, so deleting them would keep every gate green while turning an
-accepted-and-inert argument into a TypeError in a caller's script.
-ADAPTER_KEYWORDS therefore pins the four names with an INERT verdict in both
-directions, and ADAPTER_HOOKS keeps the subclass hooks a custom adapter
-overrides.
+Chromium owns connection pools and Session.request owns retries, so the default
+HTTPAdapter marker accepts no pool/retry settings. Its six requests hooks stay
+available for custom adapter subclasses.
 
     python3 tools/audit-compat-surface.py
     python3 tools/audit-compat-surface.py --verbose
@@ -44,26 +36,19 @@ import pathlib
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-SESSIONS = ROOT / "bindings" / "python" / "chrome_client" / "_python_impl" / "sessions.py"
-ADAPTERS = ROOT / "bindings" / "python" / "chrome_client" / "_python_impl" / "adapters.py"
+IMPL = ROOT / "bindings" / "python" / "chrome_client" / "_python_impl"
+SESSIONS = IMPL / "sessions.py"
+ADAPTERS = IMPL / "adapters.py"
 
-# HTTPAdapter's signature is requests' API, not ours: requests.Session.mount
-# takes one, and scripts pass pool_* and max_retries to it. All four are inert
-# here -- Chromium owns connection limits, and retries go through
-# RetryStrategy -- but removing them turns an accepted-and-inert argument into
-# a TypeError in a caller's script. Nothing in the suite mounts an adapter with
-# arguments, so without this table the removal would pass every gate and break
-# users.
-ADAPTER_KEYWORDS = {
-    "pool_connections": "INERT",
-    "pool_maxsize": "INERT",
-    "max_retries": "INERT",
-    "pool_block": "INERT",
-}
-# Subclass hooks requests' own adapter protocol defines; a custom adapter
+# Chromium owns connection pools and Session.request owns retry policy. The
+# marker adapter has no ignored pool/retry arguments.
+# Subclass hooks that requests' adapter protocol defines; a custom adapter
 # overrides them, so their absence is a break even though we never call them.
 ADAPTER_HOOKS = ("init_poolmanager", "proxy_manager_for", "cert_verify",
                  "build_response", "send", "close")
+
+REMOVED_VERBS = frozenset({"trace", "query"})
+REMOVED_SESSION_METHODS = REMOVED_VERBS | {"upkeep"}
 
 # keyword -> verdict
 SURFACE = {
@@ -185,8 +170,38 @@ def adapter_surface():
                 arguments = item.args
                 keywords = [argument.arg for argument in arguments.args[1:]]
                 keywords += [argument.arg for argument in arguments.kwonlyargs]
+                if arguments.vararg is not None:
+                    keywords.append("*" + arguments.vararg.arg)
+                if arguments.kwarg is not None:
+                    keywords.append("**" + arguments.kwarg.arg)
         return keywords, hooks
     return None, set()
+
+
+def removed_method_failures():
+    """Checks runtime definitions and public exports for removed methods."""
+    failures = []
+    methods = (ast.FunctionDef, ast.AsyncFunctionDef)
+    sessions = ast.parse(SESSIONS.read_text(encoding="utf-8"))
+    for node in sessions.body:
+        if isinstance(node, ast.ClassDef) and node.name in (
+                "BaseSession", "Session", "AsyncSession"):
+            for method in node.body:
+                if isinstance(method, methods) and method.name in REMOVED_SESSION_METHODS:
+                    failures.append(f"{node.name}.{method.name}: removed method reintroduced")
+    api = ast.parse((IMPL / "api.py").read_text(encoding="utf-8"))
+    for node in api.body:
+        if isinstance(node, methods) and node.name in REMOVED_VERBS:
+            failures.append(f"api.{node.name}: removed method reintroduced")
+    package = ast.parse((IMPL / "__init__.py").read_text(encoding="utf-8"))
+    for node in package.body:
+        if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == "__all__"
+                for target in node.targets):
+            for name in sorted(REMOVED_VERBS.intersection(ast.literal_eval(node.value))):
+                failures.append(f"package.{name}: removed export reintroduced")
+    return failures
+
 
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -226,29 +241,23 @@ def main(argv):
                 "%s: was removed in 0.3.0 because the Core cannot honour it, "
                 "and it is accepted again" % name)
 
-    # 4. The adapter's requests-compatible signature stays put.
+    # 4. The marker adapter accepts no ignored pool/retry configuration.
     keywords, hooks = adapter_surface()
     if keywords is None:
         failures.append("adapters.py: HTTPAdapter or its __init__ is gone")
     else:
-        if set(keywords) != set(ADAPTER_KEYWORDS):
-            for name in sorted(set(ADAPTER_KEYWORDS) - set(keywords)):
-                failures.append(
-                    "HTTPAdapter.%s: removed. It is the requests signature, "
-                    "not ours: a caller doing HTTPAdapter(pool_maxsize=32) "
-                    "would now get a TypeError, and no test mounts one "
-                    "with arguments" % name)
-            for name in sorted(set(keywords) - set(ADAPTER_KEYWORDS)):
-                failures.append(
-                    "HTTPAdapter.%s: accepted but has no verdict. Record "
-                    "it in ADAPTER_KEYWORDS with INERT (and say in the "
-                    "docstring what the caller should set instead)" % name)
+        if keywords:
+            failures.append(
+                "HTTPAdapter.__init__: pool/retry arguments reintroduced: %s"
+                % ", ".join(keywords))
         for name in ADAPTER_HOOKS:
             if name not in hooks:
                 failures.append(
                     "HTTPAdapter.%s: missing. A subclass overriding it "
                     "would break at super().__init__ even though this "
                     "facade never calls it" % name)
+
+    failures.extend(removed_method_failures())
 
     if failures:
         print("compat surface audit FAILED:", file=sys.stderr)

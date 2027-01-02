@@ -146,11 +146,3 @@ def patch(url, data=None, **kwargs):
 
 def delete(url, **kwargs):
     return request("DELETE", url, **kwargs)
-
-
-def trace(url, **kwargs):
-    return request("TRACE", url, **kwargs)
-
-
-def query(url, **kwargs):
-    return request("QUERY", url, **kwargs)

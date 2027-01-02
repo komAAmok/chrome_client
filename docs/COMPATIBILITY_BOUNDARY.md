@@ -114,6 +114,17 @@ Where an option cannot be honoured faithfully it raises `UnsupportedFeature`
 rather than being ignored, because silently dropping a fingerprint or transport
 setting reports a fidelity this build does not have.
 
+`Session.upkeep()` and `AsyncSession.upkeep()` were removed. Both returned
+`0` without touching connections. Delete those calls when migrating;
+Chromium manages idle connections automatically.
+The module and session wrappers `trace()` and `query()` were also removed.
+Use `request("TRACE", url, ...)` or `request("QUERY", url, ...)`; the
+methods themselves remain available through `request()`.
+`HTTPAdapter` also no longer accepts `pool_connections`, `pool_maxsize`,
+`pool_block` or adapter-level `max_retries`: Chromium owns connection pooling,
+and request retries use the Session's `retry=` setting. Custom adapter subclasses
+can still override the six requests hooks.
+
 ### One execution policy, two drivers
 
 `Session` and `AsyncSession` share the private post-lease execution path

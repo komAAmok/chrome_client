@@ -203,6 +203,21 @@ class _Fixture(object):
 
 
 class AdapterLookupTests(unittest.TestCase):
+    def test_default_adapter_rejects_inert_pool_and_retry_options(self):
+        from chrome_client.adapters import HTTPAdapter
+
+        for name in ("pool_connections", "pool_maxsize", "max_retries",
+                     "pool_block"):
+            with self.subTest(name=name):
+                with self.assertRaises(TypeError):
+                    HTTPAdapter(**{name: 10})
+
+        adapter = HTTPAdapter()
+        self.assertFalse(hasattr(adapter, "max_retries"))
+        self.assertFalse(hasattr(adapter, "_pool_connections"))
+        self.assertFalse(hasattr(adapter, "_pool_maxsize"))
+        self.assertFalse(hasattr(adapter, "_pool_block"))
+
     def test_direct_edits_keep_longest_prefix_and_live_values(self):
         from chrome_client import Session
         from chrome_client.adapters import HTTPAdapter

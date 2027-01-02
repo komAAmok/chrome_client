@@ -659,24 +659,12 @@ impl PyRequest {
         py.allow_threads(|| self.inner.upload_finish().map_err(error))
     }
 
-    /// The parsed header fields of the response head, duplicates preserved.
-    fn header_fields(&self) -> Option<Vec<(String, String)>> {
-        self.inner.response_head().map(|head| {
-            header_pairs(head.header_fields)
-        })
-    }
-
     /// Returns the protocol and ECH metadata captured with the response event.
     fn response_metadata(&self) -> (Option<&'static str>, Option<&'static str>) {
         self.response_metadata
             .get()
             .copied()
             .unwrap_or((None, None))
-    }
-
-    /// The reason phrase the Core extracted, if a response has started.
-    fn reason_phrase(&self) -> Option<String> {
-        self.inner.response_head().map(|head| head.reason_phrase)
     }
 
     /// Read-side queue measurements: (queued, peak, pauses, paused).
