@@ -10,6 +10,8 @@ Core 的 334 个可运行组合通过选定的 TCP TLS、H1 和 H2 导航字段�
 协议互通检查。Chrome 158 首轮 H1 差异来自默认上下文推断，与参考导航语义相同的复测已通过。
 运行期矩阵现在区分证据不足、预期拒绝和实际匹配；H3 互通结果不计作逐字段验证。
 
+这轮还审查了同步 WebSocket burst 的有界 native batch receive。八对换序 loopback A/B 中单帧 echo 持平；64-frame push 的 batch arm 中位吞吐低 2.1%、client CPU/frame 高 2.7%，p99 低 3.3 ms，样本范围相交且尾部有离群值。候选已撤回，未改 modern/cp36 API；原始数据与判定见 [WS sync batch review](PERF_WS_SYNC_BATCH_REVIEW_20270101.md)。Async WebSocket 本身已批量 drain；HTTP async Python drain 多数每请求只拿一个 Core 事件，进一步减少唤醒需 Core 侧观测/ABI 设计，本轮没有加高风险改动。
+
 该轮继续消除了同步请求 Core callback 上的空 hook 锁获取：没有 asyncio 通知 hook 时，Rust 先读原子安装标记并直接返回；hook 安装和清理仍由原 mutex 串行化。四线程 set/clear 压力、同步快路径锁竞争和 request callback 单测通过。代理认证判断不再复制合并 session 与 per-request 代理映射；新回归锁定只有 session 代理配置能拥有 session proxy_auth，避免跨 scheme 的 per-request proxy 收到凭据。本机 50,000 次/轮微基准中位数由 3.652 µs 降至 3.562 µs（约 2.5%，区间重叠，不写作稳定吞吐收益）。
 
 后续复核又补了空值与缺失值的区分：缺失的 SETTINGS 不能与另一个缺失值相等通过，实际观察到的空 SETTINGS 则按字段差异失败。单 profile 对齐会先为每条记录生成一次 TLS 投影；本机 500 次 H2 对照由 3.390 s 降到 0.571 s（约 83%）。批量矩阵新增 `--jobs 1..8`，只并行不同 profile，默认 1，并保留请求顺序；H3 限流已知，因此工作流不默认提高并发。

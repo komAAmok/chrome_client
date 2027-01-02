@@ -1,0 +1,357 @@
+{
+  "schema": "chrome_client.websocket_sync_batch_ab.v1",
+  "python": "3.12.3",
+  "platform": "Linux-7.0.0-38-generic-x86_64-with-glibc2.39",
+  "workers": 64,
+  "pairs": 8,
+  "results": {
+    "single": {
+      "old": [
+        {
+          "operations": 4096,
+          "payload_bytes": 256,
+          "ops_per_second": 1557.0,
+          "cpu_us_per_op": 364.81,
+          "reader_threads": 0,
+          "round_ms_p50": 35.7,
+          "round_ms_p95": 81.159,
+          "round_ms_p99": 104.229
+        },
+        {
+          "operations": 4096,
+          "payload_bytes": 256,
+          "ops_per_second": 1544.4,
+          "cpu_us_per_op": 359.14,
+          "reader_threads": 0,
+          "round_ms_p50": 36.568,
+          "round_ms_p95": 80.6,
+          "round_ms_p99": 106.742
+        },
+        {
+          "operations": 4096,
+          "payload_bytes": 256,
+          "ops_per_second": 1562.4,
+          "cpu_us_per_op": 357.97,
+          "reader_threads": 0,
+          "round_ms_p50": 35.55,
+          "round_ms_p95": 80.453,
+          "round_ms_p99": 109.101
+        },
+        {
+          "operations": 4096,
+          "payload_bytes": 256,
+          "ops_per_second": 1565.0,
+          "cpu_us_per_op": 357.42,
+          "reader_threads": 0,
+          "round_ms_p50": 35.955,
+          "round_ms_p95": 79.677,
+          "round_ms_p99": 103.769
+        },
+        {
+          "operations": 4096,
+          "payload_bytes": 256,
+          "ops_per_second": 1572.7,
+          "cpu_us_per_op": 354.47,
+          "reader_threads": 0,
+          "round_ms_p50": 36.13,
+          "round_ms_p95": 78.367,
+          "round_ms_p99": 99.222
+        },
+        {
+          "operations": 4096,
+          "payload_bytes": 256,
+          "ops_per_second": 1543.7,
+          "cpu_us_per_op": 360.61,
+          "reader_threads": 0,
+          "round_ms_p50": 37.123,
+          "round_ms_p95": 80.747,
+          "round_ms_p99": 104.511
+        },
+        {
+          "operations": 4096,
+          "payload_bytes": 256,
+          "ops_per_second": 1565.0,
+          "cpu_us_per_op": 357.38,
+          "reader_threads": 0,
+          "round_ms_p50": 36.193,
+          "round_ms_p95": 79.032,
+          "round_ms_p99": 101.977
+        },
+        {
+          "operations": 4096,
+          "payload_bytes": 256,
+          "ops_per_second": 1543.7,
+          "cpu_us_per_op": 358.81,
+          "reader_threads": 0,
+          "round_ms_p50": 36.667,
+          "round_ms_p95": 79.886,
+          "round_ms_p99": 101.038
+        }
+      ],
+      "new": [
+        {
+          "operations": 4096,
+          "payload_bytes": 256,
+          "ops_per_second": 1530.1,
+          "cpu_us_per_op": 364.13,
+          "reader_threads": 0,
+          "round_ms_p50": 36.884,
+          "round_ms_p95": 82.414,
+          "round_ms_p99": 103.639
+        },
+        {
+          "operations": 4096,
+          "payload_bytes": 256,
+          "ops_per_second": 1558.1,
+          "cpu_us_per_op": 362.09,
+          "reader_threads": 0,
+          "round_ms_p50": 36.519,
+          "round_ms_p95": 79.758,
+          "round_ms_p99": 101.172
+        },
+        {
+          "operations": 4096,
+          "payload_bytes": 256,
+          "ops_per_second": 1560.9,
+          "cpu_us_per_op": 354.84,
+          "reader_threads": 0,
+          "round_ms_p50": 36.214,
+          "round_ms_p95": 78.847,
+          "round_ms_p99": 104.145
+        },
+        {
+          "operations": 4096,
+          "payload_bytes": 256,
+          "ops_per_second": 1546.8,
+          "cpu_us_per_op": 360.76,
+          "reader_threads": 0,
+          "round_ms_p50": 36.141,
+          "round_ms_p95": 80.079,
+          "round_ms_p99": 105.378
+        },
+        {
+          "operations": 4096,
+          "payload_bytes": 256,
+          "ops_per_second": 1548.1,
+          "cpu_us_per_op": 355.85,
+          "reader_threads": 0,
+          "round_ms_p50": 36.707,
+          "round_ms_p95": 79.979,
+          "round_ms_p99": 100.534
+        },
+        {
+          "operations": 4096,
+          "payload_bytes": 256,
+          "ops_per_second": 1559.8,
+          "cpu_us_per_op": 355.29,
+          "reader_threads": 0,
+          "round_ms_p50": 36.175,
+          "round_ms_p95": 79.638,
+          "round_ms_p99": 105.819
+        },
+        {
+          "operations": 4096,
+          "payload_bytes": 256,
+          "ops_per_second": 1564.4,
+          "cpu_us_per_op": 358.11,
+          "reader_threads": 0,
+          "round_ms_p50": 36.305,
+          "round_ms_p95": 79.414,
+          "round_ms_p99": 105.279
+        },
+        {
+          "operations": 4096,
+          "payload_bytes": 256,
+          "ops_per_second": 1540.5,
+          "cpu_us_per_op": 363.95,
+          "reader_threads": 0,
+          "round_ms_p50": 36.731,
+          "round_ms_p95": 79.698,
+          "round_ms_p99": 104.047
+        }
+      ],
+      "summary": {
+        "old_ops_s": 1559.7,
+        "new_ops_s": 1553.1,
+        "old_cpu_us": 358.39,
+        "new_cpu_us": 359.44,
+        "old_p99_ms": 104.0,
+        "new_p99_ms": 104.1
+      }
+    },
+    "burst64": {
+      "old": [
+        {
+          "operations": 65536,
+          "payload_bytes": 256,
+          "ops_per_second": 66765.2,
+          "cpu_us_per_op": 43.94,
+          "reader_threads": 0,
+          "round_ms_p50": 45.766,
+          "round_ms_p95": 103.853,
+          "round_ms_p99": 140.039
+        },
+        {
+          "operations": 65536,
+          "payload_bytes": 256,
+          "ops_per_second": 75395.3,
+          "cpu_us_per_op": 38.14,
+          "reader_threads": 0,
+          "round_ms_p50": 29.771,
+          "round_ms_p95": 58.055,
+          "round_ms_p99": 82.639
+        },
+        {
+          "operations": 65536,
+          "payload_bytes": 256,
+          "ops_per_second": 72474.3,
+          "cpu_us_per_op": 39.79,
+          "reader_threads": 0,
+          "round_ms_p50": 30.904,
+          "round_ms_p95": 61.305,
+          "round_ms_p99": 89.293
+        },
+        {
+          "operations": 65536,
+          "payload_bytes": 256,
+          "ops_per_second": 69752.3,
+          "cpu_us_per_op": 42.48,
+          "reader_threads": 0,
+          "round_ms_p50": 43.08,
+          "round_ms_p95": 74.567,
+          "round_ms_p99": 100.733
+        },
+        {
+          "operations": 65536,
+          "payload_bytes": 256,
+          "ops_per_second": 71547.6,
+          "cpu_us_per_op": 41.94,
+          "reader_threads": 0,
+          "round_ms_p50": 44.492,
+          "round_ms_p95": 74.72,
+          "round_ms_p99": 98.8
+        },
+        {
+          "operations": 65536,
+          "payload_bytes": 256,
+          "ops_per_second": 97177.2,
+          "cpu_us_per_op": 27.11,
+          "reader_threads": 0,
+          "round_ms_p50": 11.248,
+          "round_ms_p95": 42.046,
+          "round_ms_p99": 67.122
+        },
+        {
+          "operations": 65536,
+          "payload_bytes": 256,
+          "ops_per_second": 69472.6,
+          "cpu_us_per_op": 41.08,
+          "reader_threads": 0,
+          "round_ms_p50": 47.315,
+          "round_ms_p95": 94.312,
+          "round_ms_p99": 123.157
+        },
+        {
+          "operations": 65536,
+          "payload_bytes": 256,
+          "ops_per_second": 75360.9,
+          "cpu_us_per_op": 39.14,
+          "reader_threads": 0,
+          "round_ms_p50": 29.108,
+          "round_ms_p95": 65.808,
+          "round_ms_p99": 99.125
+        }
+      ],
+      "new": [
+        {
+          "operations": 65536,
+          "payload_bytes": 256,
+          "ops_per_second": 73099.7,
+          "cpu_us_per_op": 40.37,
+          "reader_threads": 0,
+          "round_ms_p50": 35.256,
+          "round_ms_p95": 77.293,
+          "round_ms_p99": 116.701
+        },
+        {
+          "operations": 65536,
+          "payload_bytes": 256,
+          "ops_per_second": 67743.0,
+          "cpu_us_per_op": 43.54,
+          "reader_threads": 0,
+          "round_ms_p50": 49.964,
+          "round_ms_p95": 81.13,
+          "round_ms_p99": 99.156
+        },
+        {
+          "operations": 65536,
+          "payload_bytes": 256,
+          "ops_per_second": 68478.9,
+          "cpu_us_per_op": 42.64,
+          "reader_threads": 0,
+          "round_ms_p50": 38.292,
+          "round_ms_p95": 72.832,
+          "round_ms_p99": 109.709
+        },
+        {
+          "operations": 65536,
+          "payload_bytes": 256,
+          "ops_per_second": 70229.7,
+          "cpu_us_per_op": 41.79,
+          "reader_threads": 0,
+          "round_ms_p50": 34.693,
+          "round_ms_p95": 62.694,
+          "round_ms_p99": 82.106
+        },
+        {
+          "operations": 65536,
+          "payload_bytes": 256,
+          "ops_per_second": 85027.6,
+          "cpu_us_per_op": 32.4,
+          "reader_threads": 0,
+          "round_ms_p50": 17.149,
+          "round_ms_p95": 39.287,
+          "round_ms_p99": 64.845
+        },
+        {
+          "operations": 65536,
+          "payload_bytes": 256,
+          "ops_per_second": 70212.6,
+          "cpu_us_per_op": 41.26,
+          "reader_threads": 0,
+          "round_ms_p50": 37.575,
+          "round_ms_p95": 69.678,
+          "round_ms_p99": 92.219
+        },
+        {
+          "operations": 65536,
+          "payload_bytes": 256,
+          "ops_per_second": 73220.4,
+          "cpu_us_per_op": 39.68,
+          "reader_threads": 0,
+          "round_ms_p50": 32.458,
+          "round_ms_p95": 61.143,
+          "round_ms_p99": 88.79
+        },
+        {
+          "operations": 65536,
+          "payload_bytes": 256,
+          "ops_per_second": 70708.5,
+          "cpu_us_per_op": 41.85,
+          "reader_threads": 0,
+          "round_ms_p50": 43.401,
+          "round_ms_p95": 91.186,
+          "round_ms_p99": 129.703
+        }
+      ],
+      "summary": {
+        "old_ops_s": 72010.95,
+        "new_ops_s": 70469.1,
+        "old_cpu_us": 40.44,
+        "new_cpu_us": 41.52,
+        "old_p99_ms": 98.96,
+        "new_p99_ms": 95.69
+      }
+    }
+  }
+}
